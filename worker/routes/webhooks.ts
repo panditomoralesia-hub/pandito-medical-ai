@@ -1,0 +1,1025 @@
+/**
+ * Webhook de Facebook Messenger (único canal de mensajería en esta fase).
+ * Montado por el coordinador en /api/webhooks -> GET/POST /messenger.
+ *
+ * - GET: verificación de Meta con META_VERIFY_TOKEN (hub.challenge).
+ * - POST: firma X-Hub-Signature-256 con META_APP_SECRET, FAIL-CLOSED:
+ *   sin secreto se rechaza (503) salvo DEMO_MODE='true' string explícito
+ *   y demo consistente según la regla demo-guard (sin coerción: el
+ *   booleano true no habilita; la señal negativa —'false'/'production'
+ *   string o DEMO_MODE=false booleano— gana en contradicción) y sin
+ *   ningún secreto configurado (página, DeepSeek, verify token, Resend,
+ *   Google —client id, secret y redirect—, sesión ni cifrado); APP_ENV
+ *   ausente o 'demo' a secas no habilita nada. Cuerpo acotado a 1 MiB
+ *   con tope DURO durante la lectura (content-length previo + corte
+ *   del stream al superar el tope, sin acumular el resto) y 100
+ *   eventos por petición. La firma se verifica sobre los bytes exactos
+ *   recibidos, antes de decodificar.
+ *   Idempotencia por message id en webhook_events (un duplicado ya
+ *   procesado/ignorado o en curso reciente nunca se reprocesa; un
+ *   evento marcado failed o atascado en received >10 min sí se reclama
+ *   en el reintento de Meta, con CAS sobre estado+created_at; el cierre
+ *   processed/ignored/failed también es CAS con el token del reclamo,
+ *   y un reintento cuya respuesta ya quedó registrada —metadata
+ *   webhook_event_key— no re-corre la IA/tools ni reenvía; el entrante
+ *   sin mid, postback, usa la clave hasheada como id externo para no
+ *   duplicar fila/unread). Fuera de la ventana de 24 h no se corre la
+ *   IA (tools sin confirmación posible): fallback registrado
+ *   skipped_window. Antes de enviar se relee ai_paused/ai_enabled por
+ *   si una persona tomó la conversación durante la IA (guardrails
+ *   exentos: su mensaje seguro sale siempre). Un
+ *   error al reclamar, resolver tenant o procesar responde 500 tras
+ *   intentar el resto del lote, para que Meta reintente y el mensaje
+ *   no se pierda en silencio con un 200. Guarda conversación/mensaje
+ *   y responde:
+ *   · guardrail emergencia/clínico -> mensaje seguro (sin IA) y pausa
+ *     de la IA en la conversación (ai_paused=1, status='pending',
+ *     tenant-scoped e idempotente, como transfer_to_human pero sin
+ *     duplicar unread: el entrante ya lo incrementó). Sin esto el
+ *     siguiente mensaje volvía a la IA como si nada hubiera pasado.
+ *   · IA activa (settings ai-settings.enabled + conversación ai_enabled=1
+ *     y ai_paused=0) y DeepSeek configurado -> respuesta de la IA, con
+ *     ai-settings completo (mainOffer/rules: oferta principal primero,
+ *     precio permanente, horario confirmado) cargado al system prompt.
+ *   · IA pausada por humano -> no responde, solo guarda.
+ *   · Sin DeepSeek/IA apagada -> mensaje seguro que ofrece la oferta
+ *     principal, solo si hay token de página; si no, respuesta de
+ *     prueba registrada sin enviar.
+ * Solo se procesan eventos message/postback: delivery/read/reaction y
+ * ecos de la propia página (sender == page_id) se ignoran antes de
+ * reclamar idempotencia, sin crear entrantes fantasma que inflen
+ * unread ni fabriquen prueba de ventana de 24 h. El entrante se guarda
+ * con la hora REAL del evento (recortada a ahora si viene futura), no
+ * con la de recepción: esa fila es la prueba de ventana que usan la
+ * respuesta manual y las notificaciones.
+ * Tenant FAIL-CLOSED: solo enruta una página que coincida exactamente con
+ * integrations.config_json.page_id (integración no desactivada) o con el
+ * META_PAGE_ID configurado en el entorno; página desconocida/sin id se
+ * ignora sin caer a tenant demo ni al primero. Sin token no se envía ni
+ * publica nada.
+ */
+import { Hono } from 'hono';
+import {
+  isDeepSeekConfigured,
+  loadAiSettings,
+  offerFallbackMessage,
+  runAssistant,
+} from '../integrations/deepseek';
+import {
+  CLINICAL_MESSAGE,
+  EMERGENCY_MESSAGE,
+  detectGuardrail,
+} from '../integrations/guardrails';
+import {
+  isMessengerConfigured,
+  isValidMessengerPsid,
+  isWithin24hWindow,
+  metaPageId,
+  sendMessengerMessage,
+  verifyMessengerSignature,
+} from '../integrations/messenger';
+import { safeErrorName, sha256hex, timingSafeEqual } from '../lib/db';
+import {
+  bookingUrl,
+  hasContradictoryDemoSignals,
+  isDemo,
+  newId,
+  nowIso,
+  type IntegrationEnv,
+} from '../integrations/types';
+
+export const webhooksRouter = new Hono<{ Bindings: IntegrationEnv }>();
+
+// Error no controlado -> 500 genérico (Meta reintenta; la idempotencia
+// por mid protege contra duplicados) sin filtrar detalle interno.
+// onError y no use('*') con try/catch: el compose de Hono intercepta
+// el error antes de que llegue al middleware y su handler por defecto
+// loguea el error completo (mensaje/stack, posible PII de binds).
+// Al log solo va el nombre saneado.
+webhooksRouter.onError((err, c) => {
+  console.error('[webhooks] error no controlado:', safeErrorName(err));
+  return c.json({ error: 'Error interno del servidor' }, 500);
+});
+
+/** Tope duro del cuerpo: 1 MiB exacto (1024 * 1024 bytes). */
+export const MAX_WEBHOOK_BODY_BYTES = 1024 * 1024;
+const MAX_WEBHOOK_EVENTS = 100;
+
+/**
+ * Lee el cuerpo por stream con tope duro: nunca acumula más de
+ * MAX_WEBHOOK_BODY_BYTES. En cuanto el total recibido supera el tope
+ * cancela el reader (deja de bajar el resto) y devuelve null sin
+ * quedarse con el chunk que excede. Sin esto, c.req.text() cargaba el
+ * cuerpo completo en memoria antes de poder rechazarlo por tamaño:
+ * un POST sin firma de cientos de MB se leía entero igual.
+ * Un error de lectura propaga (-> 500 vía onError, Meta reintenta).
+ */
+async function readBodyWithCap(
+  request: Request,
+): Promise<Uint8Array | null> {
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      total += value.byteLength;
+      if (total > MAX_WEBHOOK_BODY_BYTES) {
+        // Corte durante la lectura: no se acumula este chunk ni se
+        // sigue consumiendo el stream.
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
+webhooksRouter.get('/messenger', async (c) => {
+  const mode = c.req.query('hub.mode');
+  const token = c.req.query('hub.verify_token');
+  const challenge = c.req.query('hub.challenge');
+  // Credencial utilizable, mismo criterio que token de página/clave
+  // DeepSeek: vacío o puros espacios no configura nada (503 honesto) y
+  // un espacio de copiado al cargar el secreto no rompe la verificación.
+  // typeof y no ?.trim(): una var de wrangler mal declarada (booleano/
+  // número) no debe tumbar el GET con TypeError->500 en bucle de
+  // reintentos de Meta; es "no configurado" fail-closed (503).
+  const verifyToken =
+    typeof c.env.META_VERIFY_TOKEN === 'string'
+      ? c.env.META_VERIFY_TOKEN.trim()
+      : '';
+  if (!verifyToken) {
+    return c.json(
+      { error: 'META_VERIFY_TOKEN no configurado; webhook desactivado.' },
+      503,
+    );
+  }
+  // Comparación en tiempo constante sobre hashes: el verify token no se
+  // filtra por timing ni por longitud.
+  const tokenOk =
+    typeof token === 'string' &&
+    timingSafeEqual(
+      new TextEncoder().encode(await sha256hex(token)),
+      new TextEncoder().encode(await sha256hex(verifyToken)),
+    );
+  if (mode === 'subscribe' && tokenOk && challenge) {
+    return c.text(challenge);
+  }
+  return c.json({ error: 'Verificación rechazada.' }, 403);
+});
+
+interface TenantRef {
+  id: string;
+  slug: string;
+  name: string;
+}
+
+/**
+ * Resuelve tenant FAIL-CLOSED. Solo dos fuentes válidas, coincidencia
+ * exacta de page_id:
+ *  1. integrations.config_json.page_id de una integración meta_messenger
+ *     no desactivada (status 'disabled'/'disconnected' no enruta; el
+ *     esquema no tiene is_active, status es la bandera).
+ *  2. META_PAGE_ID configurado en el entorno para este despliegue; como
+ *     la var no dice a qué tenant pertenece, solo resuelve si existe
+ *     exactamente UN tenant (despliegue de un consultorio). Con varios
+ *     tenants hace falta la fila de integrations del punto 1.
+ * Página desconocida, sin id o con page_id duplicado entre tenants:
+ * null (se ignora el evento). Nunca cae a tenant demo ni al primero.
+ */
+interface IntegrationRow {
+  tenant_id: string;
+  config_json: string;
+  slug: string;
+  name: string;
+}
+
+/**
+ * Caché por petición de la lista de integraciones: sin ella, un lote
+ * con 100 entries de páginas distintas (tope anti-DoS) disparaba 100
+ * barridos completos de integrations con parseo JSON de cada config.
+ * Solo se cachea el éxito; un error de DB propaga y no se cachea.
+ */
+interface TenantResolutionCache {
+  integrationRows?: IntegrationRow[];
+}
+
+async function resolveTenant(
+  env: IntegrationEnv,
+  pageId: string | undefined,
+  cache?: TenantResolutionCache,
+): Promise<TenantRef | null> {
+  if (!pageId) return null;
+  // Sin try/catch que trague errores de DB: "sin tenant" (null, se
+  // ignora) y "DB caída" (excepción -> 500, Meta reintenta) son cosas
+  // distintas; confundirlas pierde mensajes en silencio.
+  {
+    let results = cache?.integrationRows;
+    if (!results) {
+      const queried = await env.DB.prepare(
+        `SELECT i.tenant_id, i.config_json, t.slug, t.name
+           FROM integrations i JOIN tenants t ON t.id = i.tenant_id
+          WHERE i.provider = 'meta_messenger'
+            AND i.status NOT IN ('disabled', 'disconnected')`,
+      ).all<IntegrationRow>();
+      results = queried.results;
+      if (cache) cache.integrationRows = results;
+    }
+    const matches: TenantRef[] = [];
+    for (const row of results) {
+      try {
+        const cfg = JSON.parse(row.config_json) as { page_id?: unknown };
+        // Solo string o número finito en config; coincidencia exacta
+        // contra el page_id (string) del evento, sin recortes.
+        const cfgPageId =
+          typeof cfg.page_id === 'string' && cfg.page_id.length > 0
+            ? cfg.page_id
+            : typeof cfg.page_id === 'number' && Number.isFinite(cfg.page_id)
+              ? String(cfg.page_id)
+              : null;
+        if (
+          cfgPageId !== null &&
+          cfgPageId === pageId &&
+          // Filas duplicadas del MISMO tenant con la misma página no
+          // son ambigüedad entre consultorios: se deduplica por tenant
+          // y solo dos tenants distintos bloquean el enrutado.
+          !matches.some((m) => m.id === row.tenant_id)
+        ) {
+          matches.push({ id: row.tenant_id, slug: row.slug, name: row.name });
+        }
+      } catch {
+        /* config no JSON: se ignora */
+      }
+    }
+    if (matches.length === 1) return matches[0];
+    if (matches.length > 1) {
+      // Sin page_id en el log: es identificador controlado por el payload.
+      console.error(
+        `[webhooks] page_id configurado en ${matches.length} tenants; ambiguo, no se enruta.`,
+      );
+      return null;
+    }
+    if (pageId === metaPageId(env)) {
+      const { results: tenants } = await env.DB.prepare(
+        'SELECT id, slug, name FROM tenants LIMIT 2',
+      ).all<TenantRef>();
+      if (tenants.length === 1) return tenants[0];
+      console.warn(
+        '[webhooks] META_PAGE_ID coincide pero hay 0 o varios tenants y ninguna fila integrations con ese page_id; no se enruta.',
+      );
+    }
+    return null;
+  }
+}
+
+// ai-settings se carga completo (enabled + mainOffer + rules) con
+// loadAiSettings de deepseek.ts: enabled decide si la IA responde y
+// mainOffer/rules van al system prompt, al validador de salida y al
+// fallback con oferta principal. Sin fila o con JSON inválido: null
+// (IA apagada, fail-closed).
+
+interface MessagingEvent {
+  sender?: { id?: string };
+  recipient?: { id?: string };
+  timestamp?: number;
+  message?: { mid?: string; text?: string; is_echo?: boolean; attachments?: unknown[] };
+  postback?: { title?: string; payload?: string };
+}
+
+async function processEvent(
+  env: IntegrationEnv,
+  tenant: TenantRef,
+  event: MessagingEvent,
+  pageId: string,
+): Promise<void> {
+  // Validación de forma: el payload es entrada externa aunque venga
+  // firmado; tipos inesperados se ignoran, nunca se enlazan a la DB.
+  if (!event || typeof event !== 'object') return;
+  const psid = typeof event.sender?.id === 'string' ? event.sender.id : undefined;
+  const recipientId =
+    typeof event.recipient?.id === 'string' ? event.recipient.id : undefined;
+  const mid =
+    typeof event.message?.mid === 'string' &&
+    event.message.mid.length > 0 &&
+    event.message.mid.length <= 256
+      ? event.message.mid
+      : undefined;
+  const rawText =
+    typeof event.message?.text === 'string'
+      ? event.message.text
+      : typeof event.postback?.title === 'string'
+        ? event.postback.title
+        : undefined;
+  const text = rawText?.slice(0, 10_000);
+  if (!psid || !isValidMessengerPsid(psid) || event.message?.is_echo) return;
+  // La página nunca es la paciente: un eco sin is_echo (o mensaje
+  // enviado desde otra app) crearía conversación consigo misma y un
+  // bucle de auto-respuesta.
+  if (psid === pageId) return;
+  // Solo message/postback son entrantes. Delivery/read/reaction/optin
+  // traen sender+timestamp pero no mensaje: procesarlos crearía un
+  // entrante vacío, inflaría unread y fabricaría prueba de ventana
+  // de 24 h para respuesta manual/notificaciones.
+  const isMessage =
+    Boolean(event.message) &&
+    typeof event.message === 'object' &&
+    !Array.isArray(event.message);
+  const isPostback =
+    Boolean(event.postback) &&
+    typeof event.postback === 'object' &&
+    !Array.isArray(event.postback);
+  if (!isMessage && !isPostback) return;
+  // Si el evento declara destinatario, debe ser exactamente esta
+  // página: un recipient presente pero con id no-string (número,
+  // objeto) tampoco pasa; antes se trataba como ausente y enrutaba.
+  if (
+    event.recipient !== undefined &&
+    event.recipient !== null &&
+    recipientId !== pageId
+  ) {
+    return;
+  }
+  const hasAttachment =
+    Array.isArray(event.message?.attachments) &&
+    event.message.attachments.length > 0;
+  // Mensaje sin texto ni adjunto no es un entrante real de Messenger
+  // (sticker/foto/ubicación viajan como attachment): reclamarlo
+  // creaba conversación, unread y prueba de ventana de 24 h de la
+  // nada. Se ignora antes de reclamar, como delivery/read. Un
+  // postback solo-payload sí es acción real de la usuaria y se guarda
+  // (prueba de ventana legítima) aunque no lleve respuesta.
+  if (isMessage && !text && !hasAttachment) return;
+  const timestamp =
+    typeof event.timestamp === 'number' && Number.isFinite(event.timestamp)
+      ? event.timestamp
+      : undefined;
+  // Sin timestamp no hay prueba de ventana de 24 h ni (en postbacks)
+  // clave de idempotencia: sellar el entrante con la hora de recepción
+  // fabricaría ventana para un evento viejo entregado tarde. Los
+  // eventos reales de Messenger siempre traen timestamp. Fail-closed:
+  // se ignora aunque traiga mid. Tampoco vale un timestamp no positivo
+  // ni muy futuro: recortar un futuro lejano a "ahora" fabricaría
+  // ventana igual que sellar con la recepción; solo se tolera el
+  // desfase leve de reloj de Meta (ver recorte a ahora más abajo).
+  if (
+    timestamp === undefined ||
+    timestamp <= 0 ||
+    timestamp > Date.now() + 10 * 60 * 1000
+  ) {
+    return;
+  }
+
+  // Idempotencia: UNIQUE(provider, external_event_id). Duplicado = no
+  // procesar. Con mid, la clave es el mid; sin mid (postbacks), un hash
+  // determinista del contenido — el PSID nunca queda en claro en la clave.
+  const eventKey =
+    mid ??
+    `evt-${await sha256hex(
+      JSON.stringify([
+        tenant.id,
+        psid,
+        timestamp,
+        text ?? '',
+        typeof event.postback?.payload === 'string' ? event.postback.payload : '',
+      ]),
+    )}`;
+  // Token del reclamo: el created_at exacto que esta corrida escribió.
+  // markProcessed y la marca 'failed' solo tocan la fila si sigue en
+  // 'received' con ESTE created_at (CAS): un worker lento (>10 min) al
+  // que otro reintento ya reclamó el evento no puede pisar el estado
+  // del reclamante —sin esto, su 'failed' tardío tras el 'processed'
+  // ajeno hacía reclamable un evento ya respondido y duplicaba la
+  // respuesta en el siguiente duplicado de Meta—.
+  let claimCreatedAt = nowIso();
+  const claim = await env.DB.prepare(
+    `INSERT OR IGNORE INTO webhook_events
+       (id, tenant_id, provider, external_event_id, event_type, payload_json, status, created_at)
+     VALUES (?, ?, 'meta_messenger', ?, 'message', ?, 'received', ?)`,
+  )
+    .bind(
+      newId(),
+      tenant.id,
+      eventKey,
+      // Payload mínimo sin PSID ni texto: el mensaje ya vive en messages;
+      // duplicarlo aquí solo amplía la superficie de datos sensibles.
+      JSON.stringify({
+        kind: event.postback ? 'postback' : 'message',
+        has_text: Boolean(text),
+      }),
+      claimCreatedAt,
+    )
+    .run();
+  // Sin catch: un error de DB al reclamar propaga -> 500 -> Meta
+  // reintenta y la idempotencia protege; tragarlo como "duplicado"
+  // perdería el mensaje con un 200.
+  if ((claim.meta.changes ?? 0) === 0) {
+    // Duplicado: solo se reclama si el intento anterior falló o quedó
+    // atascado en 'received' (worker caído a mitad) hace >10 min. Un
+    // evento processed/ignored o en curso reciente no se reprocesa:
+    // eso duplicaría la respuesta a la paciente. El reclamo es CAS
+    // (estado + created_at exactos) para que dos reintentos en
+    // paralelo no procesen el mismo evento.
+    const existing = await env.DB.prepare(
+      `SELECT tenant_id, status, created_at FROM webhook_events
+        WHERE provider = 'meta_messenger' AND external_event_id = ?`,
+    )
+      .bind(eventKey)
+      .first<{ tenant_id: string; status: string; created_at: string }>();
+    if (!existing || existing.tenant_id !== tenant.id) return;
+    const createdMs = new Date(existing.created_at).getTime();
+    const reclaimable =
+      existing.status === 'failed' ||
+      (existing.status === 'received' &&
+        !Number.isNaN(createdMs) &&
+        Date.now() - createdMs > 10 * 60 * 1000);
+    if (!reclaimable) return;
+    claimCreatedAt = nowIso();
+    const reclaimed = await env.DB.prepare(
+      `UPDATE webhook_events
+          SET status = 'received', error = NULL, processed_at = NULL,
+              created_at = ?
+        WHERE provider = 'meta_messenger' AND external_event_id = ?
+          AND tenant_id = ? AND status = ? AND created_at = ?`,
+    )
+      .bind(claimCreatedAt, eventKey, tenant.id, existing.status, existing.created_at)
+      .run();
+    if ((reclaimed.meta.changes ?? 0) === 0) return; // otro reintento ganó
+  }
+
+  try {
+    // Conversación (única por tenant+canal+PSID).
+    let conversation = await env.DB.prepare(
+      `SELECT id, patient_id, ai_enabled, ai_paused FROM conversations
+        WHERE tenant_id = ? AND channel = 'messenger' AND external_id = ?`,
+    )
+      .bind(tenant.id, psid)
+      .first<{ id: string; patient_id: string | null; ai_enabled: number; ai_paused: number }>();
+    if (!conversation) {
+      // Sin catch: un error de DB aquí propaga -> failed + 500 y Meta
+      // reintenta; tragarlo creaba la conversación sin paciente
+      // vinculado para siempre con un 200 silencioso.
+      const patient = await env.DB.prepare(
+        'SELECT id FROM patients WHERE tenant_id = ? AND messenger_psid = ?',
+      )
+        .bind(tenant.id, psid)
+        .first<{ id: string }>();
+      const id = newId();
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO conversations
+           (id, tenant_id, patient_id, channel, external_id, status,
+            ai_enabled, ai_paused, unread_count, last_message_at, created_at, updated_at)
+         VALUES (?, ?, ?, 'messenger', ?, 'open', 1, 0, 0, ?, ?, ?)`,
+      )
+        .bind(id, tenant.id, patient?.id ?? null, psid, nowIso(), nowIso(), nowIso())
+        .run();
+      conversation = await env.DB.prepare(
+        `SELECT id, patient_id, ai_enabled, ai_paused FROM conversations
+          WHERE tenant_id = ? AND channel = 'messenger' AND external_id = ?`,
+      )
+        .bind(tenant.id, psid)
+        .first();
+      // Insertada (o ya existente por carrera) pero no legible: es un
+      // fallo de DB, no un evento ignorable. Lanzar -> failed + 500 y
+      // Meta reintenta; retornar dejaba el evento atascado en
+      // 'received' y el mensaje perdido con un 200.
+      if (!conversation) throw new Error('conversación no legible tras insert');
+    }
+
+    // Mensaje entrante (external_message_id único: segunda barrera).
+    // created_at = hora REAL del evento (timestamp obligatorio, ver
+    // arriba), recortada a ahora si viene futura: esta fila prueba la
+    // ventana de 24 h en respuesta manual y notificaciones; sellarla
+    // con la recepción abriría ventana para un evento entregado tarde.
+    const inboundId = newId();
+    const inboundAt = new Date(Math.min(timestamp, Date.now())).toISOString();
+    const inboundInsert = await env.DB.prepare(
+      `INSERT OR IGNORE INTO messages
+         (id, tenant_id, conversation_id, channel, direction, sender_type,
+          external_message_id, body, metadata_json, status, created_at)
+       VALUES (?, ?, ?, 'messenger', 'inbound', 'patient', ?, ?, ?, 'received', ?)`,
+    )
+      .bind(
+        inboundId,
+        tenant.id,
+        conversation.id,
+        // Sin mid (postback) la clave hasheada del evento hace de id
+        // externo: con NULL el INSERT OR IGNORE nunca chocaba y cada
+        // reintento reclamado duplicaba la fila entrante, el unread y
+        // la reapertura de una conversación cerrada por el equipo.
+        mid ?? eventKey,
+        text ?? '',
+        // Solo presencia de adjunto, nunca su URL (payload minimizado).
+        hasAttachment ? JSON.stringify({ has_attachment: true }) : '{}',
+        inboundAt,
+      )
+      .run();
+    // unread solo si la fila entrante es nueva: en un reintento
+    // reclamado el mensaje ya existía y no debe contar dos veces.
+    const inboundIsNew = (inboundInsert.meta.changes ?? 0) > 0;
+    await env.DB.prepare(
+      `UPDATE conversations
+          SET last_message_at = ?,
+              unread_count = unread_count + ?,
+              -- Un entrante nuevo reabre una conversación cerrada: sin
+              -- esto quedaba 'closed' con unread y el panel no puede
+              -- responder ni pausar/reactivar (409) ni hay endpoint de
+              -- reapertura, mientras el webhook sí auto-respondía. En
+              -- reintento reclamado (entrante ya existente) no se
+              -- deshace un cierre hecho por el equipo entre intentos.
+              status = CASE
+                WHEN status = 'closed' AND ? = 1 THEN 'open'
+                ELSE status
+              END,
+              updated_at = ?
+        WHERE id = ? AND tenant_id = ?`,
+    )
+      .bind(
+        nowIso(),
+        inboundIsNew ? 1 : 0,
+        inboundIsNew ? 1 : 0,
+        nowIso(),
+        conversation.id,
+        tenant.id,
+      )
+      .run();
+
+    // ¿Quién responde?
+    const guardrail = text ? detectGuardrail(text) : null;
+    const humanHandling = conversation.ai_paused === 1;
+    if (guardrail) {
+      // Emergencia/clínico escala a humano (regla KB-14/KB-15): pausar
+      // la IA en ESTA conversación, tenant-scoped e idempotente, igual
+      // que la tool transfer_to_human pero sin duplicar unread (el
+      // entrante ya lo incrementó si era nuevo). Antes solo se mandaba
+      // el mensaje seguro y el siguiente mensaje volvía a la IA.
+      // Se pausa antes de enviar: si la actualización falla, propaga
+      // -> failed + 500 y Meta reintenta sin haber respondido aún; si
+      // el envío falla después, la conversación ya quedó escalada y
+      // visible para el equipo. Es escritura local: en demo no sale
+      // nada externo y el mensaje seguro queda test_logged como siempre.
+      await env.DB.prepare(
+        `UPDATE conversations
+            SET ai_paused = 1, status = 'pending', updated_at = ?
+          WHERE id = ? AND tenant_id = ?`,
+      )
+        .bind(nowIso(), conversation.id, tenant.id)
+        .run();
+    }
+    if (!inboundIsNew) {
+      // Reintento reclamado con el entrante ya guardado: si el intento
+      // anterior ya dejó una respuesta registrada para ESTE evento
+      // (metadata.webhook_event_key), no se vuelve a correr la IA —sus
+      // tools agendan/cancelan— ni se reenvía. Sin esto, un
+      // markProcessed fallido tras enviar dejaba el evento en
+      // 'received' y el duplicado tardío de Meta (>10 min) lo reclamaba
+      // y duplicaba respuesta y posibles efectos de tools. Solo se
+      // consulta en reintento: en la primera pasada no puede existir.
+      const priorReply = await env.DB.prepare(
+        `SELECT id FROM messages
+          WHERE tenant_id = ? AND conversation_id = ?
+            AND direction = 'outbound'
+            AND json_extract(metadata_json, '$.webhook_event_key') = ?
+          LIMIT 1`,
+      )
+        .bind(tenant.id, conversation.id, eventKey)
+        .first<{ id: string }>();
+      if (priorReply) {
+        await markProcessed(env, tenant.id, eventKey, 'processed', claimCreatedAt);
+        return;
+      }
+    }
+    const aiSettings = await loadAiSettings(env, tenant.id);
+    const aiActive =
+      conversation.ai_enabled === 1 &&
+      !humanHandling &&
+      aiSettings?.enabled === true;
+
+    let reply: string | null = null;
+    let senderType: 'ai' | 'system' = 'system';
+    if (!text && !hasAttachment) {
+      // Solo llega aquí un postback solo-payload (el mensaje vacío se
+      // ignora antes de reclamar): entrante y ventana ya registrados,
+      // sin respuesta automática que inventar.
+      await markProcessed(env, tenant.id, eventKey, 'ignored', claimCreatedAt);
+      return;
+    } else if (!text && humanHandling) {
+      // Adjunto sin texto y una persona lleva la conversación: lo ve
+      // en el panel (unread), sin acuse automático que la interrumpa.
+      reply = null;
+    } else if (!text) {
+      // Adjunto sin texto (foto/estudio): nunca se analiza ni se manda
+      // a la IA; acuse honesto con oferta principal y enlace, igual
+      // que el fallback de texto, en vez de silencio.
+      reply = offerFallbackMessage(bookingUrl(env, tenant.slug), aiSettings);
+    } else if (guardrail === 'emergency') {
+      reply = EMERGENCY_MESSAGE;
+    } else if (guardrail === 'clinical' && !humanHandling) {
+      reply = CLINICAL_MESSAGE;
+    } else if (humanHandling) {
+      reply = null; // una persona lleva la conversación
+    } else if (
+      text &&
+      aiActive &&
+      isDeepSeekConfigured(env) &&
+      // Fuera de la ventana de 24 h la respuesta no se puede enviar
+      // (skipped_window): correr la IA igual gastaba saldo y, peor,
+      // sus tools agendan/cancelan citas en silencio sin que la
+      // paciente reciba confirmación —un evento entregado/reintentado
+      // tarde no debe ejecutar acciones—. Cae al fallback seguro, que
+      // queda registrado skipped_window, y el entrante con unread lo
+      // atiende una persona.
+      isWithin24hWindow(inboundAt)
+    ) {
+      const history = await loadHistory(
+        env,
+        tenant.id,
+        conversation.id,
+        inboundId,
+        mid ?? eventKey,
+      );
+      const result = await runAssistant(
+        env,
+        {
+          tenantId: tenant.id,
+          tenantSlug: tenant.slug,
+          conversationId: conversation.id,
+          psid,
+          clinicName: tenant.name,
+          aiSettings,
+        },
+        text,
+        history,
+      );
+      reply = result.reply;
+      senderType = result.status === 'ok' ? 'ai' : 'system';
+    } else {
+      // IA apagada o sin DeepSeek: mensaje seguro que ofrece primero
+      // la oferta principal (solo se envía con token de página).
+      reply = offerFallbackMessage(bookingUrl(env, tenant.slug), aiSettings);
+    }
+
+    if (reply && !guardrail) {
+      // Relectura justo antes de enviar: ai_paused/ai_enabled se leyeron
+      // al inicio y la IA pudo tardar segundos; si una persona tomó la
+      // conversación (o apagó la IA) en ese lapso, la respuesta
+      // automática ya no debe interrumpirla. Los mensajes de guardrail
+      // quedan fuera: emergencia/clínico salen siempre (el 911 no
+      // espera al panel) y además el propio guardrail ya pausó la
+      // conversación arriba, así que la relectura vería ai_paused=1
+      // puesto por nosotros y suprimiría su mensaje seguro. Un
+      // error de DB al releer no frena el envío (el estado leído al
+      // inicio decía no pausada) ni marca failed: reintentar tras
+      // tools ya ejecutadas sería peor que responder.
+      const current = await env.DB.prepare(
+        `SELECT ai_enabled, ai_paused FROM conversations
+          WHERE id = ? AND tenant_id = ?`,
+      )
+        .bind(conversation.id, tenant.id)
+        .first<{ ai_enabled: number; ai_paused: number }>()
+        .catch((err) => {
+          console.error(
+            '[webhooks] releer conversación falló:',
+            safeErrorName(err),
+          );
+          return null;
+        });
+      if (
+        current &&
+        (current.ai_paused === 1 ||
+          (senderType === 'ai' && current.ai_enabled !== 1))
+      ) {
+        reply = null;
+      }
+    }
+
+    if (reply) {
+      const sent = await sendMessengerMessage(env, {
+        psid,
+        text: reply,
+        // Ventana 24 h desde la hora real del evento ya recortada a
+        // ahora (inboundAt): un reintento/replay viejo no abre ventana
+        // nueva, y un timestamp ligeramente futuro por reloj de Meta
+        // no bloquea la respuesta inmediata.
+        lastInboundAt: inboundAt,
+      });
+      const storedStatus = sent.status === 'sent' ? 'sent' : 'failed';
+      await env.DB.prepare(
+        `INSERT INTO messages
+           (id, tenant_id, conversation_id, channel, direction, sender_type,
+            external_message_id, body, metadata_json, status, created_at)
+         VALUES (?, ?, ?, 'messenger', 'outbound', ?, ?, ?, ?, ?, ?)`,
+      )
+        .bind(
+          newId(),
+          tenant.id,
+          conversation.id,
+          senderType,
+          sent.providerMessageId ?? null,
+          reply,
+          JSON.stringify({
+            send_status: sent.status,
+            detail: sent.detail,
+            // Enlace respuesta<->evento para la barrera anti-duplicado
+            // en reintento reclamado (ver priorReply arriba). La clave
+            // es el mid o el hash evt-…: sin PSID ni texto en claro.
+            webhook_event_key: eventKey,
+            ...(sent.status === 'test_logged'
+              ? { test_logged: true, note: 'Respuesta de prueba registrada, NO enviada.' }
+              : {}),
+          }),
+          storedStatus,
+          nowIso(),
+        )
+        .run()
+        .catch((err) =>
+          console.error('[webhooks] guardar respuesta falló:', safeErrorName(err)),
+        );
+      await env.DB.prepare(
+        'UPDATE conversations SET last_message_at = ?, updated_at = ? WHERE id = ? AND tenant_id = ?',
+      )
+        .bind(nowIso(), nowIso(), conversation.id, tenant.id)
+        .run()
+        .catch(() => undefined);
+    }
+
+    await markProcessed(env, tenant.id, eventKey, 'processed', claimCreatedAt);
+  } catch (err) {
+    console.error('[webhooks] procesar evento falló:', safeErrorName(err));
+    // CAS con el token del reclamo (ver claimCreatedAt): si otro
+    // reintento ya reclamó y procesó el evento, este 'failed' tardío
+    // no lo resucita como reclamable.
+    await env.DB.prepare(
+      `UPDATE webhook_events SET status = 'failed', error = ?, processed_at = ?
+        WHERE provider = 'meta_messenger' AND tenant_id = ?
+          AND external_event_id = ? AND status = 'received'
+          AND created_at = ?`,
+    )
+      .bind(safeErrorName(err), nowIso(), tenant.id, eventKey, claimCreatedAt)
+      .run()
+      .catch(() => undefined);
+    // Propaga: el POST responde 500 y Meta reintenta; en el reintento
+    // el evento failed se reclama (ver idempotencia arriba). Tragar el
+    // error con 200 perdía el mensaje para siempre. Los pasos tras un
+    // envío exitoso ya tragan sus propios errores, así que reintentar
+    // no duplica la respuesta enviada.
+    throw err;
+  }
+}
+
+async function markProcessed(
+  env: IntegrationEnv,
+  tenantId: string,
+  eventKey: string,
+  status: 'processed' | 'ignored',
+  claimCreatedAt: string,
+): Promise<void> {
+  // CAS con el token del reclamo: solo cierra el evento la corrida que
+  // lo reclamó; una corrida lenta ya reclamada por otro reintento no
+  // pisa su estado (ver claimCreatedAt en processEvent).
+  await env.DB.prepare(
+    `UPDATE webhook_events SET status = ?, processed_at = ?
+      WHERE provider = 'meta_messenger' AND tenant_id = ?
+        AND external_event_id = ? AND status = 'received'
+        AND created_at = ?`,
+  )
+    .bind(status, nowIso(), tenantId, eventKey, claimCreatedAt)
+    .run()
+    .catch(() => undefined);
+}
+
+async function loadHistory(
+  env: IntegrationEnv,
+  tenantId: string,
+  conversationId: string,
+  excludeMessageId: string,
+  excludeExternalId?: string,
+): Promise<{ role: 'user' | 'assistant'; content: string }[]> {
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT direction, body FROM messages
+        WHERE tenant_id = ? AND conversation_id = ? AND body != '' AND id != ?
+          AND (external_message_id IS NULL OR external_message_id != ?)
+        ORDER BY created_at DESC LIMIT 10`,
+    )
+      .bind(tenantId, conversationId, excludeMessageId, excludeExternalId ?? '')
+      .all<{ direction: string; body: string }>();
+    // El mensaje actual se excluye por id y por mid: con created_at =
+    // hora del evento un entrante tardío no es el más reciente, y en un
+    // reintento reclamado la fila entrante original tiene otro id.
+    return results
+      .reverse()
+      .map((m) => ({
+        role: m.direction === 'inbound' ? ('user' as const) : ('assistant' as const),
+        content: m.body,
+      }));
+  } catch {
+    return [];
+  }
+}
+
+webhooksRouter.post('/messenger', async (c) => {
+  // Tope en dos capas, ambas ANTES de firma/parseo/DB:
+  // 1) content-length declarado mayor al tope: 413 sin leer un byte.
+  //    (Solo dígitos: un header malformado no habilita ni bloquea; lo
+  //    caza la capa 2. Un content-length menor al real tampoco: la
+  //    capa 2 corta igual durante la lectura.)
+  const declared = c.req.header('content-length')?.trim();
+  if (
+    declared !== undefined &&
+    /^\d+$/.test(declared) &&
+    Number(declared) > MAX_WEBHOOK_BODY_BYTES
+  ) {
+    return c.json({ error: 'Cuerpo demasiado grande.' }, 413);
+  }
+  // 2) Lectura por stream con corte duro a 1 MiB acumulado.
+  const rawBytes = await readBodyWithCap(c.req.raw);
+  if (rawBytes === null) {
+    return c.json({ error: 'Cuerpo demasiado grande.' }, 413);
+  }
+  // Secreto utilizable: puros espacios = no configurado (503 fuera de
+  // demo sin firma, no un 401 eterno) y un espacio de copiado no rompe
+  // la verificación HMAC, mismo criterio que el resto de credenciales.
+  // typeof y no ?.trim(): un META_APP_SECRET no-string (var mal
+  // declarada) es "no configurado" fail-closed, no TypeError->500 que
+  // Meta reintenta hasta desactivar la suscripción. Y en
+  // isUnsignedDemoAllowed ese valor no-string cuenta como secreto
+  // presente, así que tampoco habilita el paso sin firma.
+  const appSecret =
+    typeof c.env.META_APP_SECRET === 'string'
+      ? c.env.META_APP_SECRET.trim()
+      : '';
+  if (appSecret) {
+    // Firma sobre los bytes exactos recibidos, no sobre el string
+    // decodificado/re-codificado.
+    const valid = await verifyMessengerSignature(
+      rawBytes,
+      c.req.header('x-hub-signature-256'),
+      appSecret,
+    );
+    if (!valid) return c.json({ error: 'Firma inválida.' }, 401);
+  } else if (isUnsignedDemoAllowed(c.env)) {
+    // Único caso sin firma: demo explícita sin señal negativa y sin
+    // ningún secreto que proteger (sin token de página no se envía
+    // nada, sin clave de IA no se quema saldo ni se actúa sobre citas
+    // reales vía tools, y sin otros secretos no es un despliegue real
+    // disfrazado de demo).
+    console.warn(
+      '[webhooks] META_APP_SECRET no configurado: aceptando sin firma solo por DEMO_MODE explícito sin secretos.',
+    );
+  } else {
+    return c.json(
+      {
+        error:
+          'META_APP_SECRET no configurado; webhook desactivado (fail-closed).',
+      },
+      503,
+    );
+  }
+
+  // Decodificación recién tras tope + firma: un carácter multibyte
+  // partido entre chunks se recompone porque se decodifica el total
+  // acumulado, no chunk por chunk. UTF-8 inválido -> reemplazos ->
+  // JSON.parse falla -> 400, sin tocar DB.
+  const rawBody = new TextDecoder().decode(rawBytes);
+  let payload: {
+    object?: unknown;
+    entry?: unknown;
+  };
+  try {
+    payload = JSON.parse(rawBody) as typeof payload;
+  } catch {
+    return c.json({ error: 'JSON inválido.' }, 400);
+  }
+  if (!payload || typeof payload !== 'object' || payload.object !== 'page') {
+    return c.text('EVENT_RECEIVED');
+  }
+  const entries = Array.isArray(payload.entry) ? payload.entry : [];
+  let processedEvents = 0;
+  let examinedEntries = 0;
+  let hadFailure = false;
+  // Caché por petición: un lote de la misma página resuelve tenant una
+  // sola vez, y páginas distintas comparten un solo barrido de
+  // integrations (ver TenantResolutionCache), no una consulta por entry.
+  const tenantCache = new Map<string, TenantRef | null>();
+  const resolutionCache: TenantResolutionCache = {};
+  for (const rawEntry of entries) {
+    // Tope también de entries examinadas: sin él, un payload con miles
+    // de entries de páginas desconocidas disparaba miles de consultas
+    // de resolución aunque nunca contara como evento procesado.
+    if (processedEvents >= MAX_WEBHOOK_EVENTS) break;
+    if (examinedEntries >= MAX_WEBHOOK_EVENTS) break;
+    examinedEntries += 1;
+    const entry = (rawEntry ?? {}) as { id?: unknown; messaging?: unknown };
+    const pageId =
+      typeof entry?.id === 'string' && entry.id.length > 0 ? entry.id : undefined;
+    let tenant: TenantRef | null = null;
+    if (pageId && tenantCache.has(pageId)) {
+      tenant = tenantCache.get(pageId) ?? null;
+    } else {
+      try {
+        tenant = await resolveTenant(c.env, pageId, resolutionCache);
+      } catch (err) {
+        // DB caída al resolver: 500 al final para que Meta reintente,
+        // sin dejar de intentar el resto del lote.
+        console.error('[webhooks] resolver tenant falló:', safeErrorName(err));
+        hadFailure = true;
+        continue;
+      }
+      if (pageId) tenantCache.set(pageId, tenant);
+    }
+    if (!tenant || !pageId) {
+      // Sin el id en el log: identificador controlado por el payload
+      // (además evita inyección de líneas de log).
+      console.warn('[webhooks] página sin tenant; evento ignorado.');
+      continue;
+    }
+    const messaging = Array.isArray(entry.messaging) ? entry.messaging : [];
+    for (const event of messaging) {
+      if (processedEvents >= MAX_WEBHOOK_EVENTS) break;
+      processedEvents += 1;
+      try {
+        await processEvent(c.env, tenant, event as MessagingEvent, pageId);
+      } catch {
+        // processEvent ya logueó sin PII y marcó failed: se sigue con
+        // el resto del lote y se responde 500 para el reintento.
+        hadFailure = true;
+      }
+    }
+  }
+  if (hadFailure) {
+    return c.json({ error: 'Error interno del servidor' }, 500);
+  }
+  return c.text('EVENT_RECEIVED');
+});
+
+/**
+ * Demo sin firma, fail-closed con la misma regla que el guard de cuentas
+ * demo (isDemo/hasContradictoryDemoSignals de integrations/types, sin
+ * coerción): señal positiva solo string exacto ('true'/'demo', con trim
+ * y sin importar mayúsculas) —un DEMO_MODE=true booleano, un 1 o un
+ * objeto con toString() NO habilitan— y señal negativa ('false'/
+ * 'production' string o DEMO_MODE=false booleano) que gana en
+ * contradicción. Además, más estricto que isDemo a secas: APP_ENV='demo'
+ * sin DEMO_MODE='true' string no habilita sin firma. Y sin ningún
+ * secreto configurado (ver lista abajo).
+ */
+function isUnsignedDemoAllowed(env: IntegrationEnv): boolean {
+  const demoModeExplicit =
+    typeof env.DEMO_MODE === 'string' &&
+    env.DEMO_MODE.trim().toLowerCase() === 'true';
+  // isDemo ya exige positiva sin negativa; hasContradictoryDemoSignals
+  // se chequea aparte para que la contradicción frene aunque isDemo
+  // cambiara de criterio: sin firma nunca se adivina cuál señal manda.
+  if (!demoModeExplicit || !isDemo(env) || hasContradictoryDemoSignals(env)) {
+    return false;
+  }
+  const secrets: unknown[] = [
+    // Un META_APP_SECRET utilizable nunca llega aquí (rama de firma);
+    // uno no-string mal declarado sí cuenta como configurado y bloquea
+    // el paso sin firma en vez de colarse como "sin secreto".
+    env.META_APP_SECRET,
+    env.META_PAGE_ACCESS_TOKEN,
+    env.DEEPSEEK_API_KEY,
+    env.META_VERIFY_TOKEN,
+    env.RESEND_API_KEY,
+    // Las tres piezas OAuth de Google cuentan como secreto configurado
+    // (contrato, «Env y secretos»): un despliegue con client id o
+    // redirect cargados ya no es demo desechable sin firma, aunque por
+    // sí solos no habiliten salidas.
+    env.GOOGLE_CLIENT_ID,
+    env.GOOGLE_CLIENT_SECRET,
+    env.GOOGLE_REDIRECT_URI,
+    env.SESSION_SECRET,
+    env.TOKEN_ENCRYPTION_KEY,
+    // No está en IntegrationEnv pero sí en el Env real del worker:
+    // un despliegue con secreto de Turnstile no es demo desechable.
+    (env as IntegrationEnv & { TURNSTILE_SECRET_KEY?: string })
+      .TURNSTILE_SECRET_KEY,
+  ];
+  // Configurado = string utilizable (no vacío ni puros espacios, mismo
+  // criterio que el resto de credenciales: un token de espacios no
+  // habilita ningún envío que proteger) o cualquier valor no-string
+  // presente (var mal declarada: fail-closed, no se adivina).
+  return secrets.every(
+    (secret) =>
+      secret === undefined ||
+      secret === null ||
+      (typeof secret === 'string' && secret.trim() === ''),
+  );
+}
+
+// Re-export útil para el panel/coordinador sin importar módulos internos.
+export { isMessengerConfigured };

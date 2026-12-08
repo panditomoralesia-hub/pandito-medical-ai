@@ -1,0 +1,736 @@
+// Panel de administración — PANDITO MEDICAL AI (agente 6)
+// Login, sidebar responsive, tema claro/oscuro persistente y vistas por rol.
+import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import {
+  CalendarDays, Clock, Globe, HeartPulse, LayoutDashboard, LogOut, Menu, MessagesSquare,
+  Moon, Stethoscope, Sun, Users, Wallet, X, Bot,
+} from 'lucide-react';
+import { Alert, Badge, Button, Input, Label, Spinner } from '../components';
+import { apiGet, ApiError, authApi, errMsg, type AuthUser } from '../lib/api';
+import type { Toast } from './ui';
+// Vistas con carga diferida: el login no descarga Agenda/FullCalendar ni
+// las demás vistas; cada chunk baja al entrar a su sección.
+//
+// Chunk de vista viejo tras un despliegue (panel abierto durante el
+// deploy y navegación a una sección aún no descargada): mismo trato que
+// el chunk del propio AdminApp en App.tsx — UNA recarga automática para
+// traer index/hashes vigentes, con marca anti-loop en sessionStorage.
+// La clave es DISTINTA a la de App.tsx a propósito: aquella se borra en
+// cuanto AdminApp carga, y si compartieran clave, tras la recarga el
+// éxito de AdminApp borraría la marca antes de reintentar la vista y un
+// fallo persistente recargaría en loop. Esta marca solo se borra cuando
+// una vista carga bien (tras la recarga se reintenta la misma vista del
+// hash, así que su éxito prueba que el chunk vigente ya baja). Sin
+// sessionStorage no se recarga nada y el ViewErrorBoundary lo dice tal
+// cual; recargaVistaYaIntentada solo vale true si la marca prueba que
+// la recarga automática ya ocurrió en esta sesión.
+type View = 'dashboard' | 'agenda' | 'pacientes' | 'servicios' | 'horarios' | 'finanzas' | 'pagina' | 'conversaciones' | 'sistema';
+const VIEW_IDS: View[] = ['dashboard', 'agenda', 'pacientes', 'conversaciones', 'servicios', 'horarios', 'finanzas', 'pagina', 'sistema'];
+const CLAVE_RECARGA_VISTA = 'pandito-admin-view-chunk-reload';
+let recargaVistaYaIntentada = false;
+function lazyView<P>(id: View, load: () => Promise<{ default: ComponentType<P> }>) {
+  return lazy(async () => {
+    try {
+      const modulo = await load();
+      try { sessionStorage.removeItem(CLAVE_RECARGA_VISTA); } catch { /* sin storage */ }
+      return modulo;
+    } catch (err) {
+      let yaRecargo = false;
+      let marcaGuardada = false;
+      try {
+        yaRecargo = sessionStorage.getItem(CLAVE_RECARGA_VISTA) === '1';
+        if (!yaRecargo) {
+          sessionStorage.setItem(CLAVE_RECARGA_VISTA, '1');
+          marcaGuardada = true;
+        }
+      } catch { /* sin storage: no hubo ni habrá recarga automática */ }
+      if (yaRecargo) {
+        recargaVistaYaIntentada = true;
+        throw err;
+      }
+      if (marcaGuardada) {
+        // Si la persona ya navegó a otra vista que sí cargó mientras
+        // este chunk fallaba, no recargarle la página encima: se
+        // devuelve la marca (otra vista vieja conserva su recarga única)
+        // y el rechazo queda en el boundary si vuelve a esta sección.
+        const h = location.hash.replace('#', '');
+        const esVistaActual = h === id || (id === 'dashboard' && !VIEW_IDS.includes(h as View));
+        if (!esVistaActual) {
+          try { sessionStorage.removeItem(CLAVE_RECARGA_VISTA); } catch { /* sin storage */ }
+          throw err;
+        }
+        location.reload();
+        // Promesa que nunca resuelve: queda el fallback de Suspense
+        // mientras el navegador recarga, sin parpadeo de error.
+        return new Promise<never>(() => {});
+      }
+      throw err;
+    }
+  });
+}
+const Dashboard = lazyView('dashboard', () => import('./views/Dashboard'));
+const Agenda = lazyView('agenda', () => import('./views/Agenda'));
+const Patients = lazyView('pacientes', () => import('./views/Patients'));
+const Services = lazyView('servicios', () => import('./views/Services'));
+const Hours = lazyView('horarios', () => import('./views/Hours'));
+const Finance = lazyView('finanzas', () => import('./views/Finance'));
+const SiteEditor = lazyView('pagina', () => import('./views/SiteEditor'));
+const Conversations = lazyView('conversaciones', () => import('./views/Conversations'));
+const System = lazyView('sistema', () => import('./views/System'));
+import './admin.css';
+
+const NAV: { id: View; label: string; icon: typeof LayoutDashboard; adminOnly?: boolean }[] = [
+  { id: 'dashboard', label: 'Resumen', icon: LayoutDashboard },
+  { id: 'agenda', label: 'Agenda', icon: CalendarDays },
+  { id: 'pacientes', label: 'Pacientes', icon: Users },
+  { id: 'conversaciones', label: 'Conversaciones', icon: MessagesSquare },
+  { id: 'servicios', label: 'Servicios', icon: Stethoscope },
+  { id: 'horarios', label: 'Horarios y bloqueos', icon: Clock },
+  { id: 'finanzas', label: 'Finanzas', icon: Wallet, adminOnly: true },
+  { id: 'pagina', label: 'Editor de página', icon: Globe, adminOnly: true },
+  { id: 'sistema', label: 'IA e integraciones', icon: Bot, adminOnly: true },
+];
+const ROLE_LABEL: Record<string, string> = {
+  superadmin: 'Superadmin', clinic_admin: 'Administración', doctor: 'Doctora', receptionist: 'Recepción',
+};
+
+export default function AdminApp() {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [checking, setChecking] = useState(true);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [demo, setDemo] = useState(false);
+  const [view, setView] = useState<View>(() => {
+    const h = location.hash.replace('#', '') as View;
+    return NAV.some((n) => n.id === h) ? h : 'dashboard';
+  });
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    let inicial: 'light' | 'dark' = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    try {
+      const saved = localStorage.getItem('pandito-admin-theme');
+      if (saved === 'dark' || saved === 'light') inicial = saved;
+    } catch { /* almacenamiento no disponible */ }
+    // Clase dark y meta theme-color/color-scheme desde el primer render:
+    // sin destello claro ni barra del navegador clara cuando el tema
+    // guardado (o el del sistema) es oscuro. El efecto de tema los
+    // mantiene al togglear y la limpieza restaura los de index.html.
+    document.documentElement.classList.toggle('dark', inicial === 'dark');
+    const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    const colorScheme = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+    if (themeColor) themeColor.content = inicial === 'dark' ? '#171210' : '#fffaf7';
+    if (colorScheme) colorScheme.content = inicial;
+    return inicial;
+  });
+  const [toastState, setToastState] = useState<{ msg: string; ok: boolean | 'info' } | null>(null);
+
+  const toastTimer = useRef<number | undefined>(undefined);
+  const toast: Toast = useCallback((msg, ok = true) => {
+    window.clearTimeout(toastTimer.current);
+    setToastState({ msg, ok });
+    toastTimer.current = window.setTimeout(() => setToastState(null), 5200);
+  }, []);
+
+  // Solo el toggle explícito persiste: si nunca se tocó, el panel sigue
+  // la preferencia del sistema en cada visita en vez de congelar la de
+  // la primera. El efecto de abajo solo aplica clase/meta, no guarda.
+  const toggleTheme = () => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem('pandito-admin-theme', next); } catch { /* sin persistencia */ }
+    setTheme(next);
+  };
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    // Barra del navegador acorde al tema del panel (index.html declara
+    // theme-color/color-scheme fijos para la pública): se actualizan los
+    // meta al montar/togglear y se restauran al salir (efecto de abajo),
+    // sin tocar index.html ni la página pública.
+    const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    const colorScheme = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+    if (themeColor) themeColor.content = theme === 'dark' ? '#171210' : '#fffaf7';
+    if (colorScheme) colorScheme.content = theme;
+  }, [theme]);
+  // Sin preferencia guardada, el panel sigue al sistema EN VIVO (antes
+  // solo lo leía al montar: si el SO cambiaba a oscuro con el panel
+  // abierto, quedaba claro hasta recargar). Con preferencia guardada el
+  // sistema no manda. Y el toggle en otra pestaña se refleja aquí vía
+  // storage (ese evento no llega a la pestaña que lo originó); si la
+  // otra pestaña borra la preferencia, se vuelve a seguir al sistema.
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const temaSistema = () => (mq?.matches ? 'dark' : 'light') as 'light' | 'dark';
+    const onSystem = () => {
+      let saved: string | null = null;
+      try { saved = localStorage.getItem('pandito-admin-theme'); } catch { /* sin storage */ }
+      if (saved !== 'dark' && saved !== 'light') setTheme(temaSistema());
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === null) { setTheme(temaSistema()); return; } // clear() en otra pestaña
+      if (e.key !== 'pandito-admin-theme') return;
+      if (e.newValue === 'dark' || e.newValue === 'light') setTheme(e.newValue);
+      else setTheme(temaSistema());
+    };
+    mq?.addEventListener?.('change', onSystem);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      mq?.removeEventListener?.('change', onSystem);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+  // Al salir del panel, la página pública no hereda el tema oscuro ni los
+  // meta del panel. No se capturan "originales" al montar: el script
+  // inline de index.html y main.tsx ya pusieron los meta del admin antes
+  // del primer render, así que capturarlos restauraría valores del
+  // panel sobre la pública. Se restauran los valores públicos fijos de
+  // index.html (espejo: theme-color #b76e79, color-scheme light; si
+  // index.html cambia, actualizar aquí y en main.tsx).
+  useEffect(() => () => {
+    document.documentElement.classList.remove('dark');
+    const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    const colorScheme = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+    if (themeColor) themeColor.content = '#b76e79';
+    if (colorScheme) colorScheme.content = 'light';
+  }, []);
+
+  const mainRef = useRef<HTMLElement>(null);
+  // A dónde va el foco al cerrar el drawer móvil: 'menu' (Escape, X,
+  // backdrop, misma vista: vuelta al botón que lo abrió), 'main' (se
+  // navegó a otra vista o la ventana creció a escritorio: el botón de
+  // menú queda oculto o la vista cambió y el foco debe caer en el
+  // contenido, no en <body>) o 'ninguno' (logout: el login enfoca su
+  // correo con autoFocus). La limpieza del efecto del drawer lo lee.
+  const cierreDrawerRef = useRef<'menu' | 'main' | 'ninguno'>('menu');
+
+  // Atrás/adelante del navegador y enlaces #vista mantienen la vista al día.
+  useEffect(() => {
+    const onHash = () => {
+      const h = location.hash.replace('#', '') as View;
+      if (!NAV.some((n) => n.id === h)) return;
+      // Atrás/adelante con el drawer abierto: la vista cambia detrás del
+      // aria-modal; se cierra el drawer y el foco va al contenido nuevo
+      // en vez de quedar atrapado en un menú de otra vista.
+      if (menuOpen) { cierreDrawerRef.current = 'main'; setMenuOpen(false); }
+      setView(h);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [menuOpen]);
+
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const menuBtnRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    cierreDrawerRef.current = 'menu';
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => {
+      // isComposing: Escape en composición IME cancela la composición,
+      // no debe cerrar el drawer (mismo criterio que el Modal).
+      if (e.key === 'Escape' && !e.isComposing) { setMenuOpen(false); return; }
+      if (e.key !== 'Tab' || !drawerRef.current) return;
+      const focusables = [...drawerRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabIndex]:not([tabIndex="-1"])')]
+        .filter((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden');
+      if (!focusables.length) { e.preventDefault(); return; }
+      const first = focusables[0]; const last = focusables[focusables.length - 1];
+      // Foco fuera del drawer (click en texto no enfocable lo manda a
+      // <body>, o el skip-link de App): el Tab reingresa por el extremo
+      // que toca en vez de escapar detrás del aria-modal. El fondo
+      // además va inert mientras el drawer está abierto (ver render).
+      if (!drawerRef.current.contains(document.activeElement)) {
+        e.preventDefault(); (e.shiftKey ? last : first).focus(); return;
+      }
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    // Si la ventana crece a escritorio con el drawer abierto, ciérralo:
+    // el diálogo es lg:hidden y el foco quedaría en un elemento oculto.
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onMq = () => {
+      if (!mq.matches) return;
+      // El botón de menú es lg:hidden: devolverle el foco en escritorio
+      // lo tiraba a <body>. El foco va al contenido.
+      cierreDrawerRef.current = 'main';
+      setMenuOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    mq.addEventListener('change', onMq);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      mq.removeEventListener('change', onMq);
+      document.body.style.overflow = prevOverflow;
+      const destino = cierreDrawerRef.current;
+      cierreDrawerRef.current = 'menu';
+      if (destino === 'ninguno') return;
+      if (destino === 'main' && mainRef.current?.isConnected) {
+        mainRef.current.focus({ preventScroll: true });
+      } else if (!window.matchMedia('(min-width: 1024px)').matches) {
+        menuBtnRef.current?.focus();
+      } else if (mainRef.current?.isConnected) {
+        mainRef.current.focus({ preventScroll: true });
+      }
+    };
+  }, [menuOpen]);
+
+  const checkSession = useCallback(() => {
+    setChecking(true); setSessionError(null);
+    authApi.me()
+      .then((r) => setUser(r.user))
+      .catch((err) => {
+        setUser(null);
+        // 401 = sin sesión (login normal). Red/servidor caído no es
+        // "no has iniciado sesión": se avisa y se ofrece reintentar.
+        if (!(err instanceof ApiError && err.status === 401)) setSessionError(errMsg(err));
+      })
+      .finally(() => setChecking(false));
+  }, []);
+  useEffect(() => {
+    apiGet<{ demo: boolean }>('/api/health').then((h) => setDemo(!!h.demo)).catch(() => setDemo(false));
+    checkSession();
+  }, [checkSession]);
+
+  useEffect(() => {
+    if (!user) return;
+    const admin = user.role === 'clinic_admin' || user.role === 'superadmin';
+    const item = NAV.find((n) => n.id === view);
+    if (item?.adminOnly && !admin) {
+      setView('dashboard');
+      history.replaceState(null, '', '#dashboard');
+      toast('Esa sección es solo para administración.', false);
+    }
+  }, [user, view, toast]);
+
+  // Salida al login (logout o sesión expirada/revocada): no heredar la
+  // vista ni la URL de quien salió. Antes quedaban #finanzas y el
+  // ?tenantId= del superadmin en la barra, y la siguiente persona que
+  // entraba en la misma pestaña aterrizaba en la sección anterior (con
+  // toast de rol si no le tocaba) y con un tenant ajeno en la URL. El
+  // deep link de una visita nueva sí se respeta: esto solo corre al salir.
+  const userRef = useRef<AuthUser | null>(null);
+  useEffect(() => { userRef.current = user; }, [user]);
+  const salirAlLogin = useCallback((aviso: string, ok: boolean | 'info' = true) => {
+    cierreDrawerRef.current = 'ninguno';
+    userRef.current = null;
+    setMenuOpen(false);
+    setUser(null);
+    setView('dashboard');
+    history.replaceState(null, '', location.pathname);
+    toast(aviso, ok);
+  }, [toast]);
+
+  // Sesión expirada/revocada con el panel abierto (o cambiada en otra
+  // pestaña de la misma computadora): sin esto el shell seguía mostrando
+  // datos de pacientes y cada vista fallaba con su propio error. Al
+  // volver a la pestaña se reverifica /me (máx. cada 30 s); solo un 401
+  // definitivo saca al login, un fallo de red no expulsa a nadie.
+  // apiGet directo y no authApi.me: me() olvida el rol conocido ante
+  // CUALQUIER fallo y eso cortaría la propagación de ?tenantId= del
+  // superadmin tras un corte de red transitorio.
+  const ultimaVerificacionRef = useRef(0);
+  useEffect(() => {
+    if (!user) return;
+    ultimaVerificacionRef.current = Date.now();
+    const verificar = () => {
+      if (document.visibilityState !== 'visible' || loggingOut) return;
+      if (Date.now() - ultimaVerificacionRef.current < 30_000) return;
+      ultimaVerificacionRef.current = Date.now();
+      apiGet<{ user: AuthUser }>('/api/auth/me')
+        .then((r) => {
+          // Si entre tanto hubo logout manual, esta respuesta ya no
+          // manda (no pisar el «Sesión cerrada» con un aviso de expiración).
+          if (userRef.current?.id !== user.id) return;
+          // Otra pestaña cerró sesión y entró otra persona (o cambió el
+          // rol): este shell y sus vistas ya montadas son de la sesión
+          // anterior; recargar resincroniza todo con la sesión real.
+          if (r.user.id !== user.id || r.user.role !== user.role) location.reload();
+        })
+        .catch((err) => {
+          if (userRef.current?.id !== user.id) return;
+          if (err instanceof ApiError && err.status === 401) {
+            salirAlLogin('Tu sesión expiró o fue revocada. Inicia sesión de nuevo.', 'info');
+          }
+        });
+    };
+    document.addEventListener('visibilitychange', verificar);
+    window.addEventListener('focus', verificar);
+    return () => {
+      document.removeEventListener('visibilitychange', verificar);
+      window.removeEventListener('focus', verificar);
+    };
+  }, [user, loggingOut, salirAlLogin]);
+
+  const cerrarSesion = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await authApi.logout();
+      salirAlLogin('Sesión cerrada.');
+    } catch (err) {
+      // El servidor limpia la cookie aunque responda 429/500 en el
+      // handler de logout, pero un 403 CSRF o un corte de red no la
+      // tocan: por el status solo no se sabe si la sesión sigue viva.
+      // Se verifica con /me: 401 = ya no hay sesión en este navegador
+      // (salir al login en vez de dejar el panel con datos a la vista
+      // en una computadora compartida, avisando que la revocación en
+      // servidor no quedó confirmada); si /me responde, la sesión sigue
+      // y se avisa el fallo sin fingir el cierre.
+      try {
+        const r = await authApi.me();
+        if (user && r.user.id !== user.id) { location.reload(); return; }
+        toast(`No se pudo cerrar la sesión: ${errMsg(err)}`, false);
+      } catch (meErr) {
+        if (meErr instanceof ApiError && meErr.status === 401) {
+          salirAlLogin('La sesión se cerró en este navegador, pero el servidor no confirmó la revocación. Si compartes esta computadora, avisa a administración.', 'info');
+        } else {
+          toast(`No se pudo cerrar la sesión: ${errMsg(err)}`, false);
+        }
+      }
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
+  const go = (v: View, focoAlContenido = false) => {
+    // Fail-closed también en la entrada de navegación, no solo en el
+    // filtro del menú: una vista adminOnly sin rol admin no se abre
+    // aunque un caller futuro la pida (el servidor además responde 403).
+    const admin = user?.role === 'clinic_admin' || user?.role === 'superadmin';
+    if (NAV.find((n) => n.id === v)?.adminOnly && !admin) {
+      setMenuOpen(false);
+      toast('Esa sección es solo para administración.', false);
+      return;
+    }
+    if (v === view) {
+      // Misma vista: cerrar el drawer (foco al botón de menú) y sanear
+      // un hash que no corresponde (#basura de un enlace tecleado).
+      setMenuOpen(false);
+      if (location.hash !== `#${v}`) history.replaceState(null, '', `#${v}`);
+      return;
+    }
+    // Navegar desde el drawer: al cerrarse, el foco va al contenido de
+    // la vista nueva (la limpieza del efecto lo hace tras quitar el
+    // inert), no de vuelta al botón de menú.
+    if (menuOpen) cierreDrawerRef.current = 'main';
+    setMenuOpen(false);
+    setView(v);
+    history.pushState(null, '', `#${v}`);
+    window.scrollTo(0, 0);
+    // Botones dentro de la vista que se desmonta (p. ej. el acceso a
+    // Agenda del Resumen): sin esto el foco caía a <body>.
+    if (focoAlContenido && !menuOpen) {
+      requestAnimationFrame(() => mainRef.current?.focus({ preventScroll: true }));
+    }
+  };
+
+  if (checking) {
+    return (
+      <div className="pandito-admin grid min-h-dvh place-items-center" data-theme={theme}>
+        <main id="contenido" tabIndex={-1}><Spinner label="Verificando tu sesión…" /></main>
+      </div>
+    );
+  }
+  if (sessionError) {
+    return (
+      <div className="pandito-admin grid min-h-dvh place-items-center px-5" data-theme={theme}>
+        <main id="contenido" tabIndex={-1} className="w-full max-w-md">
+          <Alert tone="error"><span className="font-semibold">No se pudo verificar tu sesión.</span> {sessionError}</Alert>
+          <Button className="mt-4 w-full" onClick={checkSession}>Reintentar</Button>
+          <a href="/" className="a-accent mt-4 block text-center text-sm font-semibold underline">Volver a la página pública</a>
+        </main>
+      </div>
+    );
+  }
+  if (!user) {
+    return (
+      <div className="pandito-admin" data-theme={theme}>
+        <Login demo={demo} theme={theme} onTheme={toggleTheme}
+          onLogin={(u) => { setUser(u); toast(`Hola de nuevo. Sesión iniciada como ${ROLE_LABEL[u.role] ?? u.role}.`); }} />
+        {toastState && <ToastBox {...toastState} />}
+      </div>
+    );
+  }
+
+  const isAdmin = user.role === 'clinic_admin' || user.role === 'superadmin';
+  const nav = NAV.filter((n) => !n.adminOnly || isAdmin);
+  const activeView = nav.some((n) => n.id === view) ? view : 'dashboard';
+
+  const sidebar = (
+    <div className="flex h-full flex-col">
+      <div className="flex items-center gap-3 px-5 pb-5 pt-6">
+        <span className="grid size-11 shrink-0 place-items-center rounded-2xl text-white" style={{ background: 'var(--a-accent)' }}>
+          <HeartPulse className="size-6" />
+        </span>
+        <div className="min-w-0">
+          <p className="truncate font-serif text-lg leading-tight">Ginecología Integral Gto</p>
+          <p className="a-muted text-xs">PANDITO MEDICAL AI</p>
+        </div>
+      </div>
+      {demo && <div className="px-5 pb-3"><Badge tone="gold">Modo demo · datos ficticios</Badge></div>}
+      <nav className="flex-1 space-y-1 overflow-y-auto px-3" aria-label="Secciones del panel">
+        {nav.map((n) => (
+          <button key={n.id} type="button" onClick={() => go(n.id)}
+            className="flex w-full cursor-pointer items-center gap-3 rounded-2xl px-3.5 py-2.5 text-left text-[15px] font-medium transition hover:opacity-80"
+            style={activeView === n.id
+              ? { background: 'var(--a-accent-soft)', color: 'var(--a-accent)', fontWeight: 700 }
+              : { color: 'var(--a-muted)' }}
+            aria-current={activeView === n.id ? 'page' : undefined}>
+            <n.icon className="size-5 shrink-0" />{n.label}
+          </button>
+        ))}
+      </nav>
+      <div className="a-border border-t px-5 py-4">
+        <p className="truncate text-sm font-bold" title={user.name ?? user.email}>{user.name ?? user.email}</p>
+        <p className="a-muted truncate text-xs" title={`${ROLE_LABEL[user.role] ?? user.role} · ${user.email}`}>{ROLE_LABEL[user.role] ?? user.role} · {user.email}</p>
+        <div className="mt-3 flex gap-2">
+          <Button size="sm" variant="outline" onClick={toggleTheme}
+            aria-label={theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'}>
+            {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
+            {theme === 'dark' ? 'Claro' : 'Oscuro'}
+          </Button>
+          <Button size="sm" variant="ghost" loading={loggingOut} onClick={() => void cerrarSesion()}>
+            <LogOut className="size-4" /> Salir
+          </Button>
+        </div>
+        <a href="/" className="a-accent mt-3 inline-block text-xs font-semibold underline">Ver página pública</a>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="pandito-admin" data-theme={theme}>
+      <div className="mx-auto flex min-h-dvh max-w-[1500px]">
+        {/* inert con el drawer abierto: el aria-modal deja de ser solo
+            promesa (fondo fuera de Tab y del lector de pantalla). */}
+        <aside inert={menuOpen} className="a-sidebar sticky top-0 hidden h-dvh w-72 shrink-0 border-r lg:block">{sidebar}</aside>
+        {menuOpen && (
+          <div ref={drawerRef} id="menu-panel" className="fixed inset-0 z-[70] lg:hidden" role="dialog" aria-modal="true" aria-label="Menú del panel">
+            <div aria-hidden="true" className="absolute inset-0 bg-black/50" onClick={() => setMenuOpen(false)} />
+            <aside className="a-sidebar absolute inset-y-0 left-0 w-72 max-w-[85vw] shadow-2xl">
+              <button type="button" autoFocus aria-label="Cerrar menú" className="absolute right-3 top-3 grid size-11 cursor-pointer place-items-center rounded-full"
+                style={{ background: 'var(--a-accent-soft)' }} onClick={() => setMenuOpen(false)}>
+                <X className="size-5" />
+              </button>
+              {sidebar}
+            </aside>
+          </div>
+        )}
+        <main id="contenido" ref={mainRef} tabIndex={-1} inert={menuOpen} className="min-w-0 flex-1 px-4 py-5 sm:px-7 sm:py-8">
+          <div className="mb-5 flex items-center justify-between lg:hidden">
+            <button type="button" ref={menuBtnRef} className="a-surface flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-4 py-2.5 font-semibold"
+              aria-expanded={menuOpen} aria-haspopup="dialog" aria-controls="menu-panel" onClick={() => setMenuOpen(true)}>
+              <Menu className="size-5" /> Menú
+            </button>
+            <p className="font-serif text-lg">Ginecología Integral Gto</p>
+            <button type="button" aria-label={theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'} className="a-surface grid size-11 cursor-pointer place-items-center rounded-full"
+              onClick={toggleTheme}>
+              {theme === 'dark' ? <Sun className="size-5" /> : <Moon className="size-5" />}
+            </button>
+          </div>
+          {user.role === 'superadmin' && <SuperadminTenantBar toast={toast} />}
+          {/* Boundary por vista (key = vista, se resetea al navegar): un
+              chunk que no bajó tras la recarga única o un error de render
+              de una sección ya no tumba todo el shell (antes caía al
+              boundary de App.tsx y se perdían menú, tema y Salir). */}
+          <ViewErrorBoundary key={activeView}
+            label={NAV.find((n) => n.id === activeView)?.label ?? 'esta sección'}
+            esResumen={activeView === 'dashboard'}
+            onHome={() => go('dashboard', true)}>
+            <Suspense fallback={<Spinner label="Cargando sección…" />}>
+            {activeView === 'dashboard' && <Dashboard goAgenda={() => go('agenda', true)} />}
+            {activeView === 'agenda' && <Agenda toast={toast} />}
+            {activeView === 'pacientes' && <Patients toast={toast} />}
+            {activeView === 'conversaciones' && <Conversations toast={toast} />}
+            {activeView === 'servicios' && <Services toast={toast} />}
+            {activeView === 'horarios' && <Hours toast={toast} />}
+            {activeView === 'finanzas' && isAdmin && <Finance toast={toast} />}
+            {activeView === 'pagina' && isAdmin && <SiteEditor toast={toast} />}
+            {activeView === 'sistema' && isAdmin && <System toast={toast} />}
+            </Suspense>
+          </ViewErrorBoundary>
+        </main>
+      </div>
+      {toastState && <ToastBox {...toastState} />}
+    </div>
+  );
+}
+
+function ToastBox({ msg, ok }: { msg: string; ok: boolean | 'info' }) {
+  return (
+    <div role={ok === false ? 'alert' : 'status'} aria-live={ok === false ? 'assertive' : 'polite'} className="fixed bottom-5 left-1/2 z-[90] w-[min(92vw,520px)] -translate-x-1/2 rounded-2xl px-5 py-3.5 text-center text-sm font-semibold text-white shadow-2xl"
+      style={{ background: ok === 'info' ? '#b45309' : ok ? '#2e7d5b' : '#b91c1c' }}>
+      {msg}
+    </div>
+  );
+}
+
+/**
+ * Fallo de una vista (chunk que no bajó o error de render): el shell
+ * sigue vivo — menú, tema y Salir — y se ofrece recargar (trae los
+ * hashes vigentes; borra la marca anti-loop para que esa recarga manual
+ * no quede contada como la automática) o volver al Resumen. El mensaje
+ * no afirma la causa ni promete una recarga que no ocurrió: espejo del
+ * AdminErrorBoundary de App.tsx.
+ */
+class ViewErrorBoundary extends Component<
+  { label: string; esResumen: boolean; onHome: () => void; children: ReactNode },
+  { fallo: boolean }
+> {
+  state = { fallo: false };
+  static getDerivedStateFromError() { return { fallo: true }; }
+  componentDidCatch(err: unknown) { console.error('[admin] No se pudo cargar la sección:', err); }
+  render() {
+    if (!this.state.fallo) return this.props.children;
+    return (
+      <div role="alert" className="mx-auto max-w-md pt-16 text-center">
+        <p className="font-serif text-2xl">No se pudo cargar {this.props.label}</p>
+        <p className="a-muted mt-2 text-sm">
+          Algo falló al cargar esta sección: puede ser una actualización reciente, tu conexión o un error interno.{' '}
+          {recargaVistaYaIntentada
+            ? 'Ya se intentó recargar una vez automáticamente; si sigue fallando, revisa tu internet y vuelve a intentarlo.'
+            : 'No se recargó automáticamente. Revisa tu internet y usa el botón para recargar.'}
+        </p>
+        <div className="mt-5 flex flex-wrap justify-center gap-2">
+          <Button onClick={() => {
+            try { sessionStorage.removeItem(CLAVE_RECARGA_VISTA); } catch { /* sin storage */ }
+            location.reload();
+          }}>Recargar</Button>
+          {!this.props.esResumen && (
+            <Button variant="outline" onClick={this.props.onHome}>Ir a Resumen</Button>
+          )}
+        </div>
+      </div>
+    );
+  }
+}
+
+/**
+ * Superadmin: elegir consultorio sin editar la URL a mano. No hay endpoint
+ * de lista de tenants, así que no se inventa un selector: se pega el ID
+ * exacto y se aplica como ?tenantId= (la API tenantScope sigue siendo la
+ * autoridad; un ID ajeno/inexistente responde error, no cae a otro tenant).
+ * Aplicar recarga el panel para que todas las vistas pidan con ese tenant.
+ */
+/** Mismo formato de ID que valida tenantScope en el servidor. */
+const TENANT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+function SuperadminTenantBar({ toast }: { toast: Toast }) {
+  const tenantIds = new URLSearchParams(location.search).getAll('tenantId');
+  const current = tenantIds[0]?.trim() ?? '';
+  const currentValid = TENANT_ID_RE.test(current);
+  // ?tenantId=a&tenantId=b: cliente (URLSearchParams.get) y servidor
+  // (Hono query) toman el primero, pero la URL dice dos cosas; se avisa
+  // y aplicar/quitar lo normaliza a uno solo (set/delete reemplazan
+  // todas las copias).
+  const duplicado = tenantIds.length > 1;
+  const [value, setValue] = useState(current);
+  const apply = (tenantId: string) => {
+    const params = new URLSearchParams(location.search);
+    if (tenantId) params.set('tenantId', tenantId); else params.delete('tenantId');
+    // Parámetros del callback de Google del tenant anterior: cambiar de
+    // consultorio no debe reprocesar ese regreso (doctorId era de otro
+    // tenant) al recargar.
+    params.delete('google'); params.delete('reason'); params.delete('doctorId');
+    const qs = params.toString();
+    location.assign(`${location.pathname}${qs ? `?${qs}` : ''}${location.hash}`);
+  };
+  return (
+    <div className="mb-5">
+      <Alert tone="info">
+        <span className="font-semibold">Sesión superadmin.</span>{' '}
+        {current && currentValid
+          ? <>Consultorio indicado en <b>?tenantId=</b>: <b className="break-all">{current}</b>. El servidor valida que exista; si no existe responde <b>tenant_not_found</b>, no opera otro tenant.</>
+          : current
+            ? <>El <b>?tenantId=</b> de la URL (<b className="break-all">{current}</b>) no tiene el formato que acepta el servidor, así que la API lo rechaza; quítalo o pega un ID válido.</>
+            : <>Sin <b>?tenantId=</b> la API responde <b>tenant_required</b> en lugar de caer a un tenant por defecto.</>}
+        {duplicado && <> Ojo: la URL trae <b>?tenantId=</b> repetido ({tenantIds.length} veces); manda el primero y los demás se ignoran. Aplica o quita el tenant para dejar uno solo.</>}
+        {' '}Pega el ID exacto del consultorio para cambiar; no hay lista de tenants en la API y el servidor valida el acceso.
+        <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={(e) => {
+          e.preventDefault();
+          const tenantId = value.trim();
+          if (!tenantId) { toast('Pega el ID del consultorio o usa «Quitar tenant».', false); return; }
+          if (!TENANT_ID_RE.test(tenantId)) {
+            toast('Ese ID no tiene el formato que acepta el servidor: empieza con letra o número y solo lleva letras, números, punto, guion, guion bajo o dos puntos (máx. 128).', false); return;
+          }
+          if (tenantId === current && !duplicado) { toast('Ese consultorio ya está indicado en la URL.', 'info'); return; }
+          apply(tenantId);
+        }}>
+          <Label htmlFor="superadmin-tenant-id" className="sr-only">ID del consultorio a operar</Label>
+          {/* Sin maxLength: truncar en silencio un ID pegado lo
+              convertiría en otro ID distinto; el regex ya rechaza
+              lo que pase de 128 con aviso. */}
+          <Input id="superadmin-tenant-id" className="!w-auto min-w-56 flex-1" value={value} onChange={(e) => setValue(e.target.value)}
+            placeholder="ID del consultorio (tenantId)" autoComplete="off" autoCapitalize="off" spellCheck={false} />
+          <Button type="submit" size="sm">Operar este consultorio</Button>
+          {current && (
+            <Button type="button" size="sm" variant="outline" onClick={() => apply('')}>Quitar tenant</Button>
+          )}
+        </form>
+      </Alert>
+    </div>
+  );
+}
+
+function Login({ demo, theme, onTheme, onLogin }: {
+  demo: boolean; theme: 'light' | 'dark'; onTheme: () => void; onLogin: (u: AuthUser) => void;
+}) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true); setError(null);
+    try {
+      const r = await authApi.login(email.trim(), password);
+      onLogin(r.user);
+    } catch (err) { setError(errMsg(err)); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <main id="contenido" tabIndex={-1} className="mx-auto grid min-h-dvh w-full max-w-6xl items-center gap-10 px-5 py-10 lg:grid-cols-2">
+      <section>
+        <span className="grid size-14 place-items-center rounded-3xl text-white" style={{ background: 'var(--a-accent)' }}>
+          <HeartPulse className="size-8" />
+        </span>
+        <h1 className="mt-6 font-serif text-4xl leading-tight sm:text-5xl">Ginecología Integral Gto</h1>
+        <p className="a-muted mt-3 max-w-md text-lg leading-relaxed">
+          Panel del consultorio: agenda, pacientes, servicios y horarios en un solo lugar. Messenger, correo, IA y Google Calendar se activan solo cuando se configuran sus credenciales; sin ellas no se envía ni se sincroniza nada.
+          La plataforma es la fuente de verdad de tu agenda.
+        </p>
+        <p className="a-muted mt-4 text-sm">Dra. Blanca Carranza · Plaza de la Paz 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.</p>
+        <button type="button" onClick={onTheme} className="a-accent mt-6 inline-flex cursor-pointer items-center gap-2 text-sm font-semibold underline">
+          {theme === 'dark' ? <Sun className="size-4" /> : <Moon className="size-4" />}
+          Tema {theme === 'dark' ? 'claro' : 'oscuro'}
+        </button>
+      </section>
+      <form onSubmit={submit} className="a-surface rounded-[28px] p-7 shadow-xl sm:p-9">
+        <h2 className="font-serif text-2xl">Iniciar sesión</h2>
+        <p className="a-muted mt-1 text-sm">Acceso solo para el equipo del consultorio.</p>
+        {demo && (
+          <div className="a-accent-bg mt-5 rounded-2xl p-4 text-sm">
+            <p className="font-bold">Acceso demo (solo en modo demo, datos ficticios)</p>
+            <p className="mt-1">No metas datos reales de pacientes en la demo.</p>
+            <p className="mt-1">admin@demo.panditomedical.ai · DemoAdmin2026!</p>
+            <Button type="button" size="sm" variant="secondary" className="mt-3"
+              onClick={() => { setEmail('admin@demo.panditomedical.ai'); setPassword('DemoAdmin2026!'); }}>
+              Llenar datos demo
+            </Button>
+          </div>
+        )}
+        <div className="mt-6 grid gap-4">
+          <div><Label htmlFor="admin-email">Correo</Label>
+            <Input id="admin-email" type="email" autoComplete="username" autoFocus required value={email}
+              onChange={(e) => setEmail(e.target.value)} placeholder="tu@correo.com" /></div>
+          <div><Label htmlFor="admin-password">Contraseña</Label>
+            <Input id="admin-password" type="password" autoComplete="current-password" required value={password}
+              onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" /></div>
+        </div>
+        {error && <div className="mt-4"><Alert tone="error">{error}</Alert></div>}
+        <Button type="submit" size="lg" className="mt-6 w-full" loading={busy}>Entrar al panel</Button>
+        <a href="/" className="a-accent mt-4 block text-center text-sm font-semibold underline">Volver a la página pública</a>
+      </form>
+    </main>
+  );
+}

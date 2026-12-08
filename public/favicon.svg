@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="PANDITO MEDICAL AI">
+  <title>PANDITO MEDICAL AI</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8a4b58"/>
+      <stop offset="0.55" stop-color="#b76e79"/>
+      <stop offset="1" stop-color="#d9a0a8"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="196" fill="none" stroke="#fffaf7" stroke-opacity="0.28" stroke-width="3"/>
+  <g>
+    <path d="M256 118 C302 186 304 262 256 330 C208 262 210 186 256 118 Z" fill="#e8c4c8" opacity="0.75" transform="rotate(-66 256 338)"/>
+    <path d="M256 118 C302 186 304 262 256 330 C208 262 210 186 256 118 Z" fill="#e8c4c8" opacity="0.75" transform="rotate(66 256 338)"/>
+    <path d="M256 118 C302 186 304 262 256 330 C208 262 210 186 256 118 Z" fill="#f3e2e0" opacity="0.92" transform="rotate(-36 256 338)"/>
+    <path d="M256 118 C302 186 304 262 256 330 C208 262 210 186 256 118 Z" fill="#f3e2e0" opacity="0.92" transform="rotate(36 256 338)"/>
+    <path d="M256 118 C302 186 304 262 256 330 C208 262 210 186 256 118 Z" fill="#fffaf7"/>
+    <path d="M146 356 Q256 424 366 356" fill="none" stroke="#c9a86a" stroke-width="16" stroke-linecap="round"/>
+    <circle cx="256" cy="336" r="11" fill="#fffaf7"/><circle cx="256" cy="88" r="13" fill="#e8cfa0"/>
+  </g>
+</svg>

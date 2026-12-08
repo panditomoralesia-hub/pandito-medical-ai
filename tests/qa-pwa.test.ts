@@ -1,0 +1,710 @@
+// QA PWA (cierre): auditoría estática + comportamiento del service worker
+// de la demo. Superficies: index.html, public/manifest.webmanifest,
+// public/offline.html y public/sw.js. Sin datos reales de pacientes.
+//
+// Reglas que se fijan aquí:
+//  - Demo honesta: lang es-MX, título/descripción de demo, robots
+//    noindex,nofollow, sin canonical ni URL inventada, JSON-LD sin
+//    priceValidUntil ni availability, chequeo $1,200 permanente,
+//    lun-vie 16:40-20:40, teléfono autorizado 956 509 1964.
+//  - Primer paint del admin sin destello: script inline mínimo en <head>
+//    que solo actúa en /admin (normalización espejo de App.tsx), con la
+//    preferencia guardada o la del sistema, fondo previo al CSS y metas
+//    acordes; pública y /manage/<...> intactas. Sin CSP hoy que lo
+//    bloquee (si se añade, hará falta su hash en script-src).
+//  - Manifest completo con iconos que existen (dimensiones PNG reales).
+//  - SW: nunca cachea /api/*, /manage/<token> ni /admin; ningún
+//    subrecurso con query entra a caché; precache solo cáscara/assets
+//    públicos validados (admin/FullCalendar fuera); foto de la doctora
+//    no precacheada, runtime solo allowlist sin query con MIME exacto
+//    y purga ante 401/403/404/410.
+//  - Offline honesto con botón de llamada y nota de que la demo no
+//    confirma citas reales. Sin automatización ni promesa de WhatsApp:
+//    la única mención permitida es el contacto visible exacto del
+//    <noscript> de index.html («Teléfono y WhatsApp: 956 509 1964»,
+//    tel:+529565091964 o https://wa.me/529565091964); en sw/manifest/
+//    offline no se nombra WhatsApp ni wa.me. Igual con el correo: solo
+//    el exacto autorizado en index.html; sin prometer Messenger/
+//    Google/DeepSeek/Resend activos (no se nombran siquiera).
+import { describe, it, expect } from 'vitest';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import vm from 'node:vm';
+
+const ROOT = process.cwd();
+const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
+const indexHtml = read('index.html');
+const offlineHtml = read('public/offline.html');
+const swJs = read('public/sw.js');
+const manifestRaw = read('public/manifest.webmanifest');
+const manifest = JSON.parse(manifestRaw);
+const PHONE_DISPLAY = '956 509 1964';
+const PHONE_TEL = 'tel:+529565091964';
+const WHATSAPP_WA_ME = 'https://wa.me/529565091964';
+const EMAIL = 'ginecologiaintegralgto@gmail.com';
+// Único bloque <noscript> de index.html: ahí, y solo ahí, puede ir el
+// contacto visible autorizado (teléfono/WhatsApp y correo exactos).
+const noscriptBlock = indexHtml.match(/<noscript>[\s\S]*?<\/noscript>/i)?.[0] ?? '';
+const noscriptHtml = noscriptBlock.replace(/^<noscript>|<\/noscript>$/gi, '');
+
+function publicExists(urlPath: string): boolean {
+  return existsSync(join(ROOT, 'public', urlPath.replace(/^\//, '')));
+}
+
+/** Dimensiones reales de un PNG desde su cabecera IHDR. */
+function pngSize(urlPath: string): { w: number; h: number } {
+  const buf = readFileSync(join(ROOT, 'public', urlPath.replace(/^\//, '')));
+  expect(buf.subarray(1, 4).toString('latin1')).toBe('PNG');
+  return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+}
+
+describe('QA PWA: index.html honesto de demo', () => {
+  it('lang es-MX, título y descripción de demo con $1,200 permanente', () => {
+    expect(indexHtml).toMatch(/<html lang="es-MX">/);
+    expect(indexHtml).toMatch(/<title>[^<]*Demo[^<]*<\/title>/);
+    const desc = indexHtml.match(/<meta name="description" content="([^"]+)"/)?.[1] ?? '';
+    expect(desc).toContain('$1,200');
+    expect(desc).toMatch(/permanente/i);
+    expect(desc).toMatch(/sin fecha de término/i);
+    expect(desc).toMatch(/demo/i);
+    expect(desc).toMatch(/ejemplo, no real/i);
+  });
+
+  it('robots noindex,nofollow y sin canonical ni URL inventada', () => {
+    expect(indexHtml).toContain('<meta name="robots" content="noindex,nofollow" />');
+    expect(indexHtml).not.toMatch(/rel="canonical"/i);
+    expect(indexHtml).not.toMatch(/property="og:url"/i);
+    // Las únicas URL absolutas permitidas son el contexto schema.org y,
+    // si el <noscript> lo usa, el wa.me exacto del contacto autorizado.
+    const absolutes = indexHtml.match(/https?:\/\/[^\s"'<>]+/g) ?? [];
+    const allowed = noscriptHtml.includes(`href="${WHATSAPP_WA_ME}"`)
+      ? ['https://schema.org', WHATSAPP_WA_ME]
+      : ['https://schema.org'];
+    expect(absolutes).toEqual(allowed);
+  });
+
+  it('JSON-LD: sin priceValidUntil/availability/url, precio, horario y teléfono exactos', () => {
+    const raw = indexHtml.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)?.[1];
+    expect(raw).toBeTruthy();
+    const ld = JSON.parse(raw as string);
+    const keys: string[] = [];
+    const walk = (v: unknown) => {
+      if (Array.isArray(v)) v.forEach(walk);
+      else if (v && typeof v === 'object') {
+        for (const [k, val] of Object.entries(v)) { keys.push(k); walk(val); }
+      }
+    };
+    walk(ld);
+    for (const banned of ['priceValidUntil', 'availability', 'url', 'sameAs', 'validFrom', 'validThrough']) {
+      expect(keys).not.toContain(banned);
+    }
+    expect(ld.makesOffer.price).toBe('1200');
+    expect(ld.makesOffer.priceCurrency).toBe('MXN');
+    expect(ld.description).toMatch(/permanente/i);
+    expect(ld.description).toMatch(/demo/i);
+    expect(ld.openingHoursSpecification.dayOfWeek).toEqual(
+      ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']);
+    expect(ld.openingHoursSpecification.opens).toBe('16:40');
+    expect(ld.openingHoursSpecification.closes).toBe('20:40');
+    expect(ld.telephone).toContain(PHONE_DISPLAY);
+    expect(ld.employee.telephone).toContain(PHONE_DISPLAY);
+  });
+
+  it('manifest, iconos, preload y og:image apuntan a archivos que existen', () => {
+    expect(indexHtml).toContain('<link rel="manifest" href="/manifest.webmanifest" />');
+    const refs = [
+      ...indexHtml.matchAll(/(?:href|content)="(\/(?:icons|images)\/[^"]+|\/favicon\.svg)"/g),
+      ...indexHtml.matchAll(/imagesrcset="([^"]+)"/g),
+    ].flatMap((m) => m[1].split(',').map((s) => s.trim().split(/\s+/)[0]));
+    expect(refs.length).toBeGreaterThanOrEqual(6);
+    for (const ref of refs) expect(publicExists(ref), ref).toBe(true);
+  });
+});
+
+describe('QA PWA: primer paint del admin sin destello claro', () => {
+  const scriptMatch = indexHtml.match(/<script data-admin-theme-init>([\s\S]*?)<\/script>/);
+  const themeScript = scriptMatch?.[1] ?? '';
+
+  // Ejecuta el script inline tal cual va en index.html, con un DOM mínimo:
+  // clase/estilo de <html>, metas theme-color/color-scheme y el montaje
+  // posterior de .pandito-admin que dispara la limpieza del estilo inline.
+  function runThemeInit(opts: {
+    pathname: string;
+    saved?: string | null;
+    systemDark?: boolean;
+    storageThrows?: boolean;
+  }) {
+    const classes = new Set<string>();
+    const style: Record<string, string> = {};
+    const themeColor = { content: '#b76e79' };
+    const colorScheme = { content: 'light' };
+    let adminMounted = false;
+    let observerCallback: (() => void) | undefined;
+    let observerDisconnected = false;
+    class FakeMutationObserver {
+      constructor(cb: () => void) { observerCallback = cb; }
+      observe() {}
+      disconnect() { observerDisconnected = true; }
+    }
+    const documentFake = {
+      documentElement: {
+        classList: {
+          toggle: (name: string, force?: boolean) => {
+            if (force) classes.add(name); else classes.delete(name);
+          },
+        },
+        style,
+      },
+      querySelector: (selector: string) => {
+        if (selector === 'meta[name="theme-color"]') return themeColor;
+        if (selector === 'meta[name="color-scheme"]') return colorScheme;
+        if (selector === '.pandito-admin[data-theme]') return adminMounted ? {} : null;
+        return null;
+      },
+    };
+    const ctx = vm.createContext({
+      location: { pathname: opts.pathname },
+      localStorage: {
+        getItem: (key: string) => {
+          if (opts.storageThrows) throw new Error('storage no disponible');
+          expect(key).toBe('pandito-admin-theme');
+          return opts.saved ?? null;
+        },
+      },
+      window: {
+        matchMedia: (query: string) => {
+          expect(query).toBe('(prefers-color-scheme: dark)');
+          return { matches: opts.systemDark ?? false };
+        },
+      },
+      document: documentFake,
+      MutationObserver: FakeMutationObserver,
+    });
+    vm.runInContext(themeScript, ctx);
+    return {
+      classes,
+      style,
+      themeColor,
+      colorScheme,
+      get observerDisconnected() { return observerDisconnected; },
+      mountAdmin() {
+        adminMounted = true;
+        observerCallback?.();
+      },
+    };
+  }
+
+  it('script único, bloqueante en <head> antes del preload y del módulo, mínimo y seguro', () => {
+    expect(scriptMatch).toBeTruthy();
+    expect(indexHtml.match(/data-admin-theme-init/g)).toHaveLength(1);
+    const scriptAt = indexHtml.indexOf('<script data-admin-theme-init>');
+    // Tras las metas que actualiza y antes de preload/body/módulo: corre
+    // antes del primer paint y del CSS que Vite inyecta al final de <head>.
+    expect(scriptAt).toBeGreaterThan(indexHtml.indexOf('name="color-scheme"'));
+    expect(scriptAt).toBeLessThan(indexHtml.indexOf('rel="preload"'));
+    expect(scriptAt).toBeLessThan(indexHtml.indexOf('</head>'));
+    expect(scriptAt).toBeLessThan(indexHtml.indexOf('<script type="module"'));
+    // Sin src/async/defer/type=module: inline y bloqueante a propósito.
+    expect(indexHtml).toContain('<script data-admin-theme-init>');
+    expect(themeScript.length).toBeLessThan(2600);
+    // Seguro: sin red, sin HTML inyectado, sin eval y sin leer query/hash.
+    expect(themeScript).not.toMatch(/fetch|XMLHttpRequest|innerHTML|outerHTML|document\.write|eval|Function\s*\(|import\s*\(/);
+    expect(themeScript).not.toMatch(/location\.(search|hash|href)/);
+    expect(themeScript).toContain("localStorage.getItem('pandito-admin-theme')");
+    expect(themeScript).toContain("'#171210'");
+    expect(themeScript).toContain("'#fffaf7'");
+    // Hoy no hay CSP en el HTML que bloquee el inline; si aparece una meta
+    // CSP, debe traer hash o 'unsafe-inline' o este test cae a propósito.
+    const cspMeta = indexHtml.match(/http-equiv="Content-Security-Policy" content="([^"]+)"/i)?.[1];
+    if (cspMeta) expect(cspMeta).toMatch(/'sha256-|'unsafe-inline'/);
+  });
+
+  it('admin oscuro: guardado dark manda sobre sistema claro (clase, fondo y metas)', () => {
+    const r = runThemeInit({ pathname: '/admin', saved: 'dark', systemDark: false });
+    expect(r.classes.has('dark')).toBe(true);
+    expect(r.style.backgroundColor).toBe('#171210');
+    expect(r.style.colorScheme).toBe('dark');
+    expect(r.themeColor.content).toBe('#171210');
+    expect(r.colorScheme.content).toBe('dark');
+  });
+
+  it('admin claro: guardado light manda sobre sistema oscuro', () => {
+    const r = runThemeInit({ pathname: '/admin/agenda', saved: 'light', systemDark: true });
+    expect(r.classes.has('dark')).toBe(false);
+    expect(r.style.backgroundColor).toBe('#fffaf7');
+    expect(r.style.colorScheme).toBe('light');
+    expect(r.themeColor.content).toBe('#fffaf7');
+    expect(r.colorScheme.content).toBe('light');
+  });
+
+  it('sin guardado válido o sin storage: manda el sistema', () => {
+    for (const opts of [
+      { saved: null, systemDark: true },
+      { saved: 'azul', systemDark: true },
+      { saved: null, systemDark: true, storageThrows: true },
+    ]) {
+      const r = runThemeInit({ pathname: '/admin', ...opts });
+      expect(r.classes.has('dark'), JSON.stringify(opts)).toBe(true);
+      expect(r.style.backgroundColor).toBe('#171210');
+    }
+    const claro = runThemeInit({ pathname: '/admin', saved: null, systemDark: false, storageThrows: true });
+    expect(claro.classes.has('dark')).toBe(false);
+    expect(claro.style.backgroundColor).toBe('#fffaf7');
+  });
+
+  it('rutas admin con mayúsculas o codificación también pintan oscuro', () => {
+    for (const pathname of ['/Admin', '/ADMIN/agenda', '/%61dmin', '/%2561dmin', '/admin%2Fagenda']) {
+      const r = runThemeInit({ pathname, saved: 'dark', systemDark: false });
+      expect(r.classes.has('dark'), pathname).toBe(true);
+      expect(r.style.backgroundColor, pathname).toBe('#171210');
+    }
+  });
+
+  it('pública, /manage/<...> y casi-admin quedan intactas aunque el tema sea oscuro', () => {
+    for (const pathname of ['/', '/manage/ejemplo', '/administrator', '/admin-foo', '/api/admin']) {
+      const r = runThemeInit({ pathname, saved: 'dark', systemDark: true });
+      expect(r.classes.has('dark'), pathname).toBe(false);
+      expect(r.style, pathname).toEqual({});
+      expect(r.themeColor.content, pathname).toBe('#b76e79');
+      expect(r.colorScheme.content, pathname).toBe('light');
+    }
+  });
+
+  it('al montar .pandito-admin se retira el fondo inline y el observador se desconecta', () => {
+    const r = runThemeInit({ pathname: '/admin', saved: 'dark', systemDark: false });
+    expect(r.style.backgroundColor).toBe('#171210');
+    r.mountAdmin();
+    // El CSS del panel (html:has(.pandito-admin[data-theme=...])) ya pinta
+    // la raíz; sin estilo inline el toggle claro/oscuro vuelve a mandar.
+    expect(r.style.backgroundColor).toBe('');
+    expect(r.style.colorScheme).toBe('');
+    expect(r.observerDisconnected).toBe(true);
+    expect(r.classes.has('dark')).toBe(true);
+    expect(r.themeColor.content).toBe('#171210');
+  });
+});
+
+describe('QA PWA: manifest completo', () => {
+  it('identidad de demo, lang, scope/start_url same-origin y colores del index', () => {
+    expect(manifest.lang).toBe('es-MX');
+    expect(manifest.name).toMatch(/demo/i);
+    expect(manifest.short_name).toMatch(/demo/i);
+    expect(manifest.description).toMatch(/demo/i);
+    expect(manifest.description).toMatch(/no confirma citas reales/i);
+    expect(manifest.id).toBe('/');
+    expect(manifest.scope).toBe('/');
+    expect(manifest.start_url).toBe('/');
+    expect(manifest.display).toBe('standalone');
+    expect(manifest.prefer_related_applications).toBe(false);
+    const theme = indexHtml.match(/<meta name="theme-color" content="([^"]+)"/)?.[1];
+    expect(manifest.theme_color).toBe(theme);
+    expect(manifest.background_color).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(manifestRaw).not.toMatch(/https?:\/\//);
+  });
+
+  it('iconos existentes, con any 192/512, maskable 512 y dimensiones PNG reales', () => {
+    expect(Array.isArray(manifest.icons)).toBe(true);
+    for (const icon of manifest.icons) {
+      expect(publicExists(icon.src), icon.src).toBe(true);
+      if (icon.type === 'image/png' && /^\d+x\d+$/.test(icon.sizes)) {
+        const [w, h] = icon.sizes.split('x').map(Number);
+        expect(pngSize(icon.src), icon.src).toEqual({ w, h });
+      }
+    }
+    const has = (purpose: string, sizes: string) =>
+      manifest.icons.some((i: any) => i.purpose === purpose && i.sizes === sizes && i.type === 'image/png');
+    expect(has('any', '192x192')).toBe(true);
+    expect(has('any', '512x512')).toBe(true);
+    expect(has('maskable', '512x512')).toBe(true);
+  });
+
+  it('shortcuts same-origin con iconos existentes', () => {
+    for (const s of manifest.shortcuts ?? []) {
+      expect(s.url).toMatch(/^\/#[a-z]+$/);
+      for (const icon of s.icons ?? []) expect(publicExists(icon.src), icon.src).toBe(true);
+    }
+  });
+});
+
+describe('QA PWA: offline honesto', () => {
+  it('lang, robots, demo, llamada al número autorizado y nota sin confirmar citas', () => {
+    expect(offlineHtml).toMatch(/<html lang="es-MX">/);
+    expect(offlineHtml).toContain('<meta name="robots" content="noindex,nofollow" />');
+    expect(offlineHtml).toMatch(/<title>[^<]*demo[^<]*<\/title>/i);
+    expect(offlineHtml).toContain(`href="${PHONE_TEL}"`);
+    expect(offlineHtml).toContain(`Llamar al ${PHONE_DISPLAY}`);
+    expect(offlineHtml).toMatch(/no confirma citas reales/i);
+    expect(offlineHtml).toMatch(/disponibilidad es de ejemplo/i);
+    expect(offlineHtml).toMatch(/id="retry"/);
+  });
+
+  it('sin botones muertos: Reintentar es enlace a la URL actual (funciona sin JS)', () => {
+    expect(offlineHtml).toMatch(/<a class="btn primary" id="retry" href="">Reintentar<\/a>/);
+    expect(offlineHtml).not.toMatch(/<button[\s>]/);
+  });
+
+  it('sin recursos externos: todo href/src es same-origin, tel:, ancla o recarga', () => {
+    const refs = [...offlineHtml.matchAll(/(?:href|src)="([^"]*)"/g)].map((m) => m[1]);
+    for (const ref of refs) expect(ref).toMatch(/^(\/|tel:|#|$)/);
+  });
+});
+
+describe('QA PWA: honestidad de canales en las 4 superficies', () => {
+  // Superficies sin excepción: ahí WhatsApp no se nombra siquiera.
+  const surfaces: Record<string, string> = {
+    'public/manifest.webmanifest': manifestRaw,
+    'public/offline.html': offlineHtml,
+    'public/sw.js': swJs,
+  };
+
+  it('WhatsApp solo como contacto visible exacto en el <noscript> de index.html', () => {
+    // Un solo <noscript>, una sola mención y con el snippet exacto:
+    // etiqueta + enlace tel: o wa.me al número autorizado, display exacto.
+    // Es contacto visible, no automatización ni promesa de respuesta.
+    expect(indexHtml.match(/<noscript>/gi)).toHaveLength(1);
+    expect(noscriptHtml.match(/whatsapp/gi)).toHaveLength(1);
+    const exactContact =
+      /Teléfono y WhatsApp: <a href="(?:tel:\+529565091964|https:\/\/wa\.me\/529565091964)">956 509 1964<\/a>/;
+    expect(noscriptHtml).toMatch(exactContact);
+    // Fuera de ese snippet no queda mención alguna en el noscript (ni
+    // otro número, ni agenda/respuesta automática por WhatsApp)...
+    expect(noscriptHtml.replace(exactContact, '')).not.toMatch(/wa\.me|api\.whatsapp|whatsapp/i);
+    // ...ni en el resto de index.html.
+    expect(indexHtml.replace(noscriptBlock, '')).not.toMatch(/wa\.me|api\.whatsapp|whatsapp/i);
+  });
+
+  it('sin WhatsApp (ni wa.me) en sw/manifest/offline', () => {
+    for (const [name, text] of Object.entries(surfaces)) {
+      expect(text, name).not.toMatch(/wa\.me|api\.whatsapp|whatsapp/i);
+    }
+  });
+
+  it('sin Messenger, Google ni DeepSeek prometidos; en index solo el correo exacto autorizado', () => {
+    for (const [name, text] of Object.entries(surfaces)) {
+      expect(text, name).not.toMatch(/messenger|deepseek|resend|google|gmail/i);
+    }
+    // En index.html el único correo permitido es el exacto autorizado,
+    // en el JSON-LD y como contacto visible del <noscript>; cualquier
+    // otra mención a gmail/google/messenger/deepseek/resend cae.
+    const indexSinCorreoExacto = indexHtml
+      .replace(`"email": "${EMAIL}"`, '')
+      .replace(`Correo: <a href="mailto:${EMAIL}">${EMAIL}</a>`, '');
+    expect(indexSinCorreoExacto).not.toMatch(/messenger|deepseek|resend|google|gmail/i);
+  });
+
+  it('sin priceValidUntil/availability ni escasez inventada en las 4 superficies', () => {
+    for (const [name, text] of Object.entries({ 'index.html': indexHtml, ...surfaces })) {
+      expect(text, name).not.toMatch(/priceValidUntil|availability\s*[:"]/);
+      expect(text, name).not.toMatch(/cuenta regresiva|lugares limitados|cupos limitados|hasta agotar/i);
+    }
+  });
+});
+
+// ---------- Arnés de comportamiento del SW ----------
+const ORIGIN = 'https://demo.example.test';
+
+function fakeRes(opts: { status?: number; ct?: string; body?: string; redirected?: boolean; setCookie?: boolean } = {}) {
+  const res: any = {
+    status: opts.status ?? 200,
+    ok: (opts.status ?? 200) >= 200 && (opts.status ?? 200) < 300,
+    type: 'basic',
+    redirected: opts.redirected ?? false,
+    headers: new Headers({
+      ...(opts.ct ? { 'content-type': opts.ct } : {}),
+      ...(opts.setCookie ? { 'set-cookie': 'x=1' } : {}),
+    }),
+    text: async () => opts.body ?? '',
+    clone: () => fakeRes(opts),
+  };
+  return res;
+}
+
+function loadSw(fetchImpl: (path: string) => any) {
+  const listeners: Record<string, (e: any) => void> = {};
+  const stores = new Map<string, Map<string, any>>();
+  const keyOf = (req: any) => new URL(typeof req === 'string' ? req : req.url, ORIGIN).href;
+  const openCache = async (name: string) => {
+    if (!stores.has(name)) stores.set(name, new Map());
+    const store = stores.get(name) as Map<string, any>;
+    return {
+      match: async (req: any, opts?: { ignoreSearch?: boolean }) => {
+        let key = keyOf(req);
+        if (opts?.ignoreSearch) { const u = new URL(key); u.search = ''; key = u.href; }
+        return store.get(key);
+      },
+      put: async (req: any, res: any) => { store.set(keyOf(req), res); },
+      delete: async (req: any) => store.delete(keyOf(req)),
+      keys: async () => [...store.keys()].map((url) => ({ url })),
+    };
+  };
+  const caches = {
+    open: openCache,
+    keys: async () => [...stores.keys()],
+    delete: async (name: string) => stores.delete(name),
+    match: async (req: any) => {
+      for (const name of stores.keys()) {
+        const hit = await (await openCache(name)).match(req);
+        if (hit) return hit;
+      }
+      return undefined;
+    },
+  };
+  const self: any = {
+    location: { origin: ORIGIN },
+    addEventListener: (type: string, fn: any) => { listeners[type] = fn; },
+    skipWaiting: async () => {},
+    clients: { claim: async () => {} },
+  };
+  const fetchMock = async (input: any) => {
+    const path = new URL(typeof input === 'string' ? input : input.url, ORIGIN).pathname;
+    return fetchImpl(path);
+  };
+  const ctx = vm.createContext({ self, caches, fetch: fetchMock, URL, Response, console });
+  vm.runInContext(swJs, ctx);
+  const allKeys = () => [...stores.values()].flatMap((s) => [...s.keys()]);
+  const dispatchFetch = (url: string, init: { mode?: string; method?: string; headers?: Record<string, string> } = {}) => {
+    const waits: Promise<any>[] = [];
+    const event: any = {
+      request: {
+        url: new URL(url, ORIGIN).href,
+        method: init.method ?? 'GET',
+        mode: init.mode ?? 'cors',
+        headers: new Headers(init.headers ?? {}),
+      },
+      response: undefined as Promise<any> | undefined,
+      respondWith(p: Promise<any>) { this.response = p; },
+      waitUntil(p: Promise<any>) { waits.push(Promise.resolve(p).catch(() => {})); },
+    };
+    listeners.fetch(event);
+    return { event, settle: async () => { await Promise.all(waits); } };
+  };
+  return { listeners, stores, openCache, allKeys, dispatchFetch };
+}
+
+const SHELL = `<!doctype html><html><head>
+  <link rel="modulepreload" href="/assets/react-vendor-aaa.js">
+  <link rel="modulepreload" href="/assets/AdminApp-bbb.js">
+  <link rel="modulepreload" href="/assets/fullcalendar-ccc.js">
+  <link rel="modulepreload" href="/assets/Agenda-fff.js">
+  <link rel="modulepreload" href="/assets/Dashboard-ggg.js">
+  <link rel="modulepreload" href="/assets/Patients-hhh.js">
+  <link rel="stylesheet" href="/assets/index-ddd.css">
+  </head><body><div id="root"></div>
+  <script type="module" src="/assets/index-eee.js"></script></body></html>`;
+const OFFLINE_BODY = '<h1>Estás sin conexión</h1>';
+
+function shellFetch(path: string) {
+  if (path === '/') return fakeRes({ ct: 'text/html; charset=utf-8', body: SHELL });
+  if (path === '/offline.html') return fakeRes({ ct: 'text/html', body: OFFLINE_BODY });
+  if (path.endsWith('.js')) return fakeRes({ ct: 'text/javascript', body: 'x' });
+  if (path.endsWith('.css')) return fakeRes({ ct: 'text/css', body: 'x' });
+  if (path.endsWith('.svg')) return fakeRes({ ct: 'image/svg+xml', body: 'x' });
+  if (path.endsWith('.png')) return fakeRes({ ct: 'image/png', body: 'x' });
+  if (path.endsWith('.webmanifest')) return fakeRes({ ct: 'application/manifest+json', body: '{}' });
+  return fakeRes({ status: 404, ct: 'text/plain', body: 'nf' });
+}
+
+describe('QA PWA: service worker (comportamiento)', () => {
+  it('precache estático: solo cáscara/públicos existentes, sin foto ni rutas sensibles', () => {
+    expect(swJs).toContain("const VERSION = 'v6';");
+    const block = swJs.match(/const PRECACHE_URLS = \[([\s\S]*?)\];/)?.[1] ?? '';
+    const urls = [...block.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    expect(urls).toContain('/');
+    expect(urls).toContain('/offline.html');
+    expect(urls).toContain('/manifest.webmanifest');
+    for (const u of urls) {
+      expect(u).not.toMatch(/^\/(api|manage|admin|images)(\/|$)/);
+      if (u !== '/') expect(publicExists(u), u).toBe(true);
+    }
+    const photoBlock = swJs.match(/const DOCTOR_PHOTO_URLS = new Set\(\[([\s\S]*?)\]\);/)?.[1] ?? '';
+    const photos = [...photoBlock.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    expect(photos).toHaveLength(4);
+    for (const p of photos) {
+      expect(publicExists(p), p).toBe(true);
+      expect(urls).not.toContain(p);
+    }
+    expect(swJs).toMatch(/LAZY_ADMIN_CHUNK[\s\S]*?adminapp[\s\S]*?fullcalendar[\s\S]*?agenda[\s\S]*?dashboard[\s\S]*?siteeditor/i);
+    expect(swJs).toContain('[401, 403, 404, 410]');
+    // MIME exacto: nada de comparar content-type por substring.
+    expect(swJs).not.toMatch(/\.includes\('(?:image|text|application)\//);
+    expect(swJs).toContain("mime === 'image/jpeg'");
+    expect(swJs).toContain("mime === 'image/webp'");
+  });
+
+  it('install precachea cáscara+offline+iconos y deja fuera admin/FullCalendar/foto', async () => {
+    const sw = loadSw(shellFetch);
+    let installed: Promise<any> | undefined;
+    sw.listeners.install({ waitUntil: (p: Promise<any>) => { installed = p; } });
+    await installed;
+    const keys = sw.allKeys().map((k) => new URL(k).pathname);
+    for (const expected of ['/', '/offline.html', '/manifest.webmanifest', '/favicon.svg',
+      '/icons/icon-192.png', '/assets/index-eee.js', '/assets/index-ddd.css', '/assets/react-vendor-aaa.js']) {
+      expect(keys, expected).toContain(expected);
+    }
+    expect(keys.some((k) => /adminapp|fullcalendar|agenda|dashboard|patients/i.test(k))).toBe(false);
+    expect(keys.some((k) => k.startsWith('/images/'))).toBe(false);
+  });
+
+  it('install falla cerrado si "/" no es la cáscara de la app', async () => {
+    const sw = loadSw((p) => p === '/'
+      ? fakeRes({ ct: 'text/html', body: '<h1>Mantenimiento</h1>' })
+      : shellFetch(p));
+    let installed: Promise<any> | undefined;
+    sw.listeners.install({ waitUntil: (p: Promise<any>) => { installed = p; } });
+    await expect(installed).rejects.toThrow();
+  });
+
+  it('/api nunca se intercepta (también codificado o en mayúsculas)', () => {
+    const sw = loadSw(shellFetch);
+    for (const url of ['/api/public/site', '/API/public/site', '/%61pi/public/site', '/api']) {
+      expect(sw.dispatchFetch(url).event.response, url).toBeUndefined();
+    }
+  });
+
+  it('ningún subrecurso con query se intercepta ni entra a caché', async () => {
+    const sw = loadSw(shellFetch);
+    for (const url of ['/assets/index-eee.js?token=abc', '/assets/index-eee.js?utm=x',
+      '/icons/icon-192.png?v=2', '/images/dra-blanca-carranza-900x1100.webp?x=1',
+      '/manage/abc123', '/admin/panel']) {
+      const { event, settle } = sw.dispatchFetch(url);
+      expect(event.response, url).toBeUndefined();
+      await settle();
+    }
+    expect(sw.allKeys()).toEqual([]);
+  });
+
+  it('navegación a /manage/<token> y /admin sin red: offline.html y nada cacheado', async () => {
+    const sw = loadSw(() => { throw new Error('sin red'); });
+    const statik = await sw.openCache('pandito-medical-static-v6');
+    await statik.put('/offline.html', fakeRes({ ct: 'text/html', body: OFFLINE_BODY }));
+    await statik.put('/', fakeRes({ ct: 'text/html', body: SHELL }));
+    for (const url of ['/manage/token-secreto-123', '/admin', '/admin/agenda']) {
+      const { event } = sw.dispatchFetch(url, { mode: 'navigate' });
+      const res = await event.response;
+      expect(await res.text(), url).toContain('Estás sin conexión');
+    }
+    const keys = sw.allKeys().join(' ');
+    expect(keys).not.toContain('manage');
+    expect(keys).not.toContain('token-secreto-123');
+    expect(keys).not.toContain('admin');
+  });
+
+  it('navegación pública "/" con red refresca cáscara sin precachear admin/FullCalendar', async () => {
+    const sw = loadSw(shellFetch);
+    const { event, settle } = sw.dispatchFetch('/?utm_source=x', { mode: 'navigate' });
+    const res = await event.response;
+    expect(res.status).toBe(200);
+    await settle();
+    const keys = sw.allKeys().map((k) => new URL(k).pathname + new URL(k).search);
+    expect(keys).toContain('/');
+    expect(keys).toContain('/assets/index-eee.js');
+    expect(keys.some((k) => /adminapp|fullcalendar|agenda|dashboard|patients/i.test(k))).toBe(false);
+    expect(keys.some((k) => k.includes('utm'))).toBe(false);
+  });
+
+  it('foto doctora: runtime solo allowlist sin query y con MIME exacto', async () => {
+    const photo = '/images/dra-blanca-carranza-900x1100.webp';
+    const ok = loadSw(() => fakeRes({ ct: 'image/webp', body: 'img' }));
+    const r1 = ok.dispatchFetch(photo);
+    expect((await r1.event.response).status).toBe(200);
+    await r1.settle();
+    expect(ok.allKeys().map((k) => new URL(k).pathname)).toContain(photo);
+
+    // HTML disfrazado con el tipo en un parámetro: no se cachea.
+    const evil = loadSw(() => fakeRes({ ct: 'text/html; x=image/webp', body: '<html>' }));
+    const r2 = evil.dispatchFetch(photo);
+    await r2.event.response;
+    await r2.settle();
+    expect(evil.allKeys()).toEqual([]);
+
+    // Imagen same-origin fuera de la allowlist: red directa.
+    const other = loadSw(shellFetch);
+    expect(other.dispatchFetch('/images/otra-foto.jpg').event.response).toBeUndefined();
+  });
+
+  it('foto doctora: 401/403/404/410 purga la copia cacheada', async () => {
+    for (const status of [401, 403, 404, 410]) {
+      const photo = '/images/dra-blanca-carranza-720x880.jpg';
+      const sw = loadSw(() => fakeRes({ status, ct: 'text/plain', body: 'gone' }));
+      const runtime = await sw.openCache('pandito-medical-runtime-v6');
+      const statik = await sw.openCache('pandito-medical-static-v6');
+      await runtime.put(photo, fakeRes({ ct: 'image/jpeg', body: 'img' }));
+      await statik.put(photo, fakeRes({ ct: 'image/jpeg', body: 'img' }));
+      const { event, settle } = sw.dispatchFetch(photo);
+      await event.response;
+      await settle();
+      expect(sw.allKeys(), `status ${status}`).toEqual([]);
+    }
+  });
+
+  it('chunk borrado (fallback SPA 200 text/html): 504 honesto, sin envenenar caché', async () => {
+    const sw = loadSw(() => fakeRes({ ct: 'text/html', body: SHELL }));
+    const { event, settle } = sw.dispatchFetch('/assets/index-viejo.js');
+    const res = await event.response;
+    expect(res.status).toBe(504);
+    await settle();
+    expect(sw.allKeys()).toEqual([]);
+  });
+
+  it('no-GET, Authorization, Range y cross-origin no se tocan', () => {
+    const sw = loadSw(shellFetch);
+    expect(sw.dispatchFetch('/assets/index-eee.js', { method: 'POST' }).event.response).toBeUndefined();
+    expect(sw.dispatchFetch('/assets/index-eee.js', { headers: { authorization: 'Bearer x' } }).event.response).toBeUndefined();
+    expect(sw.dispatchFetch('/assets/index-eee.js', { headers: { range: 'bytes=0-1' } }).event.response).toBeUndefined();
+    expect(sw.dispatchFetch('https://otro.example.test/assets/index-eee.js').event.response).toBeUndefined();
+  });
+
+  it('activate rescata /assets/* de cachés viejas y borra el resto', async () => {
+    const sw = loadSw(shellFetch);
+    const old = await sw.openCache('pandito-medical-static-v4');
+    await old.put('/assets/index-viejo.js', fakeRes({ ct: 'text/javascript', body: 'x' }));
+    await old.put('/', fakeRes({ ct: 'text/html', body: SHELL }));
+    await old.put('/manage/token-secreto-123', fakeRes({ ct: 'text/html', body: 'x' }));
+    await old.put('/assets/..%2fmanage%2ftoken-secreto-456.js', fakeRes({ ct: 'text/javascript', body: 'x' }));
+    let activated: Promise<any> | undefined;
+    sw.listeners.activate({ waitUntil: (p: Promise<any>) => { activated = p; } });
+    await activated;
+    const keys = sw.allKeys().map((k) => new URL(k).pathname);
+    expect(keys).toContain('/assets/index-viejo.js');
+    expect(keys).not.toContain('/');
+    expect(keys.some((k) => k.includes('manage'))).toBe(false);
+    expect(keys.join(' ')).not.toContain('token-secreto-456');
+    expect([...sw.stores.keys()]).not.toContain('pandito-medical-static-v4');
+  });
+
+  it('ruta sensible disfrazada como segmento tras /assets/ no se intercepta ni se cachea', async () => {
+    const sw = loadSw(shellFetch);
+    for (const url of ['/assets/..%2fmanage%2ftoken-secreto-789.js',
+      '/assets/%2e%2e%2fapi%2fpublic%2fsite.js', '/foo/admin/panel.js']) {
+      const { event, settle } = sw.dispatchFetch(url);
+      expect(event.response, url).toBeUndefined();
+      await settle();
+    }
+    expect(sw.allKeys()).toEqual([]);
+    // Navegación disfrazada sin red: offline.html, nunca la cáscara.
+    const offline = loadSw(() => { throw new Error('sin red'); });
+    const statik = await offline.openCache('pandito-medical-static-v6');
+    await statik.put('/offline.html', fakeRes({ ct: 'text/html', body: OFFLINE_BODY }));
+    await statik.put('/', fakeRes({ ct: 'text/html', body: SHELL }));
+    const { event } = offline.dispatchFetch('/x/..%2fadmin', { mode: 'navigate' });
+    expect(await (await event.response).text()).toContain('Estás sin conexión');
+  });
+
+  it('revalidación runtime de /offline.html exige su marcador, no solo text/html', async () => {
+    // Fallback SPA (HTML de la app) en /offline.html: no se cachea y la
+    // copia envenenada previa se descarta.
+    const evil = loadSw(() => fakeRes({ ct: 'text/html', body: SHELL }));
+    const runtime = await evil.openCache('pandito-medical-runtime-v6');
+    await runtime.put('/offline.html', fakeRes({ ct: 'text/html', body: SHELL }));
+    const r1 = evil.dispatchFetch('/offline.html');
+    await r1.event.response;
+    await r1.settle();
+    expect(evil.allKeys()).toEqual([]);
+    // La pantalla offline real sí entra a runtime.
+    const ok = loadSw(() => fakeRes({ ct: 'text/html', body: OFFLINE_BODY }));
+    const r2 = ok.dispatchFetch('/offline.html');
+    await r2.event.response;
+    await r2.settle();
+    expect(ok.allKeys().map((k) => new URL(k).pathname)).toContain('/offline.html');
+  });
+});

@@ -1,0 +1,133 @@
+/* Panel admin PANDITO MEDICAL AI — tema claro/oscuro con variables propias
+   (toggle manual vía data-theme + .dark en <html>; ver nota dark: abajo). */
+
+.pandito-admin {
+  --a-bg: #fffaf7;
+  --a-surface: #ffffff;
+  --a-surface-2: #fdf3ef;
+  --a-text: #2b2320;
+  --a-muted: rgba(43, 35, 32, .68);
+  --a-border: #ecdcd6;
+  /* #8a4b58: texto de acento AA sobre blanco y sobre --a-accent-soft
+     (el #b76e79 anterior daba ~3.8:1, insuficiente para texto chico) */
+  --a-accent: #8a4b58;
+  --a-accent-soft: #f3e2e0;
+  --a-gold: #c9a86a;
+  --a-sidebar: #ffffff;
+  --a-nonbusiness: rgba(43, 35, 32, .045);
+  background: var(--a-bg);
+  color: var(--a-text);
+  min-height: 100dvh;
+  color-scheme: light;
+}
+/* Raíz acorde al panel mientras está montado: scrollbars y overscroll
+   oscuros con tema oscuro (los meta theme-color/color-scheme los pone
+   AdminApp; esto cubre el lienzo del navegador). Al salir del panel
+   deja de aplicar y la pública recupera su esquema. */
+html:has(.pandito-admin[data-theme='dark']) { color-scheme: dark; background: #171210; }
+html:has(.pandito-admin[data-theme='light']) { color-scheme: light; background: #fffaf7; }
+.pandito-admin[data-theme='dark'] {
+  --a-bg: #171210;
+  --a-surface: #221b18;
+  --a-surface-2: #2b211d;
+  --a-text: #f7ece8;
+  --a-muted: rgba(247, 236, 232, .68);
+  --a-border: rgba(255, 255, 255, .12);
+  --a-accent: #e0aeb6;
+  --a-accent-soft: rgba(183, 110, 121, .28);
+  --a-gold: #d8ba82;
+  --a-sidebar: #1d1614;
+  --a-nonbusiness: rgba(255, 255, 255, .04);
+  color-scheme: dark;
+}
+.pandito-admin .a-surface { background: var(--a-surface); border: 1px solid var(--a-border); }
+.pandito-admin .a-surface2 { background: var(--a-surface-2); }
+.pandito-admin .a-muted { color: var(--a-muted); }
+.pandito-admin .a-border { border-color: var(--a-border); }
+.pandito-admin .a-accent { color: var(--a-accent); }
+.pandito-admin .a-accent-bg { background: var(--a-accent-soft); }
+.pandito-admin .a-sidebar { background: var(--a-sidebar); border-color: var(--a-border); }
+/* divide-y de Tailwind usa currentColor; que siga el borde del tema */
+.pandito-admin .divide-y > :not([hidden]) ~ :not([hidden]) { border-color: var(--a-border); }
+/* Foco visible consistente en todo interactivo del panel (nav, drawer,
+   campos, tarjetas enfocables); el main destino del skip-link no lleva
+   marco porque no es un control. */
+.pandito-admin :focus-visible:not(#contenido) {
+  outline: 3px solid var(--a-accent);
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  .pandito-admin :focus-visible:not(#contenido) { outline-color: Highlight; }
+}
+.pandito-admin[data-theme='dark'] input,
+.pandito-admin[data-theme='dark'] select,
+.pandito-admin[data-theme='dark'] textarea {
+  /* background-color (no background) para no borrar el chevron del Select */
+  background-color: rgba(255, 255, 255, .07) !important;
+  color: var(--a-text) !important;
+  border-color: var(--a-border) !important;
+  color-scheme: dark;
+}
+.pandito-admin[data-theme='dark'] select option { background: #221b18; color: #f7ece8; }
+.pandito-admin[data-theme='dark'] input::placeholder,
+.pandito-admin[data-theme='dark'] textarea::placeholder { color: rgba(247, 236, 232, .55); }
+
+/* dark: de Tailwind: src/index.css ya declara
+   `@custom-variant dark (&:where(.dark, .dark *));` y AdminApp pone/quita
+   .dark en <html> en sincronía con data-theme, así que las utilidades
+   dark: siguen el toggle sin puente manual en este archivo. No
+   reintroducir overrides por prefers-color-scheme sobre
+   data-theme='light': pintarían esas clases aunque dark: esté inactivo
+   y pisarían las superficies/textos del tema claro. */
+
+@media (prefers-reduced-motion: reduce) {
+  .pandito-admin *, .pandito-admin *::before, .pandito-admin *::after {
+    transition-duration: .01ms !important;
+    animation-duration: .01ms !important;
+  }
+}
+
+/* FullCalendar acorde al tema */
+.pandito-admin .fc {
+  --fc-border-color: var(--a-border);
+  --fc-page-bg-color: transparent;
+  --fc-neutral-bg-color: var(--a-surface-2);
+  --fc-neutral-text-color: var(--a-muted);
+  --fc-today-bg-color: var(--a-accent-soft);
+  --fc-non-business-color: var(--a-nonbusiness);
+  --fc-button-bg-color: var(--a-surface);
+  --fc-button-border-color: var(--a-border);
+  --fc-button-text-color: var(--a-text);
+  --fc-button-hover-bg-color: var(--a-accent-soft);
+  --fc-button-hover-border-color: var(--a-accent);
+  --fc-button-active-bg-color: var(--a-accent);
+  --fc-button-active-border-color: var(--a-accent);
+  --fc-list-event-hover-bg-color: var(--a-surface-2);
+  --fc-now-indicator-color: var(--a-accent);
+  font-size: 14px;
+  color: var(--a-text);
+}
+.pandito-admin .fc .fc-toolbar { flex-wrap: wrap; gap: .5rem; }
+/* Sin capitalize: en español la fecha va «7 de diciembre de 2026»,
+   no «7 De Diciembre De 2026»; solo la inicial en mayúscula. */
+.pandito-admin .fc .fc-toolbar-title { font-family: Georgia, 'Times New Roman', serif; font-size: 1.35rem; }
+.pandito-admin .fc .fc-toolbar-title::first-letter { text-transform: uppercase; }
+.pandito-admin .fc .fc-button { border-radius: 999px; padding: .45rem 1rem; font-weight: 600; box-shadow: none !important; text-transform: capitalize; }
+.pandito-admin .fc .fc-button:focus-visible { outline: 2px solid var(--a-accent); outline-offset: 2px; }
+.pandito-admin .fc .fc-col-header-cell-cushion,
+.pandito-admin .fc .fc-daygrid-day-number { color: var(--a-text); text-decoration: none; text-transform: capitalize; }
+.pandito-admin .fc .fc-timegrid-slot-label-cushion,
+.pandito-admin .fc .fc-list-day-text,
+.pandito-admin .fc .fc-list-day-side-text { color: var(--a-muted); text-decoration: none; text-transform: capitalize; }
+.pandito-admin .fc-event { border: none; border-radius: 8px; padding: 1px 5px; cursor: pointer; font-weight: 600; }
+.pandito-admin .fc .fc-scrollgrid { border-radius: 18px; overflow: hidden; }
+.pandito-admin .fc .fc-day-other .fc-daygrid-day-top { opacity: .45; }
+.pandito-admin .fc .fc-more-popover { background: var(--a-surface); border-color: var(--a-border); border-radius: 16px; }
+.pandito-admin .fc .fc-popover-header { background: var(--a-surface-2); color: var(--a-text); }
+.pandito-admin .fc .fc-list-event-title,
+.pandito-admin .fc .fc-list-event-time { color: var(--a-text); }
+@media (max-width: 640px) {
+  .pandito-admin .fc .fc-toolbar-title { font-size: 1.05rem; }
+  .pandito-admin .fc .fc-button { padding: .35rem .65rem; font-size: 12px; }
+  .pandito-admin .fc { font-size: 13px; }
+}

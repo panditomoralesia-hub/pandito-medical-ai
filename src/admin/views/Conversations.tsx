@@ -1,0 +1,1087 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft, Bot, Clock, Info, Mail, MessagesSquare, Pause, Play, RefreshCw,
+  Search, Send, TriangleExclamationPoint, UserRound, X, Zap,
+} from 'lucide-react';
+import { Alert, Badge, Button, Input, Textarea } from '../../components';
+import { adminApi, errMsg } from '../../lib/api';
+import { fmtDay, fmtWhen, LoadState, PageHeader, useLoad, type Toast } from '../ui';
+
+// Bandeja Messenger + correo (SIN automatización WhatsApp, orden de
+// Pandito; el 956 509 1964 es solo contacto humano visible).
+// La API de conversaciones no acepta búsqueda/filtros por query: devuelve
+// hasta 200 hilos y aquí se busca/filtra en cliente sobre lo cargado.
+// La ventana de 24 h de Messenger se calcula del último mensaje ENTRANTE
+// del hilo abierto (la lista no trae ese dato, así que no se finge ahí).
+// Abrir un hilo lo marca leído por el propio GET .../messages: el
+// servidor limpia el unread observado y devuelve la conversación fresca,
+// y la UI parchea el badge con ese unreadCount, sin inventar 0. No se
+// llama además el POST explícito de marcado: dos limpiezas en carrera
+// restarían dos veces el unread observado y podrían borrar el sin-leer
+// de un entrante que llegó entre ambas lecturas.
+// POST /reply SÍ intenta enviar (Messenger/Resend) y confirma con
+// sent/delivery: 'sent' solo con confirmación del proveedor; en demo o sin
+// configurar devuelve queued_test y si el canal falla, failed. La UI nunca
+// marca enviado sin ese sent=true del servidor.
+
+interface Conversation {
+  id: string;
+  channel?: string;
+  status?: string;
+  patientName?: string | null;
+  patient_name?: string | null;
+  aiEnabled?: number | boolean;
+  ai_enabled?: number | boolean;
+  aiPaused?: number | boolean;
+  ai_paused?: number | boolean;
+  lastMessage?: string | null;
+  last_message?: string | null;
+  lastMessageAt?: string | null;
+  last_message_at?: string | null;
+  unreadCount?: number;
+  unread_count?: number;
+  messagesCount?: number;
+  messages_count?: number;
+}
+interface Message {
+  id: string;
+  channel?: string;
+  direction?: string;
+  senderType?: string;
+  sender_type?: string;
+  body?: string;
+  status?: string;
+  createdAt?: string;
+  created_at?: string;
+  delivery?: string;
+}
+interface Integration {
+  provider: string;
+  configured: boolean;
+  status?: string;
+  detail?: string;
+}
+
+type Filter = 'all' | 'messenger' | 'email' | 'ai' | 'human' | 'unread';
+type Attention = 'ai' | 'paused' | 'disabled';
+
+const WINDOW_MS = 24 * 60 * 60 * 1000;
+const MAX_REPLY = 2000; // límite real de POST /conversations/:id/reply
+
+const flag = (v: number | boolean | undefined): boolean | null =>
+  v === undefined || v === null ? null : v === true || v === 1;
+const isPaused = (c: Conversation) => flag(c.aiPaused ?? c.ai_paused) === true;
+const aiEnabled = (c: Conversation) => flag(c.aiEnabled ?? c.ai_enabled) !== false;
+const attentionOf = (c: Conversation): Attention =>
+  isPaused(c) ? 'paused' : aiEnabled(c) ? 'ai' : 'disabled';
+const unreadOf = (c: Conversation) => c.unreadCount ?? c.unread_count ?? 0;
+const nameOf = (c: Conversation) => c.patientName ?? c.patient_name ?? 'Contacto';
+const lastAtOf = (c: Conversation) => c.lastMessageAt ?? c.last_message_at ?? '';
+const isEmail = (c: Conversation) => c.channel === 'email';
+
+const ATTENTION_LABEL: Record<Attention, string> = {
+  ai: 'IA activa',
+  paused: 'Humano · IA pausada',
+  disabled: 'Humano · IA desactivada',
+};
+const attentionLabel = (c: Conversation): string =>
+  isPaused(c) && !aiEnabled(c)
+    ? 'Humano · IA pausada y desactivada'
+    : ATTENTION_LABEL[attentionOf(c)];
+const STATUS_LABEL: Record<string, string> = {
+  open: 'Abierta',
+  pending: 'Pendiente de persona',
+  closed: 'Cerrada',
+};
+
+const normalize = (s: string) =>
+  s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+function parseTime(iso?: string | null): number | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? t : null;
+}
+function relTime(iso: string, now: number): string {
+  const t = parseTime(iso);
+  if (t === null) return '';
+  const diff = now - t;
+  if (diff < 60_000) return 'ahora';
+  const min = Math.floor(diff / 60_000);
+  if (min < 60) return `hace ${min} min`;
+  const h = Math.floor(min / 60);
+  if (h < 24) return `hace ${h} h${min % 60 ? ` ${min % 60} min` : ''}`;
+  const d = Math.floor(h / 24);
+  return d === 1 ? 'hace 1 día' : `hace ${d} días`;
+}
+function durationLabel(ms: number): string {
+  const totalMin = Math.max(0, Math.round(ms / 60_000));
+  if (totalMin < 60) return `${totalMin} min`;
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return m ? `${h} h ${m} min` : `${h} h`;
+}
+
+interface WindowInfo {
+  state: 'none' | 'open' | 'soon' | 'expired';
+  lastInboundAt: string | null;
+  expiresAt: string | null;
+  remainingMs: number;
+  pct: number;
+}
+function windowInfo(messages: Message[], now: number): WindowInfo {
+  let last: number | null = null;
+  for (const m of messages) {
+    if (m.direction !== 'inbound') continue;
+    const t = parseTime(m.createdAt ?? m.created_at);
+    if (t !== null && (last === null || t > last)) last = t;
+  }
+  if (last === null) {
+    return { state: 'none', lastInboundAt: null, expiresAt: null, remainingMs: 0, pct: 0 };
+  }
+  const expires = last + WINDOW_MS;
+  const remaining = expires - now;
+  return {
+    state: remaining <= 0 ? 'expired' : remaining < 2 * 60 * 60 * 1000 ? 'soon' : 'open',
+    lastInboundAt: new Date(last).toISOString(),
+    expiresAt: new Date(expires).toISOString(),
+    remainingMs: remaining,
+    pct: Math.min(100, Math.max(0, (remaining / WINDOW_MS) * 100)),
+  };
+}
+
+function deliveryLabel(m: Message): { text: string; warn: boolean } | null {
+  if (m.delivery === 'queued_test') {
+    return { text: 'En cola de prueba (queued_test): demo o canal sin configurar, NO se envió', warn: true };
+  }
+  if (m.delivery === 'failed') return { text: 'No se envió (el canal no lo confirmó)', warn: true };
+  if (m.delivery === 'sent') return { text: 'Enviado (confirmado por el canal)', warn: false };
+  if (m.delivery === 'queued') return { text: 'En cola de envío, aún no confirmado', warn: true };
+  if (m.direction !== 'outbound') return null;
+  if (m.status === 'failed') return { text: 'No se pudo enviar', warn: true };
+  if (m.status === 'read') return { text: 'Leído', warn: false };
+  if (m.status === 'delivered') return { text: 'Entregado', warn: false };
+  if (m.status === 'sent') return { text: 'Enviado', warn: false };
+  return null;
+}
+const senderLabel = (m: Message): string => {
+  const s = m.senderType ?? m.sender_type;
+  if (s === 'ai') return 'IA';
+  if (s === 'human') return 'Equipo (humano)';
+  if (s === 'system') return 'Sistema';
+  return 'Paciente';
+};
+
+// Respuestas rápidas: solo datos confirmados. Se pegan en el cuadro para
+// revisarlas antes de enviar; nunca se mandan solas.
+const QUICK_REPLIES: { label: string; text: string }[] = [
+  {
+    label: 'Chequeo $1,200 · qué incluye',
+    text: 'Hola, gracias por escribirnos. Nuestro servicio principal es el chequeo ginecológico completo con la Dra. Blanca Carranza, por $1,200 MXN. Incluye consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico. Es el precio permanente. ¿Te gustaría que te ayude a agendar?',
+  },
+  {
+    label: 'Dirección y horario',
+    text: 'Estamos en Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto. La consulta es de lunes a viernes; la primera cita es a las 4:40 pm y la última a las 8:00 pm.',
+  },
+  {
+    label: 'Agendar chequeo',
+    text: 'Con gusto te ayudo a agendar tu chequeo ginecológico completo ($1,200 MXN). ¿Me compartes tu nombre completo y qué día de lunes a viernes te queda mejor? Reviso la disponibilidad y te confirmo por aquí.',
+  },
+  {
+    label: 'Reagendar o cancelar',
+    text: 'Claro, te ayudo con eso. ¿Me compartes tu nombre completo y el día y la hora de tu cita actual para localizarla?',
+  },
+  {
+    label: 'Precio y pago',
+    text: 'El chequeo ginecológico completo cuesta $1,200 MXN, precio permanente. Las formas de pago están por confirmar; en cuanto tengamos ese dato te lo compartimos por aquí.',
+  },
+  {
+    label: 'Teléfono / WhatsApp contacto',
+    text: 'Nuestro teléfono y WhatsApp de contacto directo es 956 509 1964, con la Dra. Blanca Carranza. Por ahí te atiende una persona del consultorio; la automatización de citas es solo por Messenger.',
+  },
+  {
+    label: 'Te atiende una persona',
+    text: 'Gracias por tu mensaje. Te atiende una persona del equipo; revisamos tu mensaje y te respondemos por aquí. Si es una duda clínica, la pasamos con la doctora para que te oriente correctamente.',
+  },
+];
+
+export default function Conversations({ toast }: { toast: Toast }) {
+  const { data, error, loading, reload, setData } = useLoad(
+    () => adminApi.conversations<{ conversations: Conversation[] }>());
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [mobileThread, setMobileThread] = useState(false);
+  const [messages, setMessages] = useState<Message[]>([]);
+  // Recorte real según el servidor (messagesTruncated), no inferido del
+  // conteo: un hilo de exactamente 500 no está recortado.
+  const [threadTruncated, setThreadTruncated] = useState(false);
+  const [threadLoading, setThreadLoading] = useState(false);
+  const [threadError, setThreadError] = useState<string | null>(null);
+  const [reply, setReply] = useState('');
+  const [sending, setSending] = useState(false);
+  const [toggling, setToggling] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<Filter>('all');
+  const [now, setNow] = useState(() => Date.now());
+  // null = sin dato (p. ej. el rol no puede leer /integrations, que es admin).
+  // configured=false NO equivale a «sin token/clave»: el servidor también lo
+  // reporta con credencial presente si el modo demo bloquea el envío (y en
+  // Resend, si falta remitente válido de dominio propio). Por eso se guarda
+  // también el status: disconnected = sin token; not_configured = no puede
+  // enviar, con el motivo en Integraciones. configured=true tampoco es
+  // «conectado»: es configured_not_verified.
+  const [channelConfig, setChannelConfig] = useState<{
+    messenger: boolean | null; email: boolean | null;
+    messengerStatus: string | null; emailStatus: string | null;
+    // detail textual del servidor: es el motivo exacto (sin token, demo,
+    // sin clave/remitente, reply_to no usado); se muestra tal cual en vez
+    // de reconstruirlo aquí y arriesgar decir otra cosa.
+    messengerDetail: string | null; emailDetail: string | null;
+  }>({ messenger: null, email: null, messengerStatus: null, emailStatus: null, messengerDetail: null, emailDetail: null });
+  // Motor IA global (DeepSeek): «IA activa» en el hilo no significa que la
+  // IA responda si falta la clave (cuenta con saldo pero sin conectar) o si
+  // está apagada en Sistema. null = sin dato (rol sin acceso admin).
+  const [aiMotor, setAiMotor] = useState<{ configured: boolean; enabled: boolean; mode: string; model: string } | null>(null);
+  const [lastNotice, setLastNotice] = useState<{ conversationId: string; delivery?: string; sent?: boolean; detail: string } | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const threadReq = useRef(0);
+  const sendingRef = useRef(false);
+  // Hilo abierto AHORA: si la persona cambia de conversación mientras un
+  // envío está en vuelo, la respuesta no debe pegarse en el hilo nuevo ni
+  // borrar el borrador que ya esté escribiendo ahí.
+  const selectedIdRef = useRef<string | null>(null);
+  useEffect(() => { selectedIdRef.current = selectedId; }, [selectedId]);
+
+  const conversations = useMemo(() => data?.conversations ?? [], [data]);
+  const selected = conversations.find((c) => c.id === selectedId) ?? null;
+
+  const counts = useMemo(() => ({
+    all: conversations.length,
+    messenger: conversations.filter((c) => !isEmail(c)).length,
+    email: conversations.filter(isEmail).length,
+    ai: conversations.filter((c) => attentionOf(c) === 'ai').length,
+    human: conversations.filter((c) => attentionOf(c) !== 'ai').length,
+    unread: conversations.filter((c) => unreadOf(c) > 0).length,
+  }), [conversations]);
+
+  const filtered = useMemo(() => {
+    const q = normalize(query.trim());
+    return conversations.filter((c) => {
+      if (filter === 'messenger' && isEmail(c)) return false;
+      if (filter === 'email' && !isEmail(c)) return false;
+      if (filter === 'ai' && attentionOf(c) !== 'ai') return false;
+      if (filter === 'human' && attentionOf(c) === 'ai') return false;
+      if (filter === 'unread' && unreadOf(c) === 0) return false;
+      if (!q) return true;
+      const haystack = normalize([
+        nameOf(c), c.lastMessage ?? c.last_message ?? '',
+        isEmail(c) ? 'correo email' : 'messenger facebook',
+        attentionLabel(c), STATUS_LABEL[c.status ?? ''] ?? '',
+      ].join(' '));
+      return haystack.includes(q);
+    });
+  }, [conversations, filter, query]);
+
+  const win = useMemo(() => windowInfo(messages, now), [messages, now]);
+  const hasQueuedTest = messages.some((m) => m.delivery === 'queued_test');
+  // La API devuelve los 500 mensajes MÁS RECIENTES (orden cronológico) y
+  // dice si quedó historial fuera (messagesTruncated). Si hay un entrante
+  // cargado, es el último entrante real (uno más nuevo estaría entre los
+  // más recientes): ventana abierta/vencida es un dato firme y vencida
+  // bloquea. Solo sin ningún entrante cargado y con recorte la ventana es
+  // desconocida (el último entrante pudo quedar fuera): ahí no se bloquea
+  // con un dato incompleto y el servidor valida con el entrante real,
+  // registrando failed sin fingir envío si ya venció.
+  const windowUnknown = threadTruncated && win.state === 'none';
+  // Motor IA: configured=false NO siempre es «sin clave»: el mode del
+  // servidor distingue sin clave / clave no utilizable / demo bloquea, y
+  // solo en el primer caso se afirma saldo+sin clave. Sin dato (rol sin
+  // acceso admin) tampoco se afirma que la IA responde.
+  const aiMotorOff = aiMotor !== null && (!aiMotor.configured || !aiMotor.enabled);
+  const aiMotorReason: 'sin_clave' | 'no_utilizable' | 'demo' | 'apagado' | 'otro' | null =
+    aiMotor === null || !aiMotorOff ? null
+      : !aiMotor.configured
+        ? aiMotor.mode.includes('sin clave') ? 'sin_clave'
+          : aiMotor.mode.includes('no utilizable') ? 'no_utilizable'
+            : aiMotor.mode.includes('demo bloquea') ? 'demo' : 'otro'
+        : 'apagado';
+  const aiMotorOffLabel = aiMotorReason === 'sin_clave' ? 'motor sin clave (apagada)'
+    : aiMotorReason === 'no_utilizable' ? 'clave no utilizable (apagada)'
+      : aiMotorReason === 'demo' ? 'demo bloquea el motor (apagada)'
+        : aiMotorReason === 'apagado' ? 'motor apagado en Sistema'
+          : 'motor no utilizable (apagada)';
+  const configuredForSelected = selected
+    ? (isEmail(selected) ? channelConfig.email : channelConfig.messenger)
+    : null;
+  const noTokenKnown = configuredForSelected === false;
+  // Hilo aún cargando o con error y sin mensajes: la ventana no se conoce
+  // todavía; decir «sin abrir» sería inventar que la paciente no escribió.
+  // Se bloquea el envío igual, pero nombrado como sin confirmar.
+  const windowPending = !!selected && !isEmail(selected) && messages.length === 0
+    && (threadLoading || !!threadError);
+  const windowBlocked = !!selected && !isEmail(selected) && !windowUnknown
+    && (windowPending || win.state === 'expired' || win.state === 'none');
+  const isClosed = selected?.status === 'closed';
+  // El servidor rechaza responder en cerrada (409) y Messenger rechaza fuera
+  // de ventana: no se ofrece un botón que solo registraría un fallo.
+  const replyBlocked = isClosed || windowBlocked;
+
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+
+  async function loadChannelConfig() {
+    try {
+      const list = await adminApi.integrations<Integration[]>();
+      if (Array.isArray(list)) {
+        const find = (p: string) => list.find((i) => i.provider === p);
+        setChannelConfig({
+          messenger: find('messenger')?.configured ?? null,
+          email: find('resend')?.configured ?? null,
+          messengerStatus: find('messenger')?.status ?? null,
+          emailStatus: find('resend')?.status ?? null,
+          messengerDetail: find('messenger')?.detail ?? null,
+          emailDetail: find('resend')?.detail ?? null,
+        });
+      }
+    } catch { /* sin permiso o sin dato: se deja null y manda queued_test */ }
+    try {
+      const r = await adminApi.aiSettings<{
+        configured: boolean; mode: string; settings: { enabled?: boolean; model?: string };
+      }>();
+      setAiMotor({
+        configured: r.configured === true,
+        enabled: r.settings?.enabled === true,
+        mode: r.mode ?? '',
+        model: r.settings?.model || 'deepseek-flash',
+      });
+    } catch { /* sin permiso admin: el badge del hilo se queda como dato del hilo */ }
+  }
+  useEffect(() => { void loadChannelConfig(); }, []);
+
+  function patchConversation(id: string, patch: Partial<Conversation>) {
+    setData((prev) => prev
+      ? { conversations: prev.conversations.map((c) => (c.id === id ? { ...c, ...patch } : c)) }
+      : prev);
+  }
+
+  async function loadThread(id: string, silent = false) {
+    const req = ++threadReq.current;
+    if (!silent) { setMessages([]); setThreadTruncated(false); setThreadLoading(true); }
+    setThreadError(null);
+    try {
+      const r = await adminApi.conversationMessages<{
+        conversation?: Conversation; messages: Message[];
+        messagesTruncated?: boolean; truncated?: boolean;
+      }>(id);
+      if (threadReq.current !== req) return; // llegó tarde: ya hay otro hilo abierto
+      setMessages(r.messages ?? []);
+      setThreadTruncated(r.messagesTruncated ?? r.truncated ?? (r.messages?.length ?? 0) >= 500);
+      if (r.conversation) {
+        const { patientName: _pn, lastMessage: _lm, ...rest } = r.conversation;
+        patchConversation(id, rest);
+      }
+    } catch (e) {
+      if (threadReq.current === req) setThreadError(errMsg(e));
+    } finally {
+      if (threadReq.current === req) setThreadLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!conversations.length || conversations.some((c) => c.id === selectedId)) return;
+    // Solo en escritorio se abre el primer hilo solo (ahí el hilo se ve).
+    // En móvil la lista manda: auto-abrir limpiaría el sin-leer de un hilo
+    // que nadie ha visto todavía (GET messages lo limpia al abrirlo).
+    // Al seleccionar, el efecto de selectedId carga el hilo (GET messages)
+    // y ese GET es el que limpia el badge en servidor y en la UI.
+    if (!window.matchMedia('(min-width: 1024px)').matches) return;
+    setSelectedId(conversations[0].id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversations, selectedId]);
+  useEffect(() => { if (selectedId) void loadThread(selectedId); }, [selectedId]);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages, mobileThread]);
+
+  function openConversation(id: string) {
+    // El borrador es de este hilo: al cambiar de paciente se limpia para
+    // no guardar la respuesta en la conversación equivocada.
+    if (id !== selectedId) setReply('');
+    // Abrir = GET messages (efecto de selectedId), que limpia el sin-leer
+    // en servidor y parchea el badge. Si es el hilo ya seleccionado (p. ej.
+    // volver de la lista en móvil tras un Actualizar), el efecto no se
+    // repite: se recarga el hilo aquí para que el GET limpie el badge.
+    if (id === selectedId) void loadThread(id, true);
+    setSelectedId(id);
+    setMobileThread(true);
+    setLastNotice((n) => (n?.conversationId === id ? n : null));
+  }
+
+  async function refreshAll() {
+    setRefreshing(true);
+    try {
+      const [r] = await Promise.all([
+        adminApi.conversations<{ conversations: Conversation[] }>(),
+        loadChannelConfig(),
+      ]);
+      setData(r);
+      // Recargar el hilo lo marca leído en servidor: solo si se está
+      // viendo (escritorio o hilo abierto en móvil), no desde la lista.
+      if (selectedId && (mobileThread || window.matchMedia('(min-width: 1024px)').matches)) {
+        await loadThread(selectedId, true);
+      }
+      setNow(Date.now());
+    } catch (e) { toast(errMsg(e), false); }
+    finally { setRefreshing(false); }
+  }
+
+  async function toggleAi() {
+    if (!selected || toggling) return;
+    // Pausar/reactivar en el servidor pisa el estado a pending/open: en una
+    // conversación cerrada eso la reabriría sin decirlo. No se ofrece.
+    if (selected.status === 'closed') {
+      toast('Esta conversación está cerrada; pausar o reactivar la IA la reabriría, así que no se hace desde aquí.', false);
+      return;
+    }
+    const paused = isPaused(selected);
+    setToggling(true);
+    try {
+      const r = paused
+        ? await adminApi.resumeAi<{ detail?: string; conversation?: Conversation }>(selected.id)
+        : await adminApi.pauseAi<{ detail?: string; conversation?: Conversation }>(selected.id);
+      if (r.conversation) {
+        const { patientName: _pn, lastMessage: _lm, ...rest } = r.conversation;
+        patchConversation(selected.id, rest);
+      } else {
+        patchConversation(selected.id, { aiPaused: paused ? 0 : 1, status: paused ? 'open' : 'pending' });
+      }
+      // El servidor dice «IA reactivada» aunque ai_enabled siga apagado o
+      // el motor global no pueda responder (sin clave/no utilizable/demo/
+      // apagado en Sistema): en esos casos manda el texto honesto de aquí.
+      toast(paused && !aiEnabled(selected)
+        ? 'Pausa quitada, pero la IA sigue desactivada en este hilo: atiende una persona.'
+        : paused && aiMotorOff
+          ? `IA reactivada en este hilo, pero el motor sigue sin responder (${aiMotorOffLabel}): hoy atiende una persona.`
+          : paused && aiMotor === null
+            ? 'IA reactivada en este hilo; el estado del motor no se pudo consultar aquí (solo administración lo ve en IA e integraciones).'
+            : r.detail ?? (paused ? 'IA reactivada en esta conversación.' : 'IA pausada: responde una persona.'));
+    } catch (e) { toast(errMsg(e), false); }
+    finally { setToggling(false); }
+  }
+
+  function insertQuickReply(text: string) {
+    setReply((prev) => (prev.trim() ? `${prev.replace(/\s+$/, '')}\n\n${text}` : text));
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    });
+  }
+
+  async function send() {
+    const body = reply.trim();
+    if (!selected || !body || sending || sendingRef.current || replyBlocked) return;
+    if (body.length > MAX_REPLY) {
+      toast(`El mensaje es demasiado largo (máx. ${MAX_REPLY} caracteres).`, false);
+      return;
+    }
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      const r = await adminApi.replyConversation<{
+        ok?: boolean; sent?: boolean; detail?: string; delivery?: string;
+        providerStatus?: string; message?: Message | null;
+      }>(selected.id, { body });
+      // Solo sent=true (confirmación del proveedor vía servidor) es envío.
+      // queued_test = demo/sin configurar; failed = el canal no confirmó.
+      const sent = r.sent === true && r.delivery === 'sent';
+      const detail = r.detail ?? (sent
+        ? 'Mensaje enviado y confirmado por el canal.'
+        : r.delivery === 'queued_test'
+          ? 'Mensaje guardado en cola de prueba: no se envió a la paciente.'
+          : 'No se envió a la paciente: el canal no confirmó el envío.');
+      setLastNotice({ conversationId: selected.id, delivery: r.delivery, sent, detail });
+      // Toast según delivery real: sent verde, queued_test ámbar (guardado
+      // sin enviar), failed rojo. Nunca verde sin confirmación del canal.
+      toast(detail, sent ? true : r.delivery === 'queued_test' ? 'info' : false);
+      const stillOpen = selectedIdRef.current === selected.id;
+      // Si el canal falló, el texto se conserva para corregir/reintentar;
+      // enviado o en cola de prueba ya quedó registrado y se limpia (solo
+      // si sigue en este hilo: el borrador de otro hilo no se toca).
+      // Solo se limpia si el borrador sigue siendo el texto enviado: si la
+      // persona cambió de hilo, volvió y ya escribió otra cosa, eso no se
+      // borra aunque la respuesta llegue con este hilo abierto otra vez.
+      if (stillOpen && (sent || r.delivery === 'queued_test')) {
+        setReply((prev) => (prev.trim() === body ? '' : prev));
+      }
+      if (r.message?.id) {
+        const msg: Message = { ...r.message, delivery: r.delivery };
+        if (stillOpen) {
+          setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+        }
+        patchConversation(selected.id, {
+          lastMessage: body,
+          lastMessageAt: msg.createdAt ?? msg.created_at ?? new Date().toISOString(),
+        });
+      } else if (stillOpen) {
+        await loadThread(selected.id, true);
+      }
+    } catch (e) { toast(errMsg(e), false); }
+    finally { sendingRef.current = false; setSending(false); }
+  }
+
+  // Verde solo si el hilo permite IA Y el motor global puede responder
+  // (clave utilizable + encendido, confirmado por ai-settings). Con el
+  // motor apagado/sin clave, o sin dato del motor, el badge va en oro y
+  // nombra el motivo real según el mode del servidor: no miente.
+  const aiBadgeTone = (c: Conversation): 'green' | 'gold' | 'gray' =>
+    attentionOf(c) === 'ai' ? (aiMotorOff || aiMotor === null ? 'gold' : 'green')
+      : attentionOf(c) === 'paused' ? 'gold' : 'gray';
+  const aiBadgeLabel = (c: Conversation): string =>
+    attentionOf(c) !== 'ai' ? attentionLabel(c)
+      : aiMotorOff ? `IA en hilo · ${aiMotorOffLabel}`
+        : aiMotor === null ? 'IA en hilo · motor sin dato'
+          : attentionLabel(c);
+
+  const FILTERS: { id: Filter; label: string; count: number }[] = [
+    { id: 'all', label: 'Todas', count: counts.all },
+    { id: 'messenger', label: 'Messenger', count: counts.messenger },
+    { id: 'email', label: 'Correo', count: counts.email },
+    { id: 'ai', label: 'IA en hilo', count: counts.ai },
+    { id: 'human', label: 'Atiende humano', count: counts.human },
+    { id: 'unread', label: 'Sin leer', count: counts.unread },
+  ];
+
+  // «Enviar» solo cuando el canal puede confirmar; sin credenciales (o con
+  // historial queued_test y sin dato de canal) se nombra cola de prueba, y
+  // cerrada/fuera de ventana el botón se deshabilita con el motivo.
+  const sendLabel = isClosed
+    ? 'Conversación cerrada'
+    : windowPending
+      ? (threadError ? 'Hilo sin cargar' : 'Cargando hilo…')
+      : windowBlocked
+        ? 'Ventana de 24 h cerrada'
+        : noTokenKnown || (configuredForSelected === null && hasQueuedTest)
+          ? 'Guardar en cola de prueba'
+          : 'Enviar respuesta';
+
+  return (
+    <div>
+      <div className={mobileThread ? 'hidden lg:block' : undefined}>
+        <PageHeader
+          title="Conversaciones"
+          desc="Bandeja de Messenger y correo en un solo lugar. La automatización es solo Messenger; el teléfono/WhatsApp 956 509 1964 es contacto humano visible, sin automatización. Pausa la IA para atender como persona y revisa la ventana de 24 h antes de responder."
+          actions={
+            <Button variant="outline" loading={refreshing} onClick={() => void refreshAll()}>
+              <RefreshCw className="size-4" /> Actualizar
+            </Button>
+          }
+        />
+
+        {/* Estado honesto de canales: token presente no es conexión verificada. */}
+        <div className="mb-4 flex flex-wrap items-center gap-2 text-sm" role="status">
+          <Badge tone={channelConfig.messenger === false ? 'red' : channelConfig.messenger ? 'gold' : 'gray'}>
+            <MessagesSquare className="size-3.5" />
+            Messenger: {channelConfig.messenger === false
+              ? channelConfig.messengerStatus === 'disconnected'
+                ? 'sin token de página · desconectado'
+                : 'no puede enviar de verdad (token presente pero demo bloquea, o credencial no utilizable; detalle en Integraciones)'
+              : channelConfig.messenger ? 'token presente · sin verificar en vivo (se verifica al enviar/recibir)' : 'estado sin dato (solo administración lo consulta)'}
+          </Badge>
+          <Badge tone={channelConfig.email === false ? 'gold' : channelConfig.email ? 'gold' : 'gray'}>
+            <Mail className="size-3.5" />
+            Correo: {channelConfig.email === false
+              ? 'Resend no puede enviar de verdad (clave, remitente de dominio propio o demo por revisar en Integraciones · reply_to no usado)'
+              : channelConfig.email ? 'clave y remitente de dominio propio presentes · verificación en vivo pendiente · reply_to no usado' : 'estado sin dato (solo administración lo consulta)'}
+          </Badge>
+          <Badge tone={aiMotor === null ? 'gray' : 'gold'}>
+            <Bot className="size-3.5" />
+            IA DeepSeek: {aiMotor === null
+              ? 'estado sin dato (solo administración lo consulta)'
+              : aiMotorReason === 'sin_clave'
+                ? `cuenta con saldo pero sin clave cargada · apagada · modelo ${aiMotor.model}`
+                : aiMotorReason === 'no_utilizable'
+                  ? `clave presente pero no utilizable · apagada · modelo ${aiMotor.model}`
+                  : aiMotorReason === 'demo'
+                    ? `clave presente, demo bloquea llamadas reales · apagada · modelo ${aiMotor.model}`
+                    : !aiMotor.configured
+                      ? `motor no utilizable (motivo en IA e integraciones) · apagada · modelo ${aiMotor.model}`
+                      : !aiMotor.enabled
+                        ? `clave presente sin verificar en vivo · apagada en Sistema · modelo ${aiMotor.model}`
+                        : `clave presente sin verificar en vivo · encendida · modelo ${aiMotor.model}`}
+          </Badge>
+          <span className="a-muted inline-flex items-center gap-1 text-xs">
+            <Clock className="size-3.5" /> Messenger solo permite responder dentro de las 24 h del último mensaje de la paciente.
+          </span>
+        </div>
+        {(channelConfig.messenger === false && channelConfig.messengerDetail) && (
+          <p className="a-muted mb-2 text-xs leading-relaxed"><b>Messenger, según el servidor:</b> {channelConfig.messengerDetail}</p>
+        )}
+        {(channelConfig.email === false && channelConfig.emailDetail) && (
+          <p className="a-muted mb-4 text-xs leading-relaxed"><b>Correo (Resend), según el servidor:</b> {channelConfig.emailDetail}</p>
+        )}
+
+        {channelConfig.messenger === false && (
+          <Alert tone="info" className="mb-4">
+            <span className="font-semibold">
+              {channelConfig.messengerStatus === 'disconnected'
+                ? 'Messenger está desconectado: falta un token utilizable de la página.'
+                : 'Messenger no puede enviar de verdad ahorita (p. ej. el modo demo bloquea el envío aunque haya token; el motivo exacto está en IA e integraciones).'}
+            </span>{' '}
+            Puedes revisar los hilos y preparar respuestas, pero quedarán en cola de prueba
+            (<code>queued_test</code>) y <b>no llegarán a la paciente</b> hasta que el canal pueda enviar.
+            Nada se marca como enviado sin envío real.
+          </Alert>
+        )}
+      </div>
+
+      <LoadState
+        loading={loading} error={error} hasData={!!data} onRetry={() => void reload()}
+        empty={conversations.length === 0}
+        emptyTitle="Sin conversaciones todavía"
+        emptyDesc="Cuando alguien escriba por Messenger o correo, el hilo aparecerá aquí. Si Messenger no puede recibir (sin token utilizable o demo bloqueando), todavía no puede entrar ningún mensaje nuevo de la página."
+      >
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(320px,5fr)_7fr]">
+          {/* ---------- Lista ---------- */}
+          <section
+            aria-label="Lista de conversaciones"
+            className={`a-surface flex-col rounded-3xl lg:sticky lg:top-6 lg:flex lg:max-h-[calc(100dvh-3rem)] ${mobileThread ? 'hidden' : 'flex'}`}
+          >
+            <div className="a-border sticky top-0 z-10 shrink-0 rounded-t-3xl border-b px-4 pb-3 pt-4 lg:static" style={{ background: 'var(--a-surface)' }}>
+              <div className="relative">
+                <Search className="a-muted pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2" />
+                <Input
+                  className="pl-11 pr-14" type="text" inputMode="search" autoComplete="off" value={query}
+                  placeholder="Buscar por nombre o mensaje…"
+                  aria-label="Buscar conversaciones"
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+                {query && (
+                  <button
+                    type="button" aria-label="Limpiar búsqueda" onClick={() => setQuery('')}
+                    className="a-muted absolute right-1 top-1/2 grid size-11 -translate-y-1/2 cursor-pointer place-items-center rounded-full hover:opacity-70"
+                  >
+                    <X className="size-4" />
+                  </button>
+                )}
+              </div>
+              <div className="mt-3 flex gap-2 overflow-x-auto pb-1 lg:flex-wrap" role="group" aria-label="Filtrar conversaciones">
+                {FILTERS.map((f) => (
+                  <button
+                    key={f.id} type="button" aria-pressed={filter === f.id}
+                    onClick={() => setFilter(f.id)}
+                    className="min-h-11 shrink-0 cursor-pointer rounded-full px-3.5 text-sm font-semibold transition hover:opacity-85"
+                    style={filter === f.id
+                      ? { background: '#8a4b58', color: '#fff' }
+                      : { background: 'var(--a-surface-2)', color: 'var(--a-text)' }}
+                  >
+                    {f.label} · {f.count}
+                  </button>
+                ))}
+              </div>
+              <p className="a-muted mt-2 text-xs">
+                {filtered.length} de {conversations.length} hilo(s). La búsqueda es local sobre lo
+                cargado (la API devuelve hasta 200, los más recientes, y no filtra por servidor).
+                {conversations.length >= 200 && (
+                  <span className="font-semibold"> Se llegó al tope de 200: puede haber hilos
+                  más antiguos que no están cargados ni salen en la búsqueda.</span>
+                )}
+              </p>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {filtered.length === 0 ? (
+                <div className="px-5 py-10 text-center">
+                  <p className="font-serif text-lg">Ningún hilo coincide</p>
+                  <p className="a-muted mt-1 text-sm">Prueba con otro nombre o quita el filtro.</p>
+                  <Button
+                    size="sm" variant="outline" className="mt-4"
+                    onClick={() => { setQuery(''); setFilter('all'); }}
+                  >
+                    Ver todas
+                  </Button>
+                </div>
+              ) : (
+                <ul className="divide-y" style={{ borderColor: 'var(--a-border)' }}>
+                  {filtered.map((c) => {
+                    const att = attentionOf(c);
+                    const unread = unreadOf(c);
+                    const lastAt = lastAtOf(c);
+                    return (
+                      <li key={c.id}>
+                        <button
+                          type="button" onClick={() => openConversation(c.id)}
+                          aria-current={c.id === selectedId ? 'true' : undefined}
+                          className="w-full cursor-pointer px-4 py-4 text-left transition hover:opacity-85 sm:px-5"
+                          style={c.id === selectedId
+                            ? { background: 'var(--a-accent-soft)', boxShadow: 'inset 4px 0 0 var(--a-accent)' }
+                            : undefined}
+                        >
+                          <span className="flex items-center justify-between gap-2">
+                            <b className="min-w-0 truncate">{nameOf(c)}</b>
+                            <span className="flex shrink-0 items-center gap-1.5">
+                              {unread > 0 && <Badge tone="red">{unread} sin leer</Badge>}
+                              <Badge tone={isEmail(c) ? 'beige' : 'rose'}>
+                                {isEmail(c) ? <Mail className="size-3" /> : <MessagesSquare className="size-3" />}
+                                {isEmail(c) ? 'Correo' : 'Messenger'}
+                              </Badge>
+                            </span>
+                          </span>
+                          <span className="a-muted mt-1 line-clamp-2 block break-words text-sm">
+                            {c.lastMessage ?? c.last_message ?? 'Sin mensajes'}
+                          </span>
+                          <span className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <Badge tone={aiBadgeTone(c)}>
+                              {att === 'ai' ? <Bot className="size-3" /> : <UserRound className="size-3" />}
+                              {aiBadgeLabel(c)}
+                            </Badge>
+                            {c.status && c.status !== 'open' && (
+                              <Badge tone={c.status === 'closed' ? 'gray' : 'gold'}>
+                                {STATUS_LABEL[c.status] ?? c.status}
+                              </Badge>
+                            )}
+                            {lastAt && (
+                              <span className="a-muted text-xs" title={fmtWhen(lastAt)}>
+                                {relTime(lastAt, now)} · {fmtWhen(lastAt)}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </section>
+
+          {/* ---------- Hilo ---------- */}
+          <section
+            aria-label="Conversación abierta"
+            className={`a-surface h-[calc(100dvh-7rem)] min-h-[440px] flex-col rounded-3xl lg:sticky lg:top-6 lg:flex lg:h-auto lg:max-h-[calc(100dvh-3rem)] lg:min-h-[560px] ${mobileThread ? 'flex' : 'hidden'}`}
+          >
+            {selected ? (
+              <>
+                <header className="a-border max-h-[42dvh] shrink-0 overflow-y-auto border-b px-4 py-4 sm:px-5 lg:max-h-none lg:overflow-visible">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-start gap-2">
+                      <button
+                        type="button" aria-label="Volver a la lista" onClick={() => setMobileThread(false)}
+                        className="a-surface2 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full lg:hidden"
+                      >
+                        <ArrowLeft className="size-5" />
+                      </button>
+                      <div className="min-w-0">
+                        <p className="truncate font-serif text-xl leading-tight">{nameOf(selected)}</p>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <Badge tone={isEmail(selected) ? 'beige' : 'rose'}>
+                            {isEmail(selected) ? <Mail className="size-3" /> : <MessagesSquare className="size-3" />}
+                            {isEmail(selected) ? 'Correo' : 'Facebook Messenger'}
+                          </Badge>
+                          <Badge tone={aiBadgeTone(selected)}>
+                            {attentionOf(selected) === 'ai' ? <Bot className="size-3" /> : <UserRound className="size-3" />}
+                            {aiBadgeLabel(selected)}
+                          </Badge>
+                          {selected.status && (
+                            <Badge tone={selected.status === 'closed' ? 'gray' : selected.status === 'pending' ? 'gold' : 'beige'}>
+                              {STATUS_LABEL[selected.status] ?? selected.status}
+                            </Badge>
+                          )}
+                          {unreadOf(selected) > 0 && <Badge tone="red">{unreadOf(selected)} sin leer</Badge>}
+                        </div>
+                        {lastAtOf(selected) && (
+                          <p className="a-muted mt-1.5 text-xs">
+                            Última actividad {relTime(lastAtOf(selected), now)} · {fmtWhen(lastAtOf(selected))}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    {selected.status === 'closed' ? (
+                      <Badge tone="gray"><Bot className="size-3.5" /> Cerrada · sin pausar/reactivar IA</Badge>
+                    ) : attentionOf(selected) === 'disabled' ? (
+                      <Badge tone="gray"><Bot className="size-3.5" /> IA desactivada en este hilo</Badge>
+                    ) : (
+                      <Button
+                        size="sm" className="w-full sm:w-auto"
+                        variant={isPaused(selected) && aiEnabled(selected) ? 'primary' : 'secondary'}
+                        loading={toggling} onClick={() => void toggleAi()}
+                      >
+                        {isPaused(selected)
+                          ? aiEnabled(selected)
+                            ? <><Play className="size-4" /> {aiMotorOff ? 'Reactivar IA en hilo (motor sin responder)' : 'Reactivar IA'}</>
+                            : <><Play className="size-4" /> Quitar pausa (IA sigue desactivada)</>
+                          : <><Pause className="size-4" /> Pausar IA y atender yo</>}
+                      </Button>
+                    )}
+                  </div>
+
+                  <p className="a-surface2 mt-3 flex items-start gap-2 rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed">
+                    {attentionOf(selected) === 'ai' ? <Bot className="a-accent mt-0.5 size-4 shrink-0" /> : <UserRound className="a-accent mt-0.5 size-4 shrink-0" />}
+                    <span>
+                      {attentionOf(selected) === 'ai' && (aiMotorOff
+                        ? (aiMotorReason === 'sin_clave'
+                          ? `Este hilo permite IA, pero el motor está apagado: la cuenta de DeepSeek tiene saldo y aún no tiene clave cargada en la plataforma (modelo ${aiMotor!.model}), así que hoy atiende una persona.`
+                          : aiMotorReason === 'no_utilizable'
+                            ? 'Este hilo permite IA, pero la clave de DeepSeek cargada no es utilizable (revisar en IA e integraciones), así que hoy atiende una persona.'
+                            : aiMotorReason === 'demo'
+                              ? 'Este hilo permite IA, pero el modo demo bloquea las llamadas reales a DeepSeek, así que hoy atiende una persona.'
+                              : aiMotorReason === 'apagado'
+                                ? 'Este hilo permite IA, pero está apagada en Sistema (IA e integraciones), así que hoy atiende una persona.'
+                                : 'Este hilo permite IA, pero el motor no puede responder (motivo en IA e integraciones), así que hoy atiende una persona.')
+                        : aiMotor === null
+                          ? 'Este hilo permite IA, pero aquí no se pudo consultar el estado del motor (solo administración lo ve): si el motor está apagado o sin clave, atiende una persona. Si vas a atender tú, paúsala igual.'
+                          : 'La IA puede responder en este hilo. Si vas a atender tú, paúsala para que no responda encima de ti.')}
+                      {attentionOf(selected) === 'paused' && (aiEnabled(selected)
+                        ? 'Atiende una persona: la IA está pausada solo en esta conversación. Reactívala cuando quieras que vuelva a responder.'
+                        : 'Atiende una persona: la IA está pausada y además desactivada para este hilo. Quitar la pausa no la enciende.')}
+                      {attentionOf(selected) === 'disabled' && 'Atiende una persona: la IA está desactivada para este hilo, así que aquí no se puede reactivar.'}
+                    </span>
+                  </p>
+
+                  {/* Ventana de 24 h (solo Messenger) */}
+                  {!isEmail(selected) ? (
+                    <div
+                      role="status"
+                      className="mt-3 rounded-2xl border px-3.5 py-3 text-sm leading-relaxed"
+                      style={{
+                        borderColor: win.state === 'open' && !windowPending ? 'rgba(46,125,91,.45)'
+                          : win.state === 'soon' || windowUnknown || windowPending ? 'rgba(201,168,106,.65)' : 'rgba(185,28,28,.45)',
+                        background: win.state === 'open' && !windowPending ? 'rgba(46,125,91,.08)'
+                          : win.state === 'soon' || windowUnknown || windowPending ? 'rgba(201,168,106,.14)' : 'rgba(185,28,28,.07)',
+                      }}
+                    >
+                      <p className="flex items-center gap-2 font-semibold">
+                        <Clock className="size-4 shrink-0" />
+                        Ventana de Messenger (24 h):{' '}
+                        {windowPending && 'sin confirmar todavía'}
+                        {!windowPending && win.state === 'open' && `abierta · quedan ${durationLabel(win.remainingMs)}`}
+                        {!windowPending && win.state === 'soon' && `cierra pronto · quedan ${durationLabel(win.remainingMs)}`}
+                        {!windowPending && win.state === 'expired' && 'cerrada'}
+                        {!windowPending && win.state === 'none' && (windowUnknown ? 'no se puede confirmar con lo cargado' : 'sin abrir')}
+                      </p>
+                      <p className="mt-1">
+                        {windowPending && (threadError
+                          ? <>El hilo no se pudo cargar, así que no se sabe si la ventana sigue abierta.
+                            Reintenta la carga antes de responder; el botón queda deshabilitado hasta confirmarlo.</>
+                          : <>Cargando los mensajes para calcular la ventana desde el último mensaje
+                            de la paciente. El botón se habilita al confirmarla.</>)}
+                        {!windowPending && win.lastInboundAt && win.expiresAt && win.state !== 'expired' && (
+                          <>Último mensaje de la paciente {relTime(win.lastInboundAt, now)} ({fmtWhen(win.lastInboundAt)}).
+                          Puedes responder hasta el {fmtWhen(win.expiresAt)}.</>
+                        )}
+                        {!windowPending && win.state === 'expired' && win.expiresAt && !windowUnknown && (
+                          <>Venció el {fmtWhen(win.expiresAt)} ({relTime(win.expiresAt, now)}). Meta no permite
+                          responder fuera de ventana: la paciente tiene que escribir de nuevo para reabrirla.
+                          Por eso el botón de envío está deshabilitado; si ya escribió, pulsa «Actualizar».</>
+                        )}
+                        {!windowPending && win.state === 'none' && !windowUnknown && (
+                          <>No hay mensaje entrante registrado en este hilo, así que la ventana no está abierta.
+                          Hasta que la paciente escriba, no se puede iniciar la conversación por Messenger.</>
+                        )}
+                        {!windowPending && windowUnknown && (
+                          <>Se cargaron los 500 mensajes más recientes y ninguno es de la paciente, así que
+                          su último mensaje pudo quedar fuera del recorte y la ventana no se puede confirmar
+                          aquí (no se inventa abierta ni cerrada). El botón queda habilitado: el servidor
+                          valida la ventana con el último entrante real y, si ya venció, el intento queda
+                          registrado como no enviado, nunca como enviado.</>
+                        )}
+                      </p>
+                      {!windowPending && (win.state === 'open' || win.state === 'soon') && (
+                        <div
+                          className="mt-2 h-1.5 overflow-hidden rounded-full"
+                          style={{ background: 'var(--a-border)' }}
+                          role="progressbar" aria-valuemin={0} aria-valuemax={100}
+                          aria-valuenow={Math.round(win.pct)}
+                          aria-label={`Queda ${durationLabel(win.remainingMs)} de la ventana de 24 horas`}
+                        >
+                          <div
+                            className="h-full rounded-full transition-all"
+                            style={{
+                              width: `${win.pct}%`,
+                              background: win.state === 'soon' ? 'var(--a-gold)' : '#2e7d5b',
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="a-muted mt-3 flex items-start gap-2 text-sm">
+                      <Info className="mt-0.5 size-4 shrink-0" />
+                      Correo: no aplica la ventana de 24 h de Messenger.
+                      {channelConfig.email === false && ' Pero Resend no puede enviar de verdad (clave, remitente de dominio propio o demo por revisar en IA e integraciones; reply_to no se usa): la respuesta quedará en cola de prueba (queued_test), sin envío real.'}
+                      {channelConfig.email === true && ' Resend solo marca enviado si el proveedor confirma; clave y remitente de dominio propio están presentes según el servidor, con la verificación en vivo pendiente, y reply_to no se usa.'}
+                    </p>
+                  )}
+
+                  {(noTokenKnown || hasQueuedTest) && (
+                    <p className="mt-3 flex items-start gap-2 rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed"
+                      style={{ background: 'rgba(185,28,28,.08)' }}>
+                      <TriangleExclamationPoint className="mt-0.5 size-4 shrink-0 text-red-700 dark:text-red-300" />
+                      <span>
+                        {noTokenKnown
+                          ? <>{isEmail(selected)
+                              ? 'Resend no puede enviar de verdad (clave, remitente de dominio propio o demo; reply_to no se usa)'
+                              : channelConfig.messengerStatus === 'disconnected'
+                                ? 'Sin token utilizable de la página de Messenger'
+                                : 'Messenger no puede enviar de verdad (p. ej. demo bloquea aunque haya token)'}: lo que
+                            respondas se guarda como cola de prueba (<code>queued_test</code>) y{' '}
+                            <b>no se envía</b> a la paciente.</>
+                          : <>Este hilo tiene mensajes en cola de prueba (<code>queued_test</code>): se guardaron
+                            sin canal configurado y <b>nunca se enviaron</b>. Revisa el estado del canal antes de responder.</>}
+                      </span>
+                    </p>
+                  )}
+                  {selected.status === 'closed' && (
+                    <p className="a-muted mt-3 flex items-start gap-2 text-sm">
+                      <Info className="mt-0.5 size-4 shrink-0" />
+                      Esta conversación está cerrada: el servidor rechaza responder o pausar/reactivar la IA en hilos cerrados, así que aquí no se ofrece ninguno de los dos. Si la paciente escribe de nuevo, el hilo nuevo o reabierto aparecerá en la lista.
+                    </p>
+                  )}
+                </header>
+
+                <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5">
+                  {threadLoading && <p className="a-muted text-sm" role="status">Cargando mensajes…</p>}
+                  {threadError && (
+                    <Alert tone="error">
+                      No se pudo cargar el hilo. {threadError}{' '}
+                      <button
+                        type="button" className="inline-flex min-h-11 cursor-pointer items-center px-2 font-semibold underline"
+                        onClick={() => void loadThread(selected.id)}
+                      >
+                        Reintentar
+                      </button>
+                    </Alert>
+                  )}
+                  {!threadLoading && !threadError && messages.length === 0 && (
+                    <p className="a-muted text-sm">Este hilo aún no tiene mensajes registrados.</p>
+                  )}
+                  {threadTruncated && (
+                    <Alert tone="info">
+                      Se cargaron los 500 mensajes más recientes (el tope de la API):
+                      el historial anterior quedó fuera. La ventana de 24 h de arriba se
+                      calcula del último mensaje de la paciente entre los cargados; si
+                      ninguno cargado es suyo, la ventana no se puede confirmar aquí.
+                    </Alert>
+                  )}
+                  {messages.map((m, i) => {
+                    const outbound = m.direction === 'outbound';
+                    const sender = m.senderType ?? m.sender_type;
+                    const delivery = deliveryLabel(m);
+                    const at = m.createdAt ?? m.created_at ?? '';
+                    const prevAt = i > 0 ? (messages[i - 1].createdAt ?? messages[i - 1].created_at ?? '') : '';
+                    const newDay = parseTime(at) !== null
+                      && (parseTime(prevAt) === null || fmtDay(at) !== fmtDay(prevAt));
+                    return (
+                      <div key={m.id}>
+                        {newDay && (
+                          <p className="a-muted my-3 text-center text-xs font-semibold capitalize">{fmtDay(at)}</p>
+                        )}
+                        <div className={outbound ? 'flex justify-end' : 'flex justify-start'}>
+                          <div
+                            className="max-w-[88%] rounded-3xl px-4 py-3 text-sm leading-relaxed [overflow-wrap:anywhere] sm:max-w-[78%]"
+                            style={outbound
+                              ? { background: '#8a4b58', color: '#fff', borderBottomRightRadius: 8 }
+                              : { background: 'var(--a-surface-2)', borderBottomLeftRadius: 8 }}
+                          >
+                            <p className="whitespace-pre-wrap">{m.body}</p>
+                            <p className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px] opacity-80">
+                              {sender === 'ai' ? <Bot className="size-3" /> : <UserRound className="size-3" />}
+                              <span>{senderLabel(m)} · {fmtWhen(at)}</span>
+                              {delivery && (
+                                <span className={delivery.warn ? 'font-bold' : undefined}>
+                                  · {delivery.text}
+                                </span>
+                              )}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <footer className="a-border shrink-0 border-t px-4 py-4 sm:px-5">
+                  {lastNotice?.conversationId === selected.id && (
+                    <Alert tone={lastNotice.sent ? 'success' : lastNotice.delivery === 'queued_test' ? 'info' : 'error'} className="mb-3">
+                      {lastNotice.detail}
+                    </Alert>
+                  )}
+                  <p className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
+                    <Zap className="a-accent size-4" /> Respuestas rápidas · chequeo $1,200
+                  </p>
+                  <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-2 lg:flex-wrap" aria-label="Respuestas rápidas">
+                    {QUICK_REPLIES.map((q) => (
+                      <button
+                        key={q.label} type="button" disabled={sending || isClosed}
+                        onClick={() => insertQuickReply(q.text)}
+                        className="a-surface2 min-h-11 shrink-0 cursor-pointer rounded-full px-4 text-sm font-medium transition hover:opacity-80 disabled:opacity-50"
+                      >
+                        {q.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="a-muted mb-3 hidden text-xs sm:block">
+                    Se pegan en el cuadro para que las revises y ajustes; no se envían solas.
+                  </p>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                    <Textarea
+                      ref={textareaRef}
+                      className="max-h-[76px] flex-1 sm:max-h-none"
+                      rows={3}
+                      value={reply}
+                      disabled={isClosed}
+                      aria-label="Responder como persona"
+                      placeholder={isClosed
+                        ? 'Conversación cerrada: no se puede responder desde aquí'
+                        : attentionOf(selected) === 'ai'
+                          ? aiMotorOff
+                            ? 'Responder como persona… (IA en hilo, motor sin responder)'
+                            : aiMotor === null
+                              ? 'Responder como persona… (IA en hilo, motor sin dato aquí)'
+                              : 'Responder como persona… (la IA sigue activa en este hilo)'
+                          : 'Responder como persona…'}
+                      onChange={(e) => setReply(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send();
+                      }}
+                    />
+                    <Button
+                      className="min-h-12 w-full sm:w-auto"
+                      loading={sending}
+                      disabled={replyBlocked || !reply.trim() || reply.trim().length > MAX_REPLY}
+                      onClick={() => void send()}
+                    >
+                      <Send className="size-4" /> {sendLabel}
+                    </Button>
+                  </div>
+                  <div className="a-muted mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className={noTokenKnown || replyBlocked || hasQueuedTest ? undefined : 'hidden sm:inline'}>
+                      {isClosed
+                        ? 'Hilo cerrado: el servidor no acepta respuestas aquí.'
+                        : windowPending
+                          ? 'La ventana de 24 h aún no se confirma (hilo cargando o sin cargar): no se envía a ciegas.'
+                          : noTokenKnown || (configuredForSelected === null && hasQueuedTest)
+                            ? 'Sin canal configurado (o en demo) se guarda en cola de prueba (queued_test) y te lo decimos: no se finge enviado.'
+                            : windowBlocked
+                              ? 'Fuera de la ventana de 24 h no se puede enviar por Messenger; espera a que la paciente escriba y pulsa «Actualizar».'
+                              : 'Solo se marca «Enviado» si Messenger/Resend lo confirma al servidor; si no, queda registrado como no enviado y te avisamos aquí.'}
+                      {!replyBlocked && <span className="hidden sm:inline"> Ctrl/⌘ + Enter para enviar.</span>}
+                    </span>
+                    <span className={reply.trim().length > MAX_REPLY ? 'font-bold text-red-600' : undefined}>
+                      {reply.trim().length}/{MAX_REPLY}
+                    </span>
+                  </div>
+                </footer>
+              </>
+            ) : (
+              <p className="a-muted p-6 text-sm">Elige una conversación de la lista.</p>
+            )}
+          </section>
+        </div>
+      </LoadState>
+    </div>
+  );
+}

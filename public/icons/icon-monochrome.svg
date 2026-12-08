@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="PANDITO MEDICAL AI">
+  <title>PANDITO MEDICAL AI</title>
+  <g>
+    <path d="M256 118 C302 186 304 262 256 330 C208 262 210 186 256 118 Z" fill="#000000" opacity="1" transform="rotate(-66 256 338)"/>
+    <path d="M256 118 C302 186 304 262 256 330 C208 262 210 186 256 118 Z" fill="#000000" opacity="1" transform="rotate(66 256 338)"/>
+    <path d="M256 118 C302 186 304 262 256 330 C208 262 210 186 256 118 Z" fill="#000000" opacity="1" transform="rotate(-36 256 338)"/>
+    <path d="M256 118 C302 186 304 262 256 330 C208 262 210 186 256 118 Z" fill="#000000" opacity="1" transform="rotate(36 256 338)"/>
+    <path d="M256 118 C302 186 304 262 256 330 C208 262 210 186 256 118 Z" fill="#000000"/>
+    <path d="M146 356 Q256 424 366 356" fill="none" stroke="#000000" stroke-width="16" stroke-linecap="round"/>
+    <circle cx="256" cy="336" r="11" fill="#000000"/><circle cx="256" cy="88" r="13" fill="#000000"/>
+  </g>
+</svg>

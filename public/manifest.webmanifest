@@ -1,0 +1,91 @@
+{
+  "background_color": "#fffaf7",
+  "categories": [
+    "medical",
+    "health",
+    "productivity"
+  ],
+  "description": "Demo de agenda para Ginecología Integral Gto: la disponibilidad mostrada es de ejemplo, con datos ficticios; no confirma citas reales.",
+  "dir": "ltr",
+  "display": "standalone",
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "/icons/icon.svg",
+      "type": "image/svg+xml"
+    },
+    {
+      "purpose": "any",
+      "sizes": "192x192",
+      "src": "/icons/icon-192.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
+      "sizes": "512x512",
+      "src": "/icons/icon-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "any",
+      "src": "/icons/icon-maskable.svg",
+      "type": "image/svg+xml"
+    },
+    {
+      "purpose": "maskable",
+      "sizes": "512x512",
+      "src": "/icons/icon-maskable-512.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "monochrome",
+      "sizes": "any",
+      "src": "/icons/icon-monochrome.svg",
+      "type": "image/svg+xml"
+    }
+  ],
+  "id": "/",
+  "lang": "es-MX",
+  "name": "Ginecología Integral Gto (demo)",
+  "orientation": "any",
+  "prefer_related_applications": false,
+  "related_applications": [],
+  "scope": "/",
+  "short_name": "Gineco Gto demo",
+  "shortcuts": [
+    {
+      "description": "Servicios y chequeos del consultorio",
+      "icons": [
+        {
+          "sizes": "192x192",
+          "src": "/icons/icon-192.png",
+          "type": "image/png"
+        }
+      ],
+      "name": "Ver servicios",
+      "short_name": "Servicios",
+      "url": "/#servicios"
+    },
+    {
+      "description": "Dudas frecuentes antes de agendar",
+      "icons": [
+        {
+          "sizes": "192x192",
+          "src": "/icons/icon-192.png",
+          "type": "image/png"
+        }
+      ],
+      "name": "Preguntas frecuentes",
+      "short_name": "Preguntas",
+      "url": "/#faq"
+    }
+  ],
+  "start_url": "/",
+  "theme_color": "#b76e79"
+}

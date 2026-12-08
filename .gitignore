@@ -1,0 +1,231 @@
+# PANDITO MEDICAL AI — qué NO va a GitHub (repo privado de todos modos).
+# Regla: código, migraciones, config no sensible, pruebas y docs SÍ;
+# secretos, build, estado local, flyer, exportaciones y respaldos NUNCA.
+# Este archivo no protege contra `git add -f` ni contra un secreto pegado
+# dentro de un archivo de código: revisar `git status` antes de commitear.
+
+# Dependencias y build (se reconstruyen con npm ci / npm run build)
+node_modules/
+dist/
+dist-ssr/
+.vite/
+.cache/
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+
+# Cloudflare / Wrangler: estado local, D1 local y cachés de cada máquina
+.wrangler/
+.mf/
+.cloudflare/
+
+# Secretos locales: viven en `wrangler secret put` o en .dev.vars local.
+# Las plantillas *.example sí se versionan (sin valores reales).
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+*.env
+!.env.example
+!.env.sample
+!*.env.example
+!*.env.sample
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+credentials.json
+credentials-*.json
+credentials*.json
+*credentials*.json
+service-account*.json
+*-service-account.json
+secrets.json
+secrets-*.json
+*-secrets.json
+*secret*.json
+*token*.json
+*tokens*.json
+*oauth*.json
+auth.json
+.envrc
+.npmrc
+.git-credentials
+.netrc
+.pypirc
+# Claves API en archivos de datos (mismo criterio que secret/token).
+*api-key*.json
+*api-key*.yaml
+*api-key*.yml
+*api-key*.txt
+*apikey*.json
+*apikey*.yaml
+*apikey*.yml
+*apikey*.txt
+# Capturas de red y sesiones exportadas: traen cookies/tokens en claro.
+*.[Hh][Aa][Rr]
+*cookie*.json
+*cookies*.json
+*session*.json
+*sesion*.json
+*.keystore
+*.jks
+*.p8
+# Secretos/tokens en formatos de datos (no código: qa-secrets.test.ts
+# y módulos con "secret"/"token" en el nombre .ts sí se versionan).
+*secret*.yaml
+*secret*.yml
+*secret*.txt
+*token*.yaml
+*token*.yml
+*token*.txt
+*credentials*.yaml
+*credentials*.yml
+*credentials*.txt
+id_ecdsa*
+id_dsa*
+# Directorios locales de secretos: su contenido no matchea los patrones
+# de arriba si el archivo no trae "secret"/"token" en el nombre.
+secrets/
+secret/
+# Plantillas sin valores reales sí se versionan.
+!*.example.json
+!*.sample.json
+
+# Flyer y material de la clínica: viven fuera del repo, no son assets.
+# Un asset promocional futuro aprobado se sube a R2 o se versiona con
+# otro nombre tras revisión; nunca el flyer original.
+*[Ff][Ll][Yy][Ee][Rr]*
+flyer/
+flyers/
+# Foto original pesada (p. ej. de la doctora): nunca a GitHub. Solo entran
+# las versiones optimizadas ya generadas en public/images/ (nombres con
+# dimensiones, sin "original"); un asset nuevo aprobado se renombra tras
+# revisión, igual que el flyer. HEIC es formato de foto original de
+# teléfono: la plataforma sirve webp/jpg, nunca HEIC.
+*[Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]*.[Jj][Pp][Gg]
+*[Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]*.[Jj][Pp][Ee][Gg]
+*[Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]*.[Pp][Nn][Gg]
+*[Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]*.[Ww][Ee][Bb][Pp]
+*[Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]*.[Tt][Ii][Ff]
+*[Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]*.[Tt][Ii][Ff][Ff]
+*[Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]*.[Aa][Vv][Ii][Ff]
+*[Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]*.[Gg][Ii][Ff]
+*[Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]*.[Bb][Mm][Pp]
+*.[Hh][Ee][Ii][Cc]
+*.[Hh][Ee][Ii][Ff]
+# RAW de cámara: foto original sin procesar, nunca asset web.
+*.[Cc][Rr]2
+*.[Cc][Rr]3
+*.[Nn][Ee][Ff]
+*.[Aa][Rr][Ww]
+*.[Dd][Nn][Gg]
+*.[Oo][Rr][Ff]
+*.[Rr][Ww]2
+# Video original pesado: solo entraría una versión optimizada aprobada
+# y renombrada tras revisión, igual que la foto.
+*[Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]*.[Mm][Pp]4
+*[Oo][Rr][Ii][Gg][Ii][Nn][Aa][Ll]*.[Mm][Oo][Vv]
+
+# Datos locales, exportaciones y respaldos de D1 (pueden traer pacientes).
+# OJO: migrations/*.sql SÍ se versiona; esto solo bloquea dumps/exports.
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.dump
+*.dump.sql
+*dump*.sql
+*dump*.json
+# Respaldo/export en JSON suelto (fuera de backups/ o exports/): mismo
+# riesgo que un dump; hoy no hay JSON de código con esos nombres.
+*backup*.json
+*export*.json
+dump/
+dumps/
+backups/
+backup/
+exports/
+backup*.sql
+*-backup.sql
+*_backup.sql
+# Todo .sql suelto se trata como dump/export de D1; las migraciones
+# revisadas se rescatan con la negación de abajo (!migrations/*.sql).
+*.sql
+*.sql.gz
+*.sql.zip
+*.bak
+*.backup
+d1-export*.sql
+*-d1-export.sql
+# Ningún CSV entra: pacientes, citas, finanzas (trae nombre de paciente)
+# y sync son datos operativos. Hoy no hay CSV de código/fixtures en el
+# repo; si un fixture ficticio hiciera falta, se añade negación revisada.
+*.[Cc][Ss][Vv]
+# Igual que CSV: un Excel en este repo solo puede ser exportación
+# operativa (pacientes/citas/finanzas), nunca código ni fixture.
+*.[Xx][Ll][Ss][Xx]
+*.[Xx][Ll][Ss]
+*patients*.json
+*pacientes*.json
+*paciente*.json
+*citas*.json
+*appointments*.json
+*expediente*.json
+*historia-clinica*.json
+*datos-personales*.json
+# Exportaciones de calendario/contactos: un .ics de la agenda o un .vcf
+# trae nombres y citas de pacientes; nunca son código ni fixtures.
+*.[Ii][Cc][Ss]
+*.[Vv][Cc][Ff]
+# Igual que CSV/Excel: un PDF en este repo solo puede ser flyer, receta
+# o documento de paciente (la documentación vive en .md). Si un PDF
+# público aprobado hiciera falta, se añade negación revisada.
+*.[Pp][Dd][Ff]
+# Respaldos/exportaciones comprimidas: mismo riesgo que un dump suelto,
+# y ningún archivo de código de este repo viaja en un comprimido.
+*.[Zz][Ii][Pp]
+*.[Tt][Aa][Rr]
+*.tar.gz
+*.tgz
+*.7z
+*.[Rr][Aa][Rr]
+# Registros/estado de sincronización (Google Calendar u otros): son
+# datos operativos, no código. Solo formatos de datos, para no bloquear
+# módulos como worker/integrations/google-calendar.ts.
+sync-records/
+sync_records/
+*sync-records*
+*sync_records*
+*sync*.json
+# Registro de sincronización del snapshot de GitHub (y su temporal de
+# escritura atómica): revela rutas locales/SHAs/destinos, nunca al repo.
+*.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*
+*sync*.ndjson
+*sync*.jsonl
+*.ndjson
+*.jsonl
+# Las migraciones son código revisado: siempre se versionan, aunque un
+# nombre contenga "dump"/"backup". Un dump real nunca va en migrations/.
+!migrations/*.sql
+
+# Artefactos locales, logs y editor/SO
+*.tsbuildinfo
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*~

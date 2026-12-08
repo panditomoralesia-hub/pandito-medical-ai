@@ -1,0 +1,66 @@
+# PANDITO MEDICAL AI — plantilla de secretos y variables (SIN valores reales).
+#
+# Cómo usarla:
+# - Desarrollo local: copiar a `.dev.vars` (ignorado por Git) y llenar ahí.
+# - Producción/demo en Cloudflare: cargar cada secreto con
+#   `wrangler secret put <NOMBRE>`; nunca pegar valores en este archivo,
+#   en el código ni en GitHub.
+# - Esta plantilla SÍ se versiona; `.dev.vars` y `.dev.vars.*` no
+#   (excepción en .gitignore: `!.dev.vars.example`).
+#
+# Estado al 2026-12-07:
+# - Demo: no cargar ninguno todavía, salvo SESSION_SECRET al desplegar.
+# - Resend: cuenta abierta, sin clave cargada y sin dominio verificado.
+# - DeepSeek: cuenta con saldo, sin clave cargada.
+# - Google Calendar: opcional (solo espejo); sin conectar, la plataforma
+#   funciona igual.
+# - Turnstile: TURNSTILE_SITE_KEY y TURNSTILE_SECRET_KEY se cargan juntos
+#   o no se carga ninguno; nunca solo uno.
+# - Meta Messenger: fase posterior, sin tokens cargados.
+
+# --- Sesión / app ---
+# SESSION_SECRET: único secreto a cargar al desplegar la demo.
+# Generar uno aleatorio largo; no reutilizarlo entre entornos.
+SESSION_SECRET=
+APP_BASE_URL=
+APP_ENV=
+DEMO_MODE=
+TIMEZONE=
+
+# --- Cifrado de tokens guardados (integraciones) ---
+# TOKEN_ENCRYPTION_KEY: requerido solo cuando se guarden tokens de
+# integraciones (p. ej. Google); no cargar en la demo inicial.
+TOKEN_ENCRYPTION_KEY=
+
+# --- DeepSeek (IA) ---
+# Cuenta con saldo; clave aún sin cargar. Cargarla solo por flujo seguro
+# (`wrangler secret put`), nunca por chat ni en GitHub.
+DEEPSEEK_API_KEY=
+DEEPSEEK_MODEL=
+
+# --- Meta Messenger (fase posterior) ---
+# Sin tokens cargados. META_VERIFY_TOKEN lo define el proyecto y se
+# registra igual en la app de Meta al configurar el webhook.
+META_PAGE_ACCESS_TOKEN=
+META_APP_SECRET=
+META_VERIFY_TOKEN=
+META_PAGE_ID=
+
+# --- Resend (correo) ---
+# Cuenta abierta, sin clave cargada y sin dominio verificado.
+# RESEND_FROM_EMAIL requiere un dominio verificado en Resend antes de
+# poder enviar como remitente propio.
+RESEND_API_KEY=
+RESEND_FROM_EMAIL=
+
+# --- Google Calendar (opcional, solo espejo de sincronización) ---
+# Sin conectar: la plataforma es la fuente de verdad y funciona sin
+# Google. Cargar los tres juntos solo si se activa el espejo.
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+GOOGLE_REDIRECT_URI=
+
+# --- Cloudflare Turnstile (anti-bots en formularios públicos) ---
+# Cargar SITE_KEY y SECRET_KEY juntos o ninguno; nunca solo uno.
+TURNSTILE_SITE_KEY=
+TURNSTILE_SECRET_KEY=

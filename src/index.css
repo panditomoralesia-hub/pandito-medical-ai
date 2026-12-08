@@ -1,0 +1,285 @@
+@import "tailwindcss";
+/* dark: sigue las DOS señales del admin, igual que foco/caret/chevron de
+   abajo: .dark en <html> (AdminApp/main.tsx la sincronizan) y
+   data-theme='dark' en .pandito-admin. Solo con .dark, en el primer
+   pintado del login/panel (data-theme ya oscuro, efecto que pone .dark
+   aún no corre) las superficies por variables salían oscuras pero las
+   utilidades dark: de ui.tsx claras: contraste roto un instante.
+   Con ambas señales en sincronía no cambia nada visual. */
+@custom-variant dark (&:where(.dark, .dark *, [data-theme='dark'], [data-theme='dark'] *));
+@theme{--color-rose-dust:#b76e79;--color-blush:#f3e2e0;--color-beige:#f5efe6;--color-gold-soft:#c9a86a;--color-ink:#2b2320;--font-sans:Inter,system-ui,sans-serif;--font-serif:Georgia,"Times New Roman",serif;}
+
+/* --- Base accesible (docs/PWA.md §3–§4) ---
+   En @layer base para que las utilidades de cada componente (ring, etc.)
+   sigan pudiendo afinar el foco sin pelear con esta regla global. */
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    /* Lienzo y controles nativos claros por defecto (la pública siempre
+       es clara aunque el sistema esté en oscuro; el admin oscuro pone
+       .dark en <html> y la regla de abajo lo pasa a dark). El fondo en
+       <html> cubre el overscroll, no solo el body. */
+    color-scheme: light;
+    background: #fffaf7;
+    /* Que el header sticky (72px) + notch no tapen el destino de un ancla
+       ni el elemento enfocado al tabular (WCAG 2.4.11). */
+    scroll-padding-top: calc(5.5rem + env(safe-area-inset-top, 0px));
+  }
+  body { background: #fffaf7; color: #2b2320; font-family: Inter, system-ui, sans-serif; }
+
+  /* Táctil: sin gesto de doble-tap-zoom sobre controles (el pinch-zoom
+     sigue disponible; manipulation = pan-x pan-y pinch-zoom, así que el
+     scroll de textarea/listas no se bloquea). En @layer base: una
+     utilidad touch-* de un componente (p. ej. arrastre) sigue ganando. */
+  a[href], button, summary, label, input, select, textarea, [role="button"] {
+    touch-action: manipulation;
+  }
+
+  /* Cursor de texto y selección en el primary-strong del sitio (≥4.5:1
+     contra blanco por construcción: texto blanco de la selección AA;
+     sin --site-* cae al #8a4b58, 6.51:1 con blanco). En oscuro el
+     -strong claro no se ve sobre el campo: rosa del foco dark. */
+  input, textarea { caret-color: var(--site-primary-strong, #8a4b58); }
+  .dark input, .dark textarea,
+  [data-theme='dark'] input, [data-theme='dark'] textarea { caret-color: #e0aeb6; }
+  ::selection { background: var(--site-primary-strong, #8a4b58); color: #fff; }
+
+  /* Foco visible en TODO interactivo (enlaces, CTA fijo, chips, menú…),
+     no solo en Button/Input. Sigue el primary-strong del sitio (≥4.5:1
+     contra blanco y contra soft por construcción en PublicApp, de sobra
+     para el 3:1 de indicador de foco); sin --site-* (admin, ManageView)
+     cae al rosa palo oscuro del flyer, #8a4b58 = 6.28:1 sobre #fffaf7.
+     El override oscuro de abajo (fuera de @layer) sigue ganando en .dark,
+     donde el -strong pensado para fondo claro no contrastaría.
+     Halo claro bajo el outline (doble anillo): sobre superficies oscuras
+     de la pública (sección CTA en gradiente strong, footer) el outline
+     -strong se fundía con el fondo; el halo blanco lo respalda y el
+     outline contrasta contra él (≥4.5:1), y sobre fondo claro el halo
+     se funde y manda el outline. Va en @layer base: el ring/sombra de
+     Button/Input/skip-link (utilidades o sin capa) lo sustituye donde
+     ya hay indicador propio, sin pelear con ellos. */
+  :focus-visible {
+    outline: 3px solid var(--site-primary-strong, #8a4b58);
+    outline-offset: 2px;
+    box-shadow: 0 0 0 5px rgb(255 255 255 / .75);
+  }
+  /* En oscuro el halo blanco era un anillo claro grueso y el outline
+     rosa (#e0aeb6, regla sin capa de abajo) solo da 1.93:1 contra él;
+     halo oscuro: el outline contrasta 9.64:1 contra el fondo del admin
+     (#171210) y el halo respalda si el control va sobre una superficie
+     clara dentro del panel. Misma @layer base que la regla general:
+     el ring de Button/Input (utilidad) sigue sustituyéndolo. */
+  .dark :focus-visible,
+  [data-theme='dark'] :focus-visible {
+    box-shadow: 0 0 0 5px rgb(23 18 16 / .65);
+  }
+
+  /* Header sticky bajo el notch en PWA standalone (viewport-fit=cover),
+     también a los lados en landscape (el inner trae px-4/sm:px-6, menos
+     que el inset lateral de un notch: sin esto logo y CTA quedan bajo
+     el recorte). El CTA fijo inferior ya suma safe-area inline en
+     PublicApp y en landscape lo oculta sm:hidden. */
+  header.sticky {
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+}
+
+/* En móvil el CTA fijo inferior (~76px + safe-area) no debe tapar el
+   elemento enfocado ni el destino de un ancla (2.4.11). En ≥sm no hay
+   CTA, pero el toast del admin (fixed bottom-5, ~52px de alto) sí puede
+   tapar el foco al tabular hasta el final del panel: mismo resguardo,
+   más bajo. Solo afecta al scroll por ancla/foco, no al scroll normal. */
+@media (max-width: 639px) {
+  html { scroll-padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px)); }
+}
+@media (min-width: 640px) {
+  html { scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px)); }
+}
+
+/* Landscape con notch lateral: las secciones públicas y el footer no
+   traen px propio (el contenedor interno trae px-4/sm:px-6, menos que
+   el inset), así que el inset va en la sección y el fondo sigue a
+   sangre. Selectores acotados a la pública: section[id] directa del
+   main y el footer hermano siguiente (el footer de Conversaciones del
+   admin trae su px y no debe perderlo con un env() a 0). */
+main#contenido > section[id],
+main#contenido + footer {
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+/* Panel en landscape táctil (<lg, sin sidebar): el main trae px-4/
+   sm:px-7 y la barra superior (Menú/tema) quedaba bajo el notch.
+   max() conserva el px de sm (1.75rem) cuando no hay inset; el login
+   (px-5) gana 8px solo en landscape táctil. Sin capa para ganar a la
+   utilidad sm:px-7; en portrait/desktop no aplica. */
+@media (orientation: landscape) and (pointer: coarse) {
+  .pandito-admin main#contenido {
+    padding-left: max(1.75rem, env(safe-area-inset-left, 0px));
+    padding-right: max(1.75rem, env(safe-area-inset-right, 0px));
+  }
+}
+
+/* Foco en tema oscuro del admin: el #8a4b58 no contrasta sobre fondo oscuro.
+   Solo color: el ancho/offset vienen de la regla base o de la utilidad. */
+[data-theme='dark'] :focus-visible,
+.dark :focus-visible { outline-color: #e0aeb6; }
+
+/* Admin oscuro (AdminApp pone .dark en <html> y la quita al salir; la
+   pública nunca la lleva): raíz y overscroll en el --a-bg oscuro del admin
+   (#171210) en vez del #fffaf7 claro, y scrollbars/controles nativos en
+   oscuro. El contenedor .pandito-admin ya trae su fondo y color-scheme. */
+html.dark { color-scheme: dark; background: #171210; }
+html.dark body { background: #171210; color: #f7ece8; }
+
+/* Destino del skip-link: <main id="contenido" tabIndex={-1}> no es un
+   control; sin esto, activarlo con teclado pintaba el outline global
+   alrededor de todo el main. El admin ya lo excluía en admin.css.
+   box-shadow también: el halo blanco del doble anillo (regla base)
+   sobrevivía al outline:none y enmarcaba el main entero en blanco. */
+#contenido:focus-visible { outline: none; box-shadow: none; }
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+  /* El chevron SVG de fondo desaparece en forced-colors y el Select
+     (appearance-none) quedaba sin flecha: vuelve la nativa, que el
+     sistema sí pinta. Sin capa: gana a la utilidad appearance-none. */
+  .select-chevron { appearance: auto; }
+}
+
+/* Chevron del Select (ui.tsx): #a55e6a sobre blanco 4.76:1; en oscuro ese
+   tono caía a 2.84:1 (<3:1 objeto gráfico) → #e0aeb6, rosa del foco dark.
+   Va en CSS y no como bg-[url("data:...;...")] porque Tailwind no generaba
+   esa clase arbitraria y el select (appearance-none) quedaba sin flecha. */
+.select-chevron {
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23a55e6a' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+.dark .select-chevron,
+[data-theme='dark'] .select-chevron {
+  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23e0aeb6' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+}
+
+/* Utilidades safe-area para quien monte superficies fijas/sticky
+   (header, CTA, drawer, toast). OJO: sustituyen el padding de ese lado
+   (misma capa utilities, definidas después de Tailwind): no combinar con
+   px-/py-/pt- del mismo lado o se pierde la base; si hace falta base +
+   safe-area, usar max(base, env(...)) inline como hace el Modal. */
+@layer utilities {
+  .safe-top { padding-top: env(safe-area-inset-top, 0px); }
+  .safe-bottom { padding-bottom: env(safe-area-inset-bottom, 0px); }
+  .safe-x {
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+}
+
+/* Skip-link (2.4.1): montado en App.tsx como primer elemento enfocable,
+   con destino <main id="contenido" tabIndex={-1}> por ruta.
+   Oculto hasta recibir foco; al enfocarse es objetivo ≥44px sobre el notch. */
+.skip-link {
+  position: absolute;
+  width: 1px; height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.skip-link:focus {
+  position: fixed;
+  top: calc(env(safe-area-inset-top, 0px) + 0.5rem);
+  left: calc(env(safe-area-inset-left, 0px) + 0.5rem);
+  z-index: 100;
+  width: auto; height: auto;
+  min-height: 44px;
+  /* Que la píldora no se salga en pantallas angostas con notch lateral. */
+  max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 1rem);
+  display: inline-flex; align-items: center;
+  padding: 0.75rem 1rem;
+  overflow: visible;
+  clip-path: none;
+  white-space: normal;
+  border-radius: 999px;
+  /* Borde transparente: invisible en normal, pero en forced-colors el
+     sistema lo pinta y la píldora no se funde con el fondo (la sombra y
+     el fondo de color desaparecen en ese modo). */
+  border: 2px solid transparent;
+  /* Fondo en el primary-strong del sitio si un ancestro define --site-*
+     (≥4.5:1 contra blanco por construcción, texto blanco AA). Hoy el
+     skip-link de App.tsx va fuera de la raíz pública que define las
+     variables, así que en la práctica siempre cae al #8a4b58 del flyer,
+     6.51:1 con blanco, también en el admin. */
+  background: var(--site-primary-strong, #8a4b58);
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: 0 10px 30px -10px rgba(43, 35, 32, .45);
+}
+
+/* Skip-link ÚNICO: el de App.tsx (.skip-link, con handler que mueve el
+   foco) es el de toda la app y hoy ninguna vista monta otro (verificado).
+   Esta supresión queda como defensa: si una vista futura reintroduce el
+   suyo (href="#contenido" sin .skip-link), no habrá dos paradas de Tab
+   idénticas seguidas (display:none lo saca también del orden de Tab y
+   del árbol de accesibilidad). Ningún otro enlace usa href="#contenido":
+   las anclas de navegación apuntan a secciones (#inicio, #servicios…). */
+a[href="#contenido"]:not(.skip-link) { display: none !important; }
+
+/* Superficies fijas del admin sin safe-area propio (AdminApp no se toca
+   desde el shell): el drawer móvil (#menu-panel) a sangre bajo el notch
+   y el toast inferior fijo, hijo directo de .pandito-admin. Sin esto, en
+   PWA standalone el botón de cerrar el drawer quedaba bajo el notch y el
+   toast sobre el indicador de gestos. CSS sin capa: gana a las utilidades
+   Tailwind (bottom-5) sin !important. */
+#menu-panel > aside {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+}
+#menu-panel > aside > button[aria-label="Cerrar menú"] {
+  top: calc(0.75rem + env(safe-area-inset-top, 0px));
+}
+.pandito-admin > [role="status"].fixed,
+.pandito-admin > [role="alert"].fixed {
+  bottom: calc(1.25rem + env(safe-area-inset-bottom, 0px));
+  max-width: calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 1rem);
+}
+
+/* Aviso de actualización PWA (main.tsx, estilos inline): en móvil la
+   pública trae CTA fijo inferior (~76px + safe-area, sm:hidden) y el
+   aviso a 16px lo tapaba entero, bloqueando «Agenda tu cita» hasta
+   descartarlo. Sube por encima del CTA (mismo 6rem del scroll-padding
+   móvil); !important porque el bottom va inline. En el panel no hay CTA
+   fijo: flota un poco más alto, sin tapar ninguna barra. */
+@media (max-width: 639px) {
+  #aviso-actualizacion-pwa { bottom: calc(6rem + env(safe-area-inset-bottom, 0px)) !important; }
+}
+
+/* prefers-reduced-motion GLOBAL (antes solo fade-up* de la pública y el
+   admin): apaga scroll suave, animaciones (incl. spinners y el floaty
+   inline del hero; el texto role="status" sigue anunciando la carga) y
+   transiciones de modal/hover. !important para ganar a utilidades
+   animate-* / transition-* y a estilos inline. La escala de pulsación
+   (active:scale-[.98] de Button) no es transición: sin la regla de
+   abajo quedaba como salto instantáneo al presionar. Solo se anula la
+   propiedad `scale` en estado activo, sin tocar translate/rotate de
+   layout; el group-hover:scale del hero ya va tras motion-safe.
+   Mismo salto con hover:-translate/scale sin motion-safe (tarjeta de
+   Patients, hover:-translate-y-0.5): la transición muere pero el
+   desplazamiento aparecía de golpe. Se anula solo en :hover y solo en
+   quien trae esa utilidad (selector por substring de clase): un
+   translate:none global en hover rompería los centrados
+   -translate-x/y-1/2 de toast/iconos al pasar el cursor. */
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto !important; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+  button:active, a:active, summary:active, label:active,
+  input:active, select:active, [role="button"]:active { scale: none !important; }
+  [class*="hover:-translate"]:hover, [class*="hover:translate"]:hover { translate: none !important; }
+  [class*="hover:scale"]:hover { scale: none !important; }
+}

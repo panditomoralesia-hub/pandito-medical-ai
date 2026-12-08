@@ -1,0 +1,59 @@
+{
+  // PANDITO MEDICAL AI — demo gratuita (estado al 2026-12-07).
+  // Todavía NO existen el Worker, la D1 ni el bucket R2, y no hay URL viva.
+  // APP_BASE_URL se omite a propósito: se agrega solo después de habilitar
+  // workers.dev y verificar la URL real que responde (sin slash final).
+  // La foto optimizada de la doctora va como Static Assets de la demo;
+  // R2 MEDIA queda para un servido futuro y hoy no sirve objetos.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pandito-medical-ai",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "workers_dev": true,
+  "vars": {
+    "APP_ENV": "demo",
+    "DEMO_MODE": "true",
+    "TIMEZONE": "America/Mexico_City",
+    "META_PAGE_ID": "1121622451045438",
+    "APP_BASE_URL": "https://pandito-medical-ai.pandito-mx.workers.dev"
+  },
+  // Sin run_worker_first a propósito: un archivo que existe en dist se
+  // sirve directo como Static Asset; /api/* y las rutas SPA sin archivo
+  // caen al Worker, que delega el fallback en el binding ASSETS. Ojo:
+  // hoy nadie pone cabeceras de caché propias a sw.js/index.html (ni el
+  // Worker, que devuelve la respuesta de ASSETS tal cual, ni un
+  // _headers en public/): rigen los defaults de Static Assets hasta que
+  // se agregue una de esas dos vías y se verifique en vivo.
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "triggers": {
+    "crons": [
+      "*/15 * * * *"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pandito-medical-ai",
+      // Placeholder honesto, no un ID real: reemplazar solo tras crear la
+      // D1 y verificar su UUID. No desplegar asumiendo que ya existe.
+      "database_id": "3773463c-0969-4e66-8d8c-13d1cd2dba64",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA",
+      "bucket_name": "pandito-medical-ai-media"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

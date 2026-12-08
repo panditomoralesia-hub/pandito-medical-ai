@@ -1,0 +1,66 @@
+# PANDITO MEDICAL AI — cabeceras de caché para Cloudflare Static Assets.
+#
+# Vite copia este archivo de public/ a dist/_headers y Cloudflare lo
+# parsea (no se sirve como asset). Solo aplica a respuestas de Static
+# Assets: /api/* lo responde el Worker con su propio Cache-Control
+# no-store y ninguna regla de aquí lo toca (sin /* global a propósito).
+#
+# _headers se casa contra la URL pedida, no contra el archivo resuelto,
+# por eso la cáscara SPA lleva regla en cada ruta conocida además de
+# /index.html. Una ruta SPA futura sin regla cae al default de Static
+# Assets (public, max-age=0, must-revalidate + ETag), que también
+# revalida: seguro, solo menos explícito.
+
+# Cáscara SPA y service worker: siempre revalidar para que un deploy
+# nuevo se vea de inmediato y nunca quede un sw.js viejo pegado.
+/index.html
+  Cache-Control: no-cache
+
+/
+  Cache-Control: no-cache
+
+/admin
+  Cache-Control: no-cache
+
+/admin/*
+  Cache-Control: no-cache
+
+# La URL de gestión trae token: la cáscara ni se guarda. La forma
+# exacta /manage (sin token) va igual, por defensa en profundidad.
+/manage
+  Cache-Control: no-store
+
+/manage/*
+  Cache-Control: no-store
+
+# offline.html y su forma canónica sin extensión (html_handling puede
+# redirigir /offline.html a /offline): ambas revalidan.
+/offline.html
+  Cache-Control: no-cache
+
+/offline
+  Cache-Control: no-cache
+
+/sw.js
+  Cache-Control: no-cache
+
+/manifest.webmanifest
+  Cache-Control: no-cache
+
+# Assets de Vite con hash en el nombre (assets/[name]-[hash]): un
+# cambio genera otro nombre, así que caché larga e inmutable es segura.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# Foto de la doctora e iconos: nombres SIN hash (public/ se copia tal
+# cual), caché moderada de 7 días. Si se reemplaza un archivo con el
+# mismo nombre, el navegador puede servir el viejo hasta que expire;
+# para cambio inmediato, renombrar el archivo.
+/images/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/icons/*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/favicon.svg
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400

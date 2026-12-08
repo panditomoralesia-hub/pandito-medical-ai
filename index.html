@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="es-MX">
+<head>
+  <meta charset="UTF-8" />
+  <!-- Sin maximum-scale/user-scalable: el zoom debe seguir disponible (a11y). -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Ginecología Integral Gto · Dra. Blanca Carranza — Demo</title>
+  <meta name="description" content="Chequeo ginecológico completo con la Dra. Blanca Carranza en Ginecología Integral Gto: precio permanente de $1,200 MXN, sin fecha de término. Demo: disponibilidad de ejemplo, no real." />
+  <!--
+    DEMO: no indexar como consultorio real (la disponibilidad es de ejemplo).
+    En producción real, retirar este robots solo tras validar datos y
+    disponibilidad reales. No afecta manifest, OG/Twitter ni JSON-LD.
+  -->
+  <meta name="robots" content="noindex,nofollow" />
+  <meta name="theme-color" content="#b76e79" />
+  <meta name="color-scheme" content="light" />
+  <!--
+    Primer paint del panel sin destello claro: este script bloqueante corre
+    en <head>, antes del CSS/JS de la app, y adelanta la misma decisión de
+    tema que main.tsx/AdminApp (preferencia guardada o, si no hay una
+    válida, la del sistema). Solo actúa en /admin (misma normalización de
+    ruta que App.tsx: decodifica, \ -> / y minúsculas); la pública y
+    /manage/<...> quedan intactas, siempre claras. No lee query/hash ni
+    hace red: solo pathname y la clave de tema, con valores en allowlist.
+    El fondo inline cubre el lienzo mientras baja el CSS; al montar
+    .pandito-admin su CSS ya pinta la raíz acorde al tema y el observador
+    retira el estilo inline para que el toggle claro/oscuro mande.
+    Hoy no hay CSP (ni meta ni cabecera del Worker) que lo bloquee; si se
+    añade una, este script necesita su hash en script-src (sin
+    'unsafe-inline' global).
+  -->
+  <script data-admin-theme-init>
+    (() => {
+      let ruta = location.pathname;
+      for (let i = 0; i < 5; i += 1) {
+        try {
+          const decodificada = decodeURIComponent(ruta);
+          if (decodificada === ruta) break;
+          ruta = decodificada;
+        } catch { break; /* codificación inválida: se compara tal cual */ }
+      }
+      ruta = ruta.replace(/\\/g, '/').toLowerCase();
+      if (ruta !== '/admin' && !ruta.startsWith('/admin/')) return;
+      let oscuro = window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+      try {
+        const guardado = localStorage.getItem('pandito-admin-theme');
+        if (guardado === 'dark' || guardado === 'light') oscuro = guardado === 'dark';
+      } catch { /* sin storage: queda la preferencia del sistema */ }
+      const raiz = document.documentElement;
+      raiz.classList.toggle('dark', oscuro);
+      raiz.style.backgroundColor = oscuro ? '#171210' : '#fffaf7';
+      raiz.style.colorScheme = oscuro ? 'dark' : 'light';
+      const themeColor = document.querySelector('meta[name="theme-color"]');
+      const colorScheme = document.querySelector('meta[name="color-scheme"]');
+      if (themeColor) themeColor.content = oscuro ? '#171210' : '#fffaf7';
+      if (colorScheme) colorScheme.content = oscuro ? 'dark' : 'light';
+      if (typeof MutationObserver === 'function') {
+        const observador = new MutationObserver(() => {
+          if (!document.querySelector('.pandito-admin[data-theme]')) return;
+          raiz.style.backgroundColor = '';
+          raiz.style.colorScheme = '';
+          observador.disconnect();
+        });
+        observador.observe(raiz, { childList: true, subtree: true });
+      }
+    })();
+  </script>
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Gineco Gto demo" />
+  <meta name="application-name" content="Gineco Gto demo" />
+  <!--
+    Preload de la foto del hero solo en escritorio (lg+, donde va junto al
+    titular, sobre el pliegue): en móvil va apilada tras el texto y
+    precargarla competiría con el LCP de texto. WebP responsive espejo del
+    <picture> de la UI (720w/900w, sizes 260px en escritorio), nunca el JPG
+    de 900px: ese duplicaría la descarga que el navegador ya hace en WebP.
+  -->
+  <link rel="preload" as="image" type="image/webp" media="(min-width: 1024px)"
+    imagesrcset="/images/dra-blanca-carranza-720x880.webp 720w, /images/dra-blanca-carranza-900x1100.webp 900w"
+    imagesizes="260px" fetchpriority="high" />
+  <meta property="og:type" content="website" />
+  <meta property="og:locale" content="es_MX" />
+  <meta property="og:site_name" content="Gineco Gto demo" />
+  <meta property="og:title" content="Ginecología Integral Gto · Dra. Blanca Carranza — Demo" />
+  <meta property="og:description" content="Chequeo ginecológico completo con la Dra. Blanca Carranza en Ginecología Integral Gto: precio permanente de $1,200 MXN, sin fecha de término. Demo: disponibilidad de ejemplo, no real." />
+  <!-- Ruta same-origin: aún no hay URL pública confirmada, no se inventa dominio. -->
+  <meta property="og:image" content="/images/dra-blanca-carranza-900x1100.jpg" />
+  <meta property="og:image:type" content="image/jpeg" />
+  <meta property="og:image:width" content="900" />
+  <meta property="og:image:height" content="1100" />
+  <meta property="og:image:alt" content="Dra. Blanca Carranza, Ginecología Integral Gto" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="Ginecología Integral Gto · Dra. Blanca Carranza — Demo" />
+  <meta name="twitter:description" content="Chequeo ginecológico completo con la Dra. Blanca Carranza en Ginecología Integral Gto: precio permanente de $1,200 MXN, sin fecha de término. Demo: disponibilidad de ejemplo, no real." />
+  <meta name="twitter:image" content="/images/dra-blanca-carranza-900x1100.jpg" />
+  <meta name="twitter:image:alt" content="Dra. Blanca Carranza, Ginecología Integral Gto" />
+  <!--
+    Datos estructurados espejo de lo visible y confirmado en la página:
+    teléfono, correo, dirección y horario lun-vie 16:40-20:40 incluidos
+    (sin código postal, que no está confirmado). Sin url ni sameAs: aún
+    no hay URL pública confirmada. La oferta no lleva fecha de término
+    (precio permanente) ni disponibilidad (la de la demo es de ejemplo).
+  -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "MedicalClinic",
+    "name": "Ginecología Integral Gto",
+    "description": "Chequeo ginecológico completo por $1,200 MXN, precio permanente sin fecha de término, con la Dra. Blanca Carranza. Demo: la disponibilidad mostrada es de ejemplo y no es real.",
+    "image": "/images/dra-blanca-carranza-900x1100.jpg",
+    "telephone": "+52 956 509 1964",
+    "email": "ginecologiaintegralgto@gmail.com",
+    "medicalSpecialty": "Gynecologic",
+    "address": {
+      "@type": "PostalAddress",
+      "streetAddress": "Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro",
+      "addressLocality": "Guanajuato",
+      "addressRegion": "Guanajuato",
+      "addressCountry": "MX"
+    },
+    "openingHoursSpecification": {
+      "@type": "OpeningHoursSpecification",
+      "dayOfWeek": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"],
+      "opens": "16:40",
+      "closes": "20:40"
+    },
+    "employee": {
+      "@type": "Physician",
+      "name": "Dra. Blanca Carranza",
+      "medicalSpecialty": "Gynecologic",
+      "image": "/images/dra-blanca-carranza-900x1100.jpg",
+      "telephone": "+52 956 509 1964"
+    },
+    "makesOffer": {
+      "@type": "Offer",
+      "price": "1200",
+      "priceCurrency": "MXN",
+      "itemOffered": {
+        "@type": "MedicalProcedure",
+        "name": "Chequeo ginecológico completo",
+        "description": "Incluye consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico, con la Dra. Blanca Carranza. Precio permanente de $1,200 MXN, sin fecha de término."
+      }
+    }
+  }
+  </script>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" sizes="180x180" />
+  <link rel="mask-icon" href="/icons/icon-monochrome.svg" color="#b76e79" />
+</head>
+<body>
+  <div id="root"></div>
+  <noscript>
+    <div style="font-family:system-ui,sans-serif;padding:2rem;text-align:center;line-height:1.6">
+      <p><strong>Ginecología Integral Gto · Dra. Blanca Carranza</strong></p>
+      <p>Para ver esta demostración necesitas activar JavaScript en tu navegador. La disponibilidad mostrada es de ejemplo y no es real.</p>
+      <p>Chequeo ginecológico completo: precio permanente de $1,200 MXN, sin fecha de término.<br />
+      Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.<br />
+      Consulta de lunes a viernes, 4:40 p.m. a 8:40 p.m.<br />
+      Teléfono y WhatsApp: <a href="tel:+529565091964">956 509 1964</a> ·
+      Correo: <a href="mailto:ginecologiaintegralgto@gmail.com">ginecologiaintegralgto@gmail.com</a></p>
+    </div>
+  </noscript>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>
