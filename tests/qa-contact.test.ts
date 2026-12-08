@@ -11,11 +11,16 @@
 //   compartible tal cual). NO es el remitente de Resend:
 //   RESEND_FROM_EMAIL debe ser un remitente en dominio propio verificado
 //   y hoy no está configurado en ningún archivo del repo. La cuenta de
-//   Resend ya está abierta a nombre de Pandito, pero sin clave cargada ni
-//   dominio verificado: el adaptador sigue en modo prueba y los docs
-//   deben decirlo así, sin afirmar conexión ni envío real.
+//   Resend ya está abierta a nombre de Pandito y el dominio
+//   recepcionmedica.com ya se compró, pero el subdominio de envío
+//   citas.recepcionmedica.com sigue en verificación con el DKIM
+//   pendiente de propagación/verificación y sin clave cargada: el
+//   adaptador sigue en modo prueba / no configurado y los docs deben
+//   decirlo así, sin afirmar dominio
+//   verificado, conexión ni envío real.
 // - Teléfono/WhatsApp de la Dra. Blanca Carranza autorizado publicar:
-//   956 509 1964 (tel:+529565091964 · https://wa.me/529565091964), SOLO
+//   956 509 1964 (tel:+19565091964 · https://wa.me/19565091964), de
+//   McAllen, EE.UU. (+1, nunca +52; confirmado por Pandito), SOLO
 //   como contacto visible/directo para atención humana. La automatización
 //   sigue siendo solo Messenger (+ correo Resend en modo prueba): sin
 //   WhatsApp Cloud API, sin webhook ni canal de notificaciones WhatsApp.
@@ -46,16 +51,18 @@ import {
   whatsappHref,
 } from '../src/public/data';
 import type { PublicSite } from '../src/lib/api';
+import { publicContactFields } from '../worker/routes/public';
 
 const ROOT = process.cwd();
 const CONTACT_EMAIL = 'ginecologiaintegralgto@gmail.com';
 const CONFIRMED_PHONE = '956 509 1964';
-const CONFIRMED_INTL = '529565091964';
+const CONFIRMED_INTL = '19565091964';
 const TEL_HREF = `tel:+${CONFIRMED_INTL}`;
 const WA_HREF = `https://wa.me/${CONFIRMED_INTL}`;
-// Teléfono MX con separadores (462 123 4567 / +52 ...). No casa page_id
-// (16 dígitos pegados) ni precios/horarios.
-const PHONE_RE = /(?:\+52[\s.-]?)?\b\d{3}[\s.-]\d{3,4}[\s.-]\d{4}\b/g;
+// Teléfono con separadores (462 123 4567 / +52 ... / +1 956 ...). No
+// casa page_id (16 dígitos pegados) ni precios/horarios. Un +52 sobre
+// el confirmado daría dígitos 529565091964 != CONFIRMED_INTL y falla.
+const PHONE_RE = /(?:\+(?:52|1)[\s.-]?)?\b\d{3}[\s.-]\d{3,4}[\s.-]\d{4}\b/g;
 // Enlaces tel:/wa.me/api.whatsapp con dígitos pegados.
 const LINK_PHONE_RE = /(?:tel:\+?|wa\.me\/|api\.whatsapp\.com\/[^\s"'`)]*?phone=)(\d{10,15})/g;
 // Únicos otros teléfonos con formato permitidos: ficticios demo
@@ -303,7 +310,7 @@ describe('QA contacto: correo y teléfono confirmados en seed y settings', () =>
     // sin inventar el resto ni prometer envíos por correo en modo prueba.
     expect(seed).toContain(`Correo de contacto confirmado: ${CONTACT_EMAIL}`);
     expect(seed).toMatch(
-      /Teléfono\/WhatsApp confirmado y publicable de la Dra\. Blanca Carranza: 956 509 1964 \(tel:\+529565091964 · https:\/\/wa\.me\/529565091964\), solo como contacto visible/,
+      /Teléfono\/WhatsApp confirmado y publicable de la Dra\. Blanca Carranza: 956 509 1964 \(tel:\+19565091964 · https:\/\/wa\.me\/19565091964\), solo como contacto visible/,
     );
     expect(seed).toMatch(/NO inventes cédula profesional, formas de pago/);
     expect(seed).not.toMatch(/NO inventes cédula profesional, teléfono/);
@@ -353,6 +360,31 @@ describe('QA contacto: correo y teléfono confirmados en seed y settings', () =>
     // Sin fallback (tombstone): el helper no resucita el confirmado.
     expect(normalizePhone('', '')).toBe('');
     expect(normalizePhone(CONFIRMED_INTL)).toBe(CONFIRMED_PHONE);
+    // McAllen, EE.UU.: +1 en tel:/wa.me desde cualquier forma del
+    // confirmado (display, +1, dígitos), y la forma +52 errónea ya
+    // guardada en settings/D1 se corrige al publicar, sin cambiar el
+    // display. Otro 10 dígitos sigue siendo MX (+52).
+    expect(phoneHref('+1 956 509 1964')).toBe(TEL_HREF);
+    expect(whatsappHref(CONFIRMED_INTL)).toBe(WA_HREF);
+    expect(normalizePhone('+1 956 509 1964')).toBe(CONFIRMED_PHONE);
+    expect(phoneHref('529565091964')).toBe(TEL_HREF);
+    expect(whatsappHref('529565091964')).toBe(WA_HREF);
+    expect(normalizePhone('529565091964')).toBe(CONFIRMED_PHONE);
+    expect(whatsappHref('462 123 4567')).toBe('https://wa.me/524621234567');
+    // Servidor (publicContactFields): settings legacy con wa.me/+52
+    // erróneo sale corregido a +1; display intacto.
+    const legacy = publicContactFields({
+      phone: CONFIRMED_PHONE,
+      whatsapp: CONFIRMED_PHONE,
+      whatsappUrl: 'https://wa.me/529565091964',
+    });
+    expect(legacy.phone).toBe(CONFIRMED_PHONE);
+    expect(legacy.phoneUrl).toBe(TEL_HREF);
+    expect(legacy.whatsapp).toBe(CONFIRMED_PHONE);
+    expect(legacy.whatsappUrl).toBe(WA_HREF);
+    const soloWa = publicContactFields({ whatsappUrl: WA_HREF });
+    expect(soloWa.whatsapp).toBe(CONFIRMED_PHONE);
+    expect(soloWa.whatsappUrl).toBe(WA_HREF);
     const norm = normalizeSite(FALLBACK_SITE);
     expect(norm.phone).toBe(CONFIRMED_PHONE);
     expect(norm.whatsapp).toBe(CONFIRMED_PHONE);
@@ -582,10 +614,45 @@ describe('QA contacto: correo confirmado en docs, teléfono confirmado o pendien
   it('README + CONTRACT: correo de contacto confirmado, no remitente Resend, teléfono en estado completo', () => {
     expect(readme).toContain(`**Correo solo de contacto:** \`${CONTACT_EMAIL}\``);
     expect(readme).toMatch(/puede compartirse como tal; no es un canal de automatización y solo puede ir en el \*\*cuerpo\/contacto\*\* de un correo, \*\*nunca como remitente ni como `reply_to`\*\*/);
-    // Cuenta Resend abierta a nombre de Pandito, sin clave/dominio: modo prueba.
+    // Resend, estado real vigente: cuenta abierta a nombre de Pandito y
+    // dominio recepcionmedica.com comprado, pero el subdominio de envío
+    // citas.recepcionmedica.com sigue en verificación con el DKIM
+    // pendiente de propagación/verificación y sin clave cargada: modo
+    // prueba / no configurado, sin
+    // envío real. Comprar el dominio NO es dominio verificado.
     expect(readme).toMatch(
-      /cuenta de Resend ya se abrió a nombre de Pandito, pero \*\*sin clave\s+cargada y sin dominio verificado\*\* \(modo prueba/,
+      /cuenta de Resend ya se abrió a nombre de Pandito y el dominio `recepcionmedica\.com` ya se compró, pero el subdominio de envío `citas\.recepcionmedica\.com` sigue en verificación con el \*\*DKIM pendiente de propagación\/verificación\*\* \(modo prueba \/ no configurado\), así que todavía no envía correos reales/,
     );
+    expect(readme).toMatch(
+      /clave se cargará solo por flujo seguro, nunca por chat ni en el repo/,
+    );
+    // CONTRACT, mismo estado honesto: cuenta abierta, modo prueba / no
+    // configurado, sin envío real ni promesa de confirmación/recordatorio.
+    // La verificación pendiente puede venir dicha como «sin clave cargada
+    // en el Worker y sin dominio verificado» o ya con el detalle DKIM del
+    // README; cualquiera de las dos exige lo anterior, nunca a medias.
+    expect(contract).toMatch(/Pandito ya abrió su cuenta de Resend|cuenta abierta/);
+    expect(contract).toMatch(/modo prueba \/ no configurado/);
+    expect(contract).toMatch(/no es un canal activo ni envía correos reales hoy|no envía correos reales/);
+    expect(contract).toMatch(/no se promete confirmación ni recordatorio por correo/);
+    expect(
+      /sin clave cargada en el Worker y sin dominio verificado/.test(contract)
+        || /DKIM pendiente de propagación\/verificación/.test(contract),
+      'CONTRACT: Resend debe declarar verificación pendiente (sin dominio verificado o DKIM pendiente)',
+    ).toBe(true);
+    // Ninguno de los dos docs puede afirmar DKIM/dominio verificado ni
+    // Resend conectado/activo mientras siga en modo prueba.
+    for (const [name, doc] of [['README', readme], ['CONTRACT', contract]] as const) {
+      expect(doc, `${name}: DKIM no puede afirmarse verificado/confirmado/activo`).not.toMatch(
+        /DKIM (ya )?(está )?(verificado|confirmado|activo|propagado)/,
+      );
+      expect(doc, `${name}: subdominio de envío no puede afirmarse verificado`).not.toMatch(
+        /citas\.recepcionmedica\.com`? (ya )?(está )?verificado/,
+      );
+      expect(doc, `${name}: Resend no puede afirmarse conectado/activo`).not.toMatch(
+        /Resend (ya )?(está )?(conectado|activo|enviando correos reales)/,
+      );
+    }
     // CONTRACT (redacción actual): contacto editable, solo contacto, y el
     // único remitente posible es RESEND_FROM_EMAIL de dominio propio.
     // CONTRACT: cerca del correo debe decir editable, solo contacto y
@@ -614,16 +681,32 @@ describe('QA contacto: correo confirmado en docs, teléfono confirmado o pendien
       expect(doc, `${name}: debe decir que no es remitente Resend`).toMatch(/no\*{0,2} es el remitente de Resend|nunca como remitente ni `reply_to`|nunca remitente ni `reply_to`/);
       // Teléfono: confirmado completo o pendiente completo, nunca a medias.
       expectDocPhoneState(name, doc);
-      // Cuenta Resend abierta (Pandito) sin clave ni dominio: modo prueba.
+      // Cuenta Resend abierta (Pandito), DKIM/dominio aún sin verificar y
+      // sin clave cargada: modo prueba, sin envío real.
       expect(doc, `${name}: cuenta Resend sin clave/dominio, modo prueba`).toMatch(/modo prueba/);
       expect(doc, `${name}: sin RESEND_API_KEY cargada`).toMatch(
-        /sin `RESEND_API_KEY` cargada|no hay `RESEND_API_KEY` cargada|clave no está cargada/,
+        /sin `RESEND_API_KEY` cargada|no hay `RESEND_API_KEY` cargada|clave no está cargada|`RESEND_API_KEY` no está cargada|sin clave Sending (creada\/cargada|creada ni cargada|cargada)/i,
       );
-      expect(doc, `${name}: sin dominio verificado`).toMatch(/(sin|ni|no hay|falta)[^.]{0,60}dominio verificado|dominio verificado para el remitente/);
+      expect(doc, `${name}: sin dominio verificado`).toMatch(
+        /(sin|ni|no hay|falta)[^.]{0,60}dominio verificado|dominio verificado para el remitente|dominio (aún )?no verificado|todavía NO se da por verificado|DKIM (aún )?pendiente/,
+      );
     }
-    expect(integrationsDoc).toMatch(/cuenta abierta, adaptador no conectado \/ modo prueba/);
-    expect(integrationsDoc).toMatch(/Pandito ya abrió la cuenta de Resend a su nombre/);
-    expect(integrationsDoc).toMatch(/sigue en modo prueba: no envía correos\s+reales/);
+    // INTEGRATIONS-SETUP ya trae el detalle DKIM: SPF verificado y DMARC
+    // publicado NO verifican el dominio mientras DKIM siga pendiente, y
+    // sin clave Sending el adaptador no envía ni está conectado.
+    expect(integrationsDoc).toMatch(
+      /cuenta abierta a nombre de Pandito; dominio `citas\.recepcionmedica\.com` agregado en Resend/,
+    );
+    expect(integrationsDoc).toMatch(
+      /SPF verificado, DKIM aún pendiente y DMARC publicado\. El dominio todavía NO se da por verificado/,
+    );
+    expect(integrationsDoc).toMatch(
+      /Sin clave Sending creada ni cargada\*\*: `RESEND_API_KEY` no está cargada/,
+    );
+    expect(integrationsDoc).toMatch(
+      /Adaptador en modo prueba: no envía correos reales y no debe afirmarse que Resend está conectado/,
+    );
+    expect(integrationsDoc).toMatch(/Pandito abrió la cuenta a su nombre/);
     expect(phasesDoc).toMatch(/\*\*Cuenta Resend abierta a nombre de Pandito\*\*/);
     expect(phasesDoc).toMatch(/Adaptador en modo prueba/);
     // PHASES ya trae el teléfono confirmado: se aserta en estricto.
@@ -636,7 +719,7 @@ describe('QA contacto: correo confirmado en docs, teléfono confirmado o pendien
     );
     // Compartible como contacto; nunca como remitente (redacción actual).
     expect(integrationsDoc).toMatch(/sí pueden darse como contacto, sin prometer atención automatizada por WhatsApp/);
-    expect(integrationsDoc).toMatch(/Nunca el Gmail de contacto/);
+    expect(integrationsDoc).toMatch(/[Nn]unca el Gmail de contacto/);
     expect(integrationsDoc).toMatch(
       new RegExp(`Nunca\\s+\`${CONTACT_EMAIL.replace(/\./g, '\\.')}\` como remitente`),
     );

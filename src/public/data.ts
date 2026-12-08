@@ -41,6 +41,13 @@ export interface NormSite {
 // el contacto queda vacío («por confirmar» / enlaces ocultos), sin
 // resucitar el confirmado. En otro tenant nunca entra este fallback.
 export const CONFIRMED_PHONE = '956 509 1964';
+/**
+ * Internacional del confirmado: es de McAllen, EE.UU. (confirmado por
+ * Pandito 2026-12-07), así que lleva +1, NUNCA +52 aunque el resto de
+ * números de 10 dígitos se asuman MX. El display no cambia.
+ */
+export const CONFIRMED_PHONE_INTL = '19565091964';
+const CONFIRMED_PHONE_DIGITS = '9565091964';
 /** Correo de contacto confirmado del consultorio (2026-12-07). */
 export const CONFIRMED_EMAIL = 'ginecologiaintegralgto@gmail.com';
 /** Página de Facebook del consultorio: la automatización es solo Messenger. */
@@ -123,10 +130,21 @@ const mxLocal = (digits: string): string =>
   digits.length === 10 ? digits
   : digits.length === 12 && digits.startsWith('52') ? digits.slice(2)
   : digits.length === 13 && digits.startsWith('521') ? digits.slice(3) : '';
+/** ¿Es el confirmado (10 dígitos, +1, o el +52 erróneo ya guardado)? */
+const isConfirmedPhoneDigits = (digits: string): boolean =>
+  digits === CONFIRMED_PHONE_DIGITS || digits === CONFIRMED_PHONE_INTL
+  || digits === `52${CONFIRMED_PHONE_DIGITS}`;
+/** Dígitos internacionales: confirmado -> +1; otro 10 dígitos MX -> +52. */
+const intlDigitsOf = (digits: string): string => {
+  if (isConfirmedPhoneDigits(digits)) return CONFIRMED_PHONE_INTL;
+  const local = mxLocal(digits);
+  return local ? `52${local}` : digits;
+};
 /** Número para mostrar: MX como "956 509 1964"; otro país, tal cual vino. */
 export function normalizePhone(raw: unknown, fallback: string = CONFIRMED_PHONE): string {
   const candidate = str(raw); const digits = digitsOf(candidate);
   if (digits.length < 10 || digits.length > 15) return fallback;
+  if (isConfirmedPhoneDigits(digits)) return CONFIRMED_PHONE;
   const local = mxLocal(digits);
   return local ? `${local.slice(0, 3)} ${local.slice(3, 6)} ${local.slice(6)}` : candidate;
 }
@@ -142,16 +160,90 @@ const validPhoneDisplay = (raw: unknown): string => {
   const candidate = str(raw);
   return /^\+?[\d\s().-]+$/.test(candidate) ? normalizePhone(candidate, '') : '';
 };
-/** tel:+529565091964 para el número confirmado (MX lleva +52). */
+/** tel:+19565091964 para el confirmado (McAllen, EE.UU.: +1, no +52). */
 export function phoneHref(display: string): string {
-  const digits = digitsOf(display); const local = mxLocal(digits);
-  return `tel:+${local ? `52${local}` : digits}`;
+  return `tel:+${intlDigitsOf(digitsOf(display))}`;
 }
-/** https://wa.me/529565091964 para el número confirmado. */
+/** https://wa.me/19565091964 para el número confirmado. */
 export function whatsappHref(display: string): string {
-  const digits = digitsOf(display); const local = mxLocal(digits);
-  return `https://wa.me/${local ? `52${local}` : digits}`;
+  return `https://wa.me/${intlDigitsOf(digitsOf(display))}`;
 }
+
+/**
+ * Texto para mostrar sin URLs crudas: los enlaces viven en botones/campos
+ * estructurados (messengerUrl, mapUrl, contacto), nunca pegados en la
+ * prosa. Un enlace con etiqueta (Markdown/HTML) conserva la etiqueta;
+ * un enlace de llamada o mensaje de texto se vuelve el número legible
+ * y uno de correo, el correo. Cualquier otra URL (con esquema, www. o
+ * dominio con ruta) se quita y se limpia
+ * la puntuación huérfana, p. ej. el paréntesis de enlaces que la FAQ
+ * sembrada traía junto al teléfono ya escrito en el texto.
+ */
+export function stripRawUrls(text: string): string {
+  if (!text) return '';
+  const trailingPunct = (m: string): string => m.match(/[.,;:!?]+$/)?.[0] ?? '';
+  // Paréntesis que solo trae enlaces (y el mismo teléfono ya escrito
+  // fuera) se va entero; si trae prosa, se conserva y se limpia abajo.
+  const dropLinkOnlyParens = (whole: string, inner: string): string => {
+    const rest = inner
+      .replace(/\b(?:https?:\/\/|www\.)[^\s<>"'()[\]{}]+/gi, '')
+      .replace(/\b(?:tel|sms|mailto):[^\s<>"'()[\]{}]+/gi, '')
+      .replace(/(?<![\w@.-])(?:[a-z0-9-]+\.)+(?:com|net|org|mx|io|me|co|info|biz|dev|app|site|online|link|ly|gl|es|us|edu|gov)(?:\/[^\s<>"'()[\]{}]*)?/gi, '');
+    return /^[\d\s+().·•|,;:–—-]*$/.test(rest) ? '' : whole;
+  };
+  return text
+    .replace(/<a\b[^>]*>([\s\S]*?)<\/a>/gi, '$1')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/[^\s)]+|www\.[^\s)]+|tel:[^\s)]+|mailto:[^\s)]+|[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\s)]*)?)\)/gi, '$1')
+    .replace(/\(([^()]*(?:https?:\/\/|www\.|tel:|mailto:|\b[a-z0-9-]+\.(?:me|com|mx)\/)[^()]*)\)/gi, dropLinkOnlyParens)
+    .replace(/\bmailto:([^\s<>"'()[\]{}]+)/gi, (_m, email: string) => email.replace(/[.,;:!?]+$/, ''))
+    .replace(/\b(?:tel|sms):(\+?[\d][\d().-]*\d)/gi, (_m, num: string) => normalizePhone(num, '') || num)
+    .replace(/\b(?:https?:\/\/|www\.)[^\s<>"'()[\]{}]+/gi, trailingPunct)
+    .replace(/(?<![\w@.-])(?:[a-z0-9-]+\.)+(?:com|net|org|mx|io|me|co|info|biz|dev|app|site|online|link|ly|gl|es|us|edu|gov)(?:\/[^\s<>"'()[\]{}]*)?/gi, trailingPunct)
+    .replace(/\(\s*[·•|,;:–—-]*\s*\)/g, '')
+    .replace(/\[\s*[·•|,;:–—-]*\s*\]/g, '')
+    .replace(/[ \t]+([.,;:!?])/g, '$1')
+    // Conector que quedó colgando donde iba la URL («Agenda en.»).
+    .replace(/(?:\s+(?:en|a|o|y|de|por|con))+(?=[.,;:!?])/gi, '')
+    .replace(/(?:\s+(?:en|a|o|y|de|por|con))+$/gi, '')
+    .replace(/([¿¡])[ \t]+/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .trim();
+}
+/** Primer texto visible utilizable: sin URLs crudas ni frases de urgencia. */
+const cleanText = (...vals: unknown[]): string => {
+  for (const v of vals) {
+    if (typeof v !== 'string') continue;
+    const cleaned = stripRawUrls(stripScarcity(v.trim()));
+    if (cleaned) return cleaned;
+  }
+  return '';
+};
+const cleanList = (v: unknown): string[] =>
+  arr(v).map(item => stripRawUrls(stripScarcity(item))).filter(Boolean);
+/**
+ * Disclaimer visible: sin URLs crudas y sin afirmar que falta un canal
+ * que la página sí muestra. Si solo un canal está confirmado, el otro
+ * sigue «por confirmar»; si ninguno, el texto se respeta tal cual.
+ */
+const cleanDisclaimer = (raw: unknown, phone: string, whatsapp: string): string => {
+  let out = stripRawUrls(stripScarcity(str(raw)));
+  if (phone && whatsapp) {
+    out = out
+      .replace(/\b(?:teléfono|telefono)(?:\s+y\s+whatsapp)?\s+por confirmar\.?\s*/gi, '')
+      .replace(/\bwhatsapp\s+por confirmar\.?\s*/gi, '');
+  } else if (phone) {
+    out = out
+      .replace(/\b(?:teléfono|telefono)\s+y\s+whatsapp\s+por confirmar\.?\s*/gi, 'WhatsApp por confirmar. ')
+      .replace(/\b(?:teléfono|telefono)\s+por confirmar\.?\s*/gi, '');
+  } else if (whatsapp) {
+    out = out
+      .replace(/\b(?:teléfono|telefono)\s+y\s+whatsapp\s+por confirmar\.?\s*/gi, 'Teléfono por confirmar. ')
+      .replace(/\bwhatsapp\s+por confirmar\.?\s*/gi, '');
+  }
+  return out.replace(/[ \t]{2,}/g, ' ').trim();
+};
 
 /** Inclusiones del servicio estrella: settings.featuredService.includes o, si no viene,
  *  se parsean de la descripción del servicio ("Incluye: a, b y c."). */
@@ -166,20 +258,23 @@ const FALLBACK_FAQ: FaqItem[] = [
   { question: '¿Qué incluye el chequeo ginecológico completo y cuánto cuesta?', answer: 'Cuesta $1,200 MXN e incluye: consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico, con la Dra. Blanca Carranza. Es el precio permanente del chequeo.' },
   { question: '¿Cuál es el horario de consulta?', answer: 'Lunes a viernes, con 6 lugares al día de 40 minutos: primera cita 4:40 p.m. y última 8:00 p.m.' },
   { question: '¿Dónde está el consultorio?', answer: 'Ginecología Integral Gto está en Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.' },
-  { question: '¿Cómo agendo mi cita?', answer: 'Toca “Agenda tu chequeo”, elige día y hora, deja tus datos y confirma. Al confirmar verás en pantalla tu código de cita y un enlace seguro para verla, cancelarla o reagendarla. En esta demo la disponibilidad es de ejemplo hasta conectar el espejo de Google Calendar, así que el horario queda sujeto a confirmación.' },
-  { question: '¿Cómo recibo recordatorios?', answer: 'La automatización prevista es por correo electrónico y Messenger, pero en esta demo está en prueba y aún no envía mensajes reales. Messenger solo se vincula si primero escribes a la página de Facebook del consultorio; sin ese paso no podemos enviarte avisos por ahí. El teléfono y WhatsApp del consultorio (956 509 1964) son solo contacto directo, no un canal de recordatorios.' },
-  { question: '¿Cuál es el teléfono y WhatsApp del consultorio?', answer: '956 509 1964, de la Dra. Blanca Carranza. Puedes llamar o escribir por WhatsApp para contacto directo con el consultorio.' },
+  { question: '¿Cómo agendo mi cita?', answer: 'Usa el botón de agenda de esta página, elige el chequeo, el día y un horario, deja tus datos y confirma. La cita queda registrada cuando la pantalla muestra tu constancia con el código de cita y el enlace seguro para verla, cancelarla o reagendarla; guarda esa constancia. En esta demo la disponibilidad es de ejemplo hasta conectar el espejo de Google Calendar, así que el horario queda sujeto a confirmación del consultorio.' },
+  { question: '¿Me llegarán confirmación o recordatorios?', answer: 'En esta demo no se promete confirmación ni recordatorio: la automatización por correo electrónico y Messenger está en prueba y aún no envía mensajes reales. Messenger solo se vincula si primero escribes a la página de Facebook del consultorio; sin ese paso no podemos enviarte avisos por ahí. Guarda la constancia que se muestra en pantalla al reservar. El teléfono y WhatsApp del consultorio (956 509 1964) son solo contacto directo, no un canal de recordatorios.' },
+  { question: '¿Qué formas de pago aceptan?', answer: 'Las formas de pago y si se requiere anticipo están por confirmar. Pregunta al consultorio antes de agendar para recibir el dato correcto.' },
+  { question: '¿Qué hago si es una emergencia?', answer: 'Llama al 911 o acude de inmediato al servicio de urgencias más cercano. Los canales de contacto de esta página no atienden emergencias.' },
+  { question: '¿Cuál es el teléfono o WhatsApp del consultorio?', answer: '956 509 1964, de la Dra. Blanca Carranza. Puedes llamar o escribir por WhatsApp para contacto directo con el consultorio.' },
 ];
 /**
  * FALLBACK_FAQ con el contacto ya normalizado: si settings quitó el
  * teléfono/WhatsApp (tombstone) o declaró otro número, la FAQ de respaldo
  * no resucita el confirmado ni afirma un canal que la página oculta.
  * Solo se adapta la FAQ de respaldo; una FAQ explícita de settings es
- * contenido del consultorio y pasa tal cual.
+ * contenido del consultorio y se respeta, salvo URLs crudas y frases
+ * de urgencia, que normalizeSite quita de todo texto visible.
  */
 const fallbackFaqForContact = (phone: string, whatsapp: string): FaqItem[] =>
   FALLBACK_FAQ.map(f => {
-    if (f.question === '¿Cuál es el teléfono y WhatsApp del consultorio?') {
+    if (f.question === '¿Cuál es el teléfono o WhatsApp del consultorio?') {
       const answer = phone && whatsapp
         ? phone === whatsapp
           ? `${phone}, de la Dra. Blanca Carranza. Puedes llamar o escribir por WhatsApp para contacto directo con el consultorio.`
@@ -191,7 +286,7 @@ const fallbackFaqForContact = (phone: string, whatsapp: string): FaqItem[] =>
             : 'Teléfono y WhatsApp por confirmar.';
       return { ...f, answer };
     }
-    if (f.question === '¿Cómo recibo recordatorios?') {
+    if (f.question === '¿Me llegarán confirmación o recordatorios?') {
       const contactSentence = phone && whatsapp
         ? `El teléfono y WhatsApp del consultorio (${phone === whatsapp ? phone : `${phone} / ${whatsapp}`}) son solo contacto directo, no un canal de recordatorios.`
         : phone
@@ -209,7 +304,7 @@ const fallbackFaqForContact = (phone: string, whatsapp: string): FaqItem[] =>
     }
     return f;
   });
-const FALLBACK_PRIVACY = 'Esta es una demostración de la plataforma. En una versión real, aquí se publicaría el aviso de privacidad completo del consultorio: qué datos se recaban (nombre, teléfono y correo para gestionar tu cita), para qué se usan, cuánto tiempo se conservan y cómo ejercer tus derechos de acceso, rectificación, cancelación y oposición. No se venden datos personales a terceros.';
+const FALLBACK_PRIVACY = 'Esta es una demostración de la plataforma, no el aviso de privacidad definitivo del consultorio. Antes de operar con pacientes reales debe publicarse aquí el aviso completo: qué datos se recaban, para qué se usan, cuánto tiempo se conservan, si se comparten con terceros y cómo ejercer tus derechos de acceso, rectificación, cancelación y oposición.';
 
 /** Horarios crudos (camelCase/snake_case) -> 7 días normalizados.
  *  Sin filas utilizables devuelve los 7 días cerrados; quien llama decide
@@ -303,17 +398,25 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
     : tenantSlug === 'demo' ? fallbackFaqForContact(contactPhone, contactWhatsapp) : []).map(f => /vigencia/i.test(f.question)
       // Precio permanente (Pandito 2026-12-07): sin vigencia, cuenta regresiva ni escasez.
       ? { question: '¿El precio de $1,200 es permanente?', answer: 'Sí. El chequeo ginecológico completo cuesta $1,200 MXN de forma permanente, sin fecha de término.' }
-      : { ...f, answer: stripScarcity(f.answer) });
+      // Pregunta y respuesta son prosa visible: sin URLs crudas (los
+      // enlaces de contacto ya van como botones) ni frases de urgencia.
+      : { question: stripRawUrls(f.question), answer: stripRawUrls(stripScarcity(f.answer)) })
+    .filter(f => f.question && f.answer);
   const privRaw = raw?.settings?.privacy;
   const privObj = parse<{ title?: string; body?: string; content?: string }>(privRaw);
-  const privacyBody = typeof privRaw === 'string' && !privRaw.trim().startsWith('{') ? privRaw
-    : str(privObj?.body, privObj?.content) || FALLBACK_PRIVACY;
+  const privacyBody = stripRawUrls(typeof privRaw === 'string' && !privRaw.trim().startsWith('{') ? privRaw
+    : str(privObj?.body, privObj?.content)) || FALLBACK_PRIVACY;
+  // Sin cuerpo propio, lo que se muestra es el texto demo: el título lo
+  // dice, en vez de presentarlo como el aviso definitivo del consultorio.
+  const privacyTitle = privacyBody === FALLBACK_PRIVACY
+    ? 'Aviso de privacidad — texto de demostración'
+    : cleanText(privObj?.title) || 'Aviso de privacidad';
 
   const services: NormService[] = (raw?.services ?? []).filter(s => s.active === undefined || s.active === true || s.active === 1).map((s: Service) => {
     const priceCents = (s.priceCents ?? s.price_cents) ?? null;
     const hidePrice = s.showPrice === false || s.showPrice === 0 || s.show_price === false || s.show_price === 0;
     return {
-      id: String(s.id), name: str(s.name) || 'Servicio', description: str(s.description),
+      id: String(s.id), name: cleanText(s.name) || 'Servicio', description: cleanText(s.description),
       duration: Number(s.durationMinutes ?? s.duration_minutes) || null,
       priceCents,
       // El API real no emite showPrice: se muestra el precio si es > 0, salvo false explícito.
@@ -321,7 +424,7 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
     };
   });
   const clinics: NormClinic[] = (raw?.clinics ?? []).map((c: Clinic) => ({
-    id: String(c.id), name: str(c.name) || 'Consultorio', address: str(c.address), city: str(c.city),
+    id: String(c.id), name: cleanText(c.name) || 'Consultorio', address: cleanText(c.address), city: cleanText(c.city),
     phone: str(c.phone), email: str(c.email), mapUrl: safeHttpsUrl(str(c.mapUrl, c.map_url)),
   }));
   // El activo demo de la Dra. Blanca es foto ajena en otro tenant, venga
@@ -336,9 +439,9 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
   const doctors: NormDoctor[] = (raw?.doctors ?? []).map((d: Doctor) => {
     const photo = safePhotoUrl(str(d.photoUrl, d.photo_url));
     return {
-      id: String(d.id), name: str(d.fullName, d.full_name, d.name) || 'Doctora',
-      title: str(d.title, d.specialty), bio: str(d.bio),
-      education: arr(d.education ?? d.credentials), clinicId: str(d.clinicId, d.clinic_id),
+      id: String(d.id), name: cleanText(d.fullName, d.full_name, d.name) || 'Doctora',
+      title: cleanText(d.title, d.specialty), bio: cleanText(d.bio),
+      education: cleanList(d.education ?? d.credentials), clinicId: str(d.clinicId, d.clinic_id),
       photoUrl: tenantSlug !== 'demo' && isDemoPhoto(photo) ? '' : photo,
     };
   });
@@ -350,10 +453,10 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
     ?? services.find(sv => /chequeo/i.test(sv.name)) ?? null;
   const featured: NormFeatured | null = featRaw || featService ? {
     id: str(featRaw?.id) || featService?.id || '',
-    name: str(featRaw?.name) || featService?.name || '',
+    name: cleanText(featRaw?.name) || featService?.name || '',
     priceCents: (typeof featRaw?.priceCents === 'number' ? featRaw.priceCents : null) ?? featService?.priceCents ?? null,
-    includes: arr(featRaw?.includes).length
-      ? arr(featRaw?.includes).map(x => x.charAt(0).toUpperCase() + x.slice(1))
+    includes: cleanList(featRaw?.includes).length
+      ? cleanList(featRaw?.includes).map(x => x.charAt(0).toUpperCase() + x.slice(1))
       : parseIncludes(featService?.description ?? ''),
   } : null;
   // Foto de la doctora (ver DEMO_DOCTOR_PHOTO): ''/null explícito en
@@ -372,27 +475,33 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
   // Foto ajena: el activo demo de la Dra. Blanca nunca sale en otro tenant,
   // venga de settings, de doctors[] o del fallback.
   if (tenantSlug !== 'demo' && isDemoPhoto(doctorPhotoUrl)) doctorPhotoUrl = '';
+  // Dirección visible sin URLs crudas; la ciudad no se repite si ya viene
+  // dentro de la dirección declarada.
+  const siteAddress = cleanText(site.address); const siteCity = cleanText(site.city);
+  const address = siteAddress
+    ? [siteAddress, siteCity && !siteAddress.includes(siteCity) ? siteCity : ''].filter(Boolean).join(', ')
+    : [c0?.address, c0?.city && !(c0?.address ?? '').includes(c0.city) ? c0.city : ''].filter(Boolean).join(', ');
   return {
     tenantSlug,
-    clinicName: str(site.clinicName, site.name, raw?.tenant?.name, c0?.name)
+    clinicName: cleanText(site.clinicName, site.name, raw?.tenant?.name, c0?.name)
       || (tenantSlug === 'demo' ? 'Ginecología Integral Gto' : 'Consultorio'),
-    tagline: str(site.tagline) || 'Salud femenina con calidez y confianza',
-    heroTitle: str(site.heroTitle) || 'Tu salud, en manos expertas y cercanas',
-    heroSubtitle: str(site.heroSubtitle) || 'Consulta ginecológica integral con atención personalizada. Agenda tu cita en línea en unos pasos, sin filas y sin llamadas.',
-    heroCta: str(site.heroCta),
-    doctorName: str(site.doctorName, d0?.name), doctorTitle: str(site.doctorTitle, d0?.title),
+    // Defaults sin promesas no confirmadas (ni experiencia, ni trato, ni
+    // filas/llamadas): solo nombran la sección y lo que la página muestra.
+    tagline: cleanText(site.tagline) || 'Información del consultorio',
+    heroTitle: cleanText(site.heroTitle) || 'Agenda de citas',
+    heroSubtitle: cleanText(site.heroSubtitle)
+      || 'Consulta los servicios, horarios y datos de contacto publicados por el consultorio antes de reservar.',
+    heroCta: cleanText(site.heroCta),
+    doctorName: cleanText(site.doctorName, d0?.name), doctorTitle: cleanText(site.doctorTitle, d0?.title),
     doctorPhotoUrl,
     featured,
-    disclaimer: stripScarcity(contactPhone || contactWhatsapp
-      // Con teléfono/WhatsApp visible no decir que falta; si settings lo
-      // quitó (tombstone), un «por confirmar» del disclaimer se respeta.
-      ? str(site.disclaimer).replace(/teléfono y\s*/gi, '')
-      : str(site.disclaimer)),
+    disclaimer: cleanDisclaimer(site.disclaimer, contactPhone, contactWhatsapp),
     // (5) Sin datos inventados por fallback: si settings no trae, queda vacío y la UI dice "por confirmar".
-    about: str(site.about, site.doctorBio, d0?.bio),
-    specialties: arr(site.specialties),
-    education: arr(site.education ?? site.formation).length ? arr(site.education ?? site.formation) : (d0?.education ?? []),
-    quote: str(site.quote, site.doctorQuote),
+    about: cleanText(site.about, site.doctorBio, d0?.bio),
+    specialties: cleanList(site.specialties),
+    education: cleanList(site.education ?? site.formation).length
+      ? cleanList(site.education ?? site.formation) : (d0?.education ?? []),
+    quote: cleanText(site.quote, site.doctorQuote),
     hoursConfirmed: site.hoursConfirmed === true || site.hours_confirmed === true,
     // (8) Contacto ya normalizado arriba (settings.site manda por campo,
     // raíz de GET /site solo si la clave falta en settings, sin cruce
@@ -401,13 +510,11 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
     phone: contactPhone,
     whatsapp: contactWhatsapp,
     email: contactEmail,
-    address: str(site.address)
-      ? [str(site.address), str(site.city)].filter((v, i, a) => v && a.indexOf(v) === i && !str(site.address).includes(v === str(site.address) ? '\0' : v)).join(', ')
-      : [c0?.address, c0?.city].filter((v): v is string => !!v && !(c0?.address ?? '').includes(v === c0?.address ? '\0' : v)).join(', '),
+    address,
     messengerUrl: contactMessengerUrl,
     mapUrl: safeHttpsUrl(site.mapUrl),
     services, clinics, doctors, hours, faq,
-    privacyTitle: str(privObj?.title) || 'Aviso de privacidad', privacyBody,
+    privacyTitle, privacyBody,
     // La site key vive en la raíz de GET /site; settings.site queda como
     // respaldo defensivo. Sin clave no hay widget y la reserva no se rompe.
     turnstileSiteKey: str(raw?.turnstileSiteKey, site.turnstileSiteKey),
@@ -427,9 +534,11 @@ export const FALLBACK_SITE: PublicSite = {
       clinicName: 'Ginecología Integral Gto',
       tagline: 'Ginecología Integral Gto · Dra. Blanca Carranza',
       heroTitle: 'Chequeo ginecológico completo por $1,200',
-      heroSubtitle: 'Con la Dra. Blanca Carranza en Ginecología Integral Gto, Guanajuato. Agenda tu cita en línea.',
+      // Sin «agenda en línea»: este fallback se muestra con la reserva
+      // desactivada (apiDown), así que el subtítulo solo describe el chequeo.
+      heroSubtitle: 'Con la Dra. Blanca Carranza en Ginecología Integral Gto, Guanajuato. Incluye consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico.',
       heroCta: 'Agenda tu chequeo',
-      about: 'Ginecología Integral Gto es el consultorio de la Dra. Blanca Carranza (Ginecología), en Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto. Su servicio principal es el chequeo ginecológico completo por $1,200 MXN.',
+      about: 'Ginecología Integral Gto es el consultorio de la Dra. Blanca Carranza (Ginecología), en Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto. Su servicio principal es el chequeo ginecológico completo por $1,200 MXN, que incluye consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico.',
       doctorName: 'Dra. Blanca Carranza', doctorTitle: 'Ginecología',
       specialties: ['Ginecología', 'Chequeo ginecológico completo', 'Papanicolaou', 'Ultrasonido pélvico', 'Ultrasonido endovaginal'],
       featuredService: {
@@ -442,7 +551,7 @@ export const FALLBACK_SITE: PublicSite = {
       email: 'ginecologiaintegralgto@gmail.com',
       address: 'Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro', city: 'Guanajuato, Gto.',
       messengerUrl: 'https://m.me/1121622451045438', hoursConfirmed: true,
-      disclaimer: 'Consulta lunes a viernes, primera cita 4:40 p.m. y última 8:00 p.m.; chequeo de 40 minutos. Precio permanente: $1,200 MXN. Teléfono y WhatsApp: 956 509 1964. Correo de contacto: ginecologiaintegralgto@gmail.com. Cédula y formas de pago por confirmar.',
+      disclaimer: 'Consulta lunes a viernes, primera cita 4:40 p.m. y última 8:00 p.m.; chequeo de 40 minutos. Precio permanente: $1,200 MXN. Teléfono y WhatsApp: 956 509 1964. La constancia de tu cita se muestra en pantalla; en esta demo no se promete confirmación ni recordatorio por correo o Messenger. Cédula y formas de pago por confirmar.',
     },
     faq: null, privacy: null,
   },

@@ -471,12 +471,18 @@ const PUBLIC_TENANT = {
   is_demo: 1,
 };
 
+// Despliegue de estos casos: demo explícito (tenant demo). Turnstile
+// fail-closed: en demo sin llaves no se exige token; fuera de demo es
+// obligatorio y sin ambas llaves la escritura es 503. Los casos de
+// producción pisan APP_ENV/DEMO_MODE vía vars, explícito.
+const DEMO_ENV = { APP_ENV: 'demo', DEMO_MODE: 'true' };
+
 async function publicGet(
   db: PublicFakeDb,
   path: string,
   vars: Record<string, string> = {},
 ): Promise<{ status: number; body: Record<string, unknown>; text: string }> {
-  const env = { DB: db.asD1(), ...vars } as never;
+  const env = { DB: db.asD1(), ...DEMO_ENV, ...vars } as never;
   const res = await publicRouter.request(`http://ejemplo.test${path}`, {}, env);
   const text = await res.text();
   return { status: res.status, body: JSON.parse(text) as Record<string, unknown>, text };
@@ -778,7 +784,7 @@ describe('auditoría pública: GET /site expone Turnstile sin secret', () => {
     db.allHandler = () => [];
   }
 
-  it('sin vars: sin turnstileSiteKey y turnstileRequired false', async () => {
+  it('demo sin llaves: sin turnstileSiteKey y turnstileRequired false', async () => {
     const db = new PublicFakeDb();
     wireSite(db);
     const { status, body } = await publicGet(db, '/site?tenant=demo');
@@ -787,7 +793,7 @@ describe('auditoría pública: GET /site expone Turnstile sin secret', () => {
     expect('turnstileSiteKey' in body).toBe(false);
   });
 
-  it('solo site key pública: se expone, pero no se exige token', async () => {
+  it('demo con solo site key pública: se expone, pero no se exige token', async () => {
     const db = new PublicFakeDb();
     wireSite(db);
     const { body } = await publicGet(db, '/site?tenant=demo', {
@@ -797,7 +803,7 @@ describe('auditoría pública: GET /site expone Turnstile sin secret', () => {
     expect(body.turnstileRequired).toBe(false);
   });
 
-  it('con secret: required true y el secret jamás sale (con o sin site key)', async () => {
+  it('demo con secret: required true y el secret jamás sale (con o sin site key)', async () => {
     const cases: Record<string, string>[] = [
       { TURNSTILE_SITE_KEY: 'site-key-publica-ejemplo', TURNSTILE_SECRET_KEY: 'SECRET-NO-SALE' },
       { TURNSTILE_SECRET_KEY: 'SECRET-NO-SALE' },
@@ -816,7 +822,7 @@ describe('auditoría pública: GET /site expone Turnstile sin secret', () => {
     }
   });
 
-  it('vars en blanco cuentan como ausentes', async () => {
+  it('demo con llaves en blanco cuentan como ausentes', async () => {
     const db = new PublicFakeDb();
     wireSite(db);
     const { body } = await publicGet(db, '/site?tenant=demo', {
@@ -825,6 +831,26 @@ describe('auditoría pública: GET /site expone Turnstile sin secret', () => {
     });
     expect(body.turnstileRequired).toBe(false);
     expect('turnstileSiteKey' in body).toBe(false);
+  });
+
+  it('fuera de demo: turnstileRequired true aunque falten llaves (fail-closed, el front pausa)', async () => {
+    const prod = { APP_ENV: 'production', DEMO_MODE: 'false' };
+    const cases: Array<{
+      vars: Record<string, string>; siteKey: string | null;
+    }> = [
+      { vars: { ...prod }, siteKey: null },
+      { vars: { ...prod, TURNSTILE_SITE_KEY: 'site-key-publica-ejemplo' }, siteKey: 'site-key-publica-ejemplo' },
+      { vars: { ...prod, TURNSTILE_SITE_KEY: '   ', TURNSTILE_SECRET_KEY: '   ' }, siteKey: null },
+    ];
+    for (const { vars, siteKey } of cases) {
+      const db = new PublicFakeDb();
+      wireSite(db);
+      const { status, body } = await publicGet(db, '/site?tenant=demo', vars);
+      expect(status, JSON.stringify(vars)).toBe(200);
+      expect(body.turnstileRequired, JSON.stringify(vars)).toBe(true);
+      if (siteKey) expect(body.turnstileSiteKey).toBe(siteKey);
+      else expect('turnstileSiteKey' in body).toBe(false);
+    }
   });
 });
 
@@ -880,8 +906,9 @@ describe('cierre público: Idempotency-Key al crear cita', () => {
     db: PublicFakeDb,
     body: unknown,
     headers: Record<string, string> = {},
+    vars: Record<string, string> = {},
   ): Promise<{ status: number; body: Record<string, any>; text: string }> {
-    const env = { DB: db.asD1() } as never;
+    const env = { DB: db.asD1(), ...DEMO_ENV, ...vars } as never;
     const res = await publicRouter.request(
       'http://ejemplo.test/appointments',
       {
@@ -966,5 +993,24 @@ describe('cierre público: Idempotency-Key al crear cita', () => {
     expect(status).toBe(400);
     expect(body.code).toBe('invalid_idempotency_key');
     expect(body.error).toContain('Clave de idempotencia');
+  });
+
+  it('fuera de demo sin llaves Turnstile: 503 fail-closed antes del replay; una sola llave => 503 misconfigured', async () => {
+    const prod = { APP_ENV: 'production', DEMO_MODE: 'false' };
+    for (const [vars, code] of [
+      [{ ...prod }, 'turnstile_not_configured'],
+      [{ ...prod, TURNSTILE_SECRET_KEY: 'SECRET-NO-SALE' }, 'turnstile_misconfigured'],
+    ] as const) {
+      const db = new PublicFakeDb();
+      wireReplay(db);
+      const { status, body, text } = await publicPost(
+        db, BODY, { 'Idempotency-Key': KEY }, vars,
+      );
+      expect(status, code).toBe(503);
+      expect(body.code, code).toBe(code);
+      expect(text).not.toContain('SECRET-NO-SALE');
+      // Ni replay ni creación: frena antes de buscar la cita.
+      expect(db.queries.some((q) => q.sql.includes('FROM appointments')), code).toBe(false);
+    }
   });
 });

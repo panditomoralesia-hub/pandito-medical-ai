@@ -4,10 +4,12 @@
 // precio PERMANENTE, 40 min, lunes a viernes 16:40–20:40 = 6 lugares/día
 // (primera cita 4:40 p.m., última 8:00 p.m.). Automatización solo
 // Messenger + correo; WhatsApp SOLO como contacto visible autorizado
-// (956 509 1964, tel:+529565091964, wa.me/529565091964) si settings lo
+// (956 509 1964, tel:+19565091964, wa.me/19565091964) si settings lo
 // trae, sin canal de automatización. Sin vigencia/escasez ni inventos.
-// Única excepción: el aviso honesto de demo en BookingFlow (espejo Google
-// sin conectar: los horarios de ejemplo no reflejan el calendario real).
+// Única excepción, en dos superficies con la misma redacción honesta de
+// demo: el aviso de BookingFlow y la FAQ de respaldo de data.ts (espejo
+// Google sin conectar: la disponibilidad/horarios de ejemplo no reflejan
+// el calendario real y quedan sujetos a confirmación).
 // GET /site y GET /manage exponen availabilityDemo/googleMirrorConnected
 // tenant-scoped (hero sabe antes de reservar) sin filtrar tokens, y
 // phone/phoneUrl/whatsappUrl solo si settings.site público lo declara.
@@ -126,7 +128,26 @@ describe('QA pública: hero chequeo $1,200 precio permanente', () => {
 
   it('todo monto/precio literal en src/public es $1,200 / 120000 y se dice precio permanente', () => {
     for (const f of files) {
-      const montos = [...f.text.matchAll(/\$[\d,]+(?:\.\d{2})?/g)].map((m) => m[0]).filter((v) => v !== '$1,200');
+      // Un '$1'/'$2'… que es SOLO el argumento de reemplazo de un
+      // .replace(regex, '$1') es una backreference, no un precio: se
+      // excluye únicamente en esa posición exacta (comilla que abre tras
+      // la coma del replace y comilla + ')' que cierra). Un '$1' en prosa
+      // visible ('Cuesta $1', '$1 MXN') o en cualquier otro string sigue
+      // contando como monto distinto y hace fallar el caso.
+      const montos = [...f.text.matchAll(/\$[\d,]+(?:\.\d{2})?/g)]
+        .filter((m) => {
+          if (m[0] === '$1,200') return false;
+          const idx = m.index ?? 0;
+          const lineStart = f.text.lastIndexOf('\n', idx) + 1;
+          const lineEnd = f.text.indexOf('\n', idx);
+          const before = f.text.slice(lineStart, idx);
+          const after = f.text.slice(idx + m[0].length, lineEnd === -1 ? undefined : lineEnd);
+          const quote = before.match(/\.replace\(.*,\s*(['"`])$/)?.[1];
+          const isBackreference = /^\$\d+$/.test(m[0]) && quote !== undefined
+            && after.startsWith(`${quote})`);
+          return !isBackreference;
+        })
+        .map((m) => m[0]);
       expect(montos, `${f.rel}: montos distintos de $1,200: ${montos.join(', ')}`).toEqual([]);
       for (const m of f.text.matchAll(/priceCents:\s*([\d_]+)/g)) {
         expect(m[1].replace(/_/g, ''), `${f.rel}: priceCents literal debe ser 120000`).toBe('120000');
@@ -210,10 +231,10 @@ describe('QA pública: sin vigencia / escasez / datos descartados; WhatsApp solo
     // el resto debe venir dinámico de settings (site.whatsappUrl/phoneUrl).
     for (const f of files) {
       for (const m of f.text.matchAll(/wa\.me\/(\d+)/g)) {
-        expect(m[1], `${f.rel}: wa.me literal debe ser el autorizado`).toBe('529565091964');
+        expect(m[1], `${f.rel}: wa.me literal debe ser el autorizado`).toBe('19565091964');
       }
       for (const m of f.text.matchAll(/tel:\+?(\d{7,})/g)) {
-        expect(m[1], `${f.rel}: tel: literal debe ser el autorizado`).toBe('529565091964');
+        expect(m[1], `${f.rel}: tel: literal debe ser el autorizado`).toBe('19565091964');
       }
     }
     // El canal de mensajes cableado sigue siendo Messenger, a la página
@@ -234,8 +255,9 @@ describe('QA pública: sin vigencia / escasez / datos descartados; WhatsApp solo
       { label: 'vigencia por confirmar', re: /vigencia[^\n]*por confirmar|por confirmar[^\n]*vigencia/i, hard: true },
       { label: 'duración provisional', re: /durationMinutesProvisional|duraci[óo]n[^\n]*provisional|provisional[^\n]*duraci[óo]n/i, hard: true },
       { label: 'chequeo 60 min', re: /chequeo[^\n]*\b60\s*min|\b60\s*min[^\n]*chequeo/i, hard: true },
-      // "horario provisional" sigue prohibido; "horarios de ejemplo" solo se
-      // permite en el aviso honesto de demo verificado abajo (única línea).
+      // "horario provisional" sigue prohibido; "horarios/disponibilidad de
+      // ejemplo" solo se permite en el aviso honesto de demo verificado
+      // abajo (BookingFlow + FAQ de respaldo, una línea cada uno).
       { label: 'horario provisional', re: /horarios?[^\n]*provisional|las horas mostradas son de ejemplo/i, hard: true },
       { label: 'consulta fin de semana', re: /de lunes a s[áa]bado|lunes a domingo|consulta[^\n]*\b(s[áa]bado|domingo)\b/i, hard: true },
       { label: 'placeholder doctora', re: /nombre de la doctora|lorem ipsum/i, hard: true },
@@ -245,25 +267,32 @@ describe('QA pública: sin vigencia / escasez / datos descartados; WhatsApp solo
       hits,
       `Datos descartados el 2026-12-07 no deben reaparecer en src/public:\n${fmt(hits)}`,
     ).toEqual([]);
-    // Excepción acotada y obligatoria: mientras el espejo de Google Calendar
-    // no esté conectado, BookingFlow debe avisar con honestidad que la
-    // disponibilidad mostrada es de ejemplo/demo y que la real depende de
-    // conectar el calendario del consultorio. Es la ÚNICA mención de
-    // "horarios de ejemplo" permitida en todo src/public; cualquier otra
-    // reaparición (o borrar el aviso) hace fallar este caso.
+    // Excepción acotada y obligatoria, en exactamente dos superficies:
+    // mientras el espejo de Google Calendar no esté conectado, BookingFlow
+    // y la FAQ de respaldo (data.ts, «¿Cómo agendo mi cita?») deben avisar
+    // con honestidad que la disponibilidad mostrada es de ejemplo/demo y
+    // que el horario queda sujeto a confirmación. Son las ÚNICAS menciones
+    // de "horarios/disponibilidad de ejemplo" permitidas en src/public, una
+    // por archivo y con la redacción exacta de abajo; cualquier otra
+    // reaparición (o borrar/suavizar un aviso) hace fallar este caso.
     const ejemplo = scan([
       { label: 'horarios de ejemplo', re: /horarios?[^\n]*de ejemplo/i, hard: true },
     ]);
     expect(
-      ejemplo.map((h) => h.where.replace(/:\d+$/, '')),
-      `Solo el aviso demo de BookingFlow puede decir "horarios de ejemplo":\n${fmt(ejemplo)}`,
-    ).toEqual(['src/public/BookingFlow.tsx']);
+      ejemplo.map((h) => h.where.replace(/:\d+$/, '')).sort(),
+      `Solo el aviso demo de BookingFlow y la FAQ de data.ts pueden decir "de ejemplo":\n${fmt(ejemplo)}`,
+    ).toEqual(['src/public/BookingFlow.tsx', 'src/public/data.ts']);
     expect(bookingFlow).toContain('Plataforma en demostración.');
     expect(bookingFlow).toContain(
       'Estos horarios son de ejemplo: todavía no reflejan las citas ya agendadas en el calendario del consultorio.',
     );
     expect(bookingFlow).toContain(
       'La disponibilidad real se confirmará al conectar ese calendario; mientras tanto, el horario que elijas quedará sujeto a confirmación.',
+    );
+    // FAQ: la misma honestidad, no una disponibilidad real disfrazada:
+    // demo + ejemplo hasta conectar el espejo + sujeto a confirmación.
+    expect(data).toContain(
+      'En esta demo la disponibilidad es de ejemplo hasta conectar el espejo de Google Calendar, así que el horario queda sujeto a confirmación del consultorio.',
     );
   });
 
@@ -420,10 +449,16 @@ const TENANT = {
   status: 'active', timezone: 'America/Mexico_City', is_demo: 1,
 };
 
+// Despliegue de estos casos: demo explícito (tenant demo del seed).
+// Turnstile fail-closed: en demo sin llaves no se exige token; fuera
+// de demo es obligatorio y sin ambas llaves la escritura es 503. Los
+// casos de producción pisan APP_ENV/DEMO_MODE vía vars, explícito.
+const DEMO_ENV = { APP_ENV: 'demo', DEMO_MODE: 'true' };
+
 async function apiGet(
   db: FakeDb, path: string, vars: Record<string, string> = {},
 ): Promise<{ status: number; body: Record<string, any>; text: string }> {
-  const env = { DB: db.asD1(), ...vars } as never;
+  const env = { DB: db.asD1(), ...DEMO_ENV, ...vars } as never;
   const res = await publicRouter.request(`http://ejemplo.test${path}`, {}, env);
   const text = await res.text();
   return { status: res.status, body: JSON.parse(text), text };
@@ -533,7 +568,7 @@ describe('contrato API pública: GET /site flags, contacto y Turnstile', () => {
       siteSettings: {
         clinicName: 'Ginecología Integral Gto',
         phone: '956 509 1964',
-        whatsappUrl: 'https://wa.me/529565091964',
+        whatsappUrl: 'https://wa.me/19565091964',
         email: 'ginecologiaintegralgto@gmail.com',
       },
     });
@@ -545,12 +580,12 @@ describe('contrato API pública: GET /site flags, contacto y Turnstile', () => {
     expect(body.availabilityDemo).toBe(true);
     expect(body.googleMirrorConnected).toBe(false);
     expect(body.phone).toBe('956 509 1964');
-    expect(body.phoneUrl).toBe('tel:+529565091964');
-    expect(body.whatsappUrl).toBe('https://wa.me/529565091964');
+    expect(body.phoneUrl).toBe('tel:+19565091964');
+    expect(body.whatsappUrl).toBe('https://wa.me/19565091964');
     expect(body.whatsapp).toBe('956 509 1964');
     expect(body.settings.site.phone).toBe('956 509 1964');
-    expect(body.settings.site.phoneUrl).toBe('tel:+529565091964');
-    expect(body.settings.site.whatsappUrl).toBe('https://wa.me/529565091964');
+    expect(body.settings.site.phoneUrl).toBe('tel:+19565091964');
+    expect(body.settings.site.whatsappUrl).toBe('https://wa.me/19565091964');
     expect(body.settings.site.whatsapp).toBe('956 509 1964');
     expect(body.turnstileSiteKey).toBe('site-key-publica-ejemplo');
     expect(body.turnstileRequired).toBe(true);
@@ -558,7 +593,7 @@ describe('contrato API pública: GET /site flags, contacto y Turnstile', () => {
     expectTenantScopedNoTokens(db);
   });
 
-  it('conectado: demo false/mirror true; sin contacto en settings no se inventa; Turnstile sin vars', async () => {
+  it('conectado: demo false/mirror true; sin contacto en settings no se inventa; en demo sin llaves Turnstile no se exige', async () => {
     const db = new FakeDb();
     wireSite(db, {
       connections: [{ status: 'connected', has_tokens: 1 }],
@@ -586,7 +621,7 @@ describe('contrato API pública: GET /site flags, contacto y Turnstile', () => {
     const solo = await apiGet(db, '/site?tenant=demo');
     expect(solo.body.availabilityDemo).toBe(true);
     expect(solo.body.googleMirrorConnected).toBe(false);
-    expect(solo.body.phoneUrl).toBe('tel:+529565091964');
+    expect(solo.body.phoneUrl).toBe('tel:+19565091964');
     expect('whatsappUrl' in solo.body).toBe(false);
     expect('whatsapp' in solo.body).toBe(false);
 
@@ -594,7 +629,7 @@ describe('contrato API pública: GET /site flags, contacto y Turnstile', () => {
     wireSite(db2, {
       siteSettings: {
         phone: 'TELEFONO-NO-SALE',
-        whatsappUrl: 'https://ejemplo.test/529565091964',
+        whatsappUrl: 'https://ejemplo.test/19565091964',
       },
     });
     const invalido = await apiGet(db2, '/site?tenant=demo');
@@ -614,7 +649,7 @@ describe('contrato API pública: GET /manage flags y contacto seguros', () => {
       siteSettings: {
         address: 'Plaza de la Paz número 20', city: 'Guanajuato, Gto.',
         email: 'ginecologiaintegralgto@gmail.com',
-        phone: '956 509 1964', whatsappUrl: 'https://wa.me/529565091964',
+        phone: '956 509 1964', whatsappUrl: 'https://wa.me/19565091964',
         internalNote: 'NOTA-SITE-NO-SALE',
       },
     });
@@ -623,14 +658,14 @@ describe('contrato API pública: GET /manage flags y contacto seguros', () => {
     expect(body.availabilityDemo).toBe(false);
     expect(body.googleMirrorConnected).toBe(true);
     expect(body.phone).toBe('956 509 1964');
-    expect(body.phoneUrl).toBe('tel:+529565091964');
-    expect(body.whatsappUrl).toBe('https://wa.me/529565091964');
+    expect(body.phoneUrl).toBe('tel:+19565091964');
+    expect(body.whatsappUrl).toBe('https://wa.me/19565091964');
     expect(body.whatsapp).toBe('956 509 1964');
     expect(body.site).toEqual({
       address: 'Plaza de la Paz número 20', city: 'Guanajuato, Gto.',
       email: 'ginecologiaintegralgto@gmail.com',
-      phone: '956 509 1964', phoneUrl: 'tel:+529565091964',
-      whatsapp: '956 509 1964', whatsappUrl: 'https://wa.me/529565091964',
+      phone: '956 509 1964', phoneUrl: 'tel:+19565091964',
+      whatsapp: '956 509 1964', whatsappUrl: 'https://wa.me/19565091964',
     });
     expect(text).not.toContain('HASH-SECRETO-NO-SALE');
     expect(text).not.toContain('NOTA-NO-SALE');
@@ -676,7 +711,7 @@ async function apiPost(
   headers: Record<string, string> = {},
   executionCtx?: { waitUntil: (p: Promise<unknown>) => void },
 ): Promise<{ status: number; body: Record<string, any>; text: string; headers: Headers }> {
-  const env = { DB: db.asD1(), ...vars } as never;
+  const env = { DB: db.asD1(), ...DEMO_ENV, ...vars } as never;
   const res = await publicRouter.request(
     `http://ejemplo.test${path}`,
     {
@@ -800,8 +835,12 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
     expect(body.error).toBe('Datos inválidos: envía la reserva en formato JSON.');
   });
 
-  it('Turnstile con secret: sin token => 403 turnstile_required en reserva y waitlist', async () => {
-    const vars = { TURNSTILE_SECRET_KEY: 'SECRET-NO-SALE' };
+  it('Turnstile en producción con ambas llaves: sin token => 403 turnstile_required en reserva y waitlist', async () => {
+    const vars = {
+      APP_ENV: 'production', DEMO_MODE: 'false',
+      TURNSTILE_SITE_KEY: 'site-key-publica-ejemplo',
+      TURNSTILE_SECRET_KEY: 'SECRET-NO-SALE',
+    };
     const db = new FakeDb();
     wireWrites(db);
     const reserva = await apiPost(db, '/appointments', {
@@ -823,9 +862,10 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
     }, vars);
     expect(espera.status).toBe(403);
     expect(espera.body.code).toBe('turnstile_required');
+    expect(espera.text).not.toContain('SECRET-NO-SALE');
   });
 
-  it('Turnstile con token rechazado por Cloudflare => 403 turnstile_failed, secret no sale', async () => {
+  it('Turnstile en producción con ambas llaves y token rechazado por Cloudflare => 403 turnstile_failed, secret no sale', async () => {
     const fetchMock = vi.fn(async (..._args: unknown[]) => ({
       json: async () => ({ success: false }),
     }));
@@ -838,7 +878,11 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
         doctorId: 'doctor-1', startAt: '2099-01-04T22:40:00.000Z',
         patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
         notifyChannel: 'messenger', consent: true, turnstileToken: 'token-ejemplo',
-      }, { TURNSTILE_SECRET_KEY: 'SECRET-NO-SALE' });
+      }, {
+        APP_ENV: 'production', DEMO_MODE: 'false',
+        TURNSTILE_SITE_KEY: 'site-key-publica-ejemplo',
+        TURNSTILE_SECRET_KEY: 'SECRET-NO-SALE',
+      });
       expect(status).toBe(403);
       expect(body.code).toBe('turnstile_failed');
       expect(text).not.toContain('SECRET-NO-SALE');
@@ -848,6 +892,52 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
       );
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('Turnstile fail-closed fuera de demo: sin llaves => 503 not_configured y una sola llave => 503 misconfigured, sin reservar', async () => {
+    const reserva = {
+      tenantSlug: 'demo', serviceId: 'service-1', clinicId: 'clinic-1',
+      doctorId: 'doctor-1', startAt: '2099-01-04T22:40:00.000Z',
+      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      notifyChannel: 'messenger', consent: true,
+    };
+    const espera = {
+      tenantSlug: 'demo',
+      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      notifyChannel: 'email', consent: true,
+    };
+    // Producción sin ninguna llave: 503 en ambas escrituras públicas.
+    for (const [path, payload] of [
+      ['/appointments', reserva], ['/waitlist', espera],
+    ] as const) {
+      const db = new FakeDb();
+      wireWrites(db);
+      const res = await apiPost(db, path, payload, {
+        APP_ENV: 'production', DEMO_MODE: 'false',
+      });
+      expect(res.status, path).toBe(503);
+      expect(res.body.code, path).toBe('turnstile_not_configured');
+      // Frena antes de resolver tenant/crear: solo pasó el rate limit.
+      expect(db.queries.every((q) => q.sql.includes('rate_limits')), path).toBe(true);
+      expect(db.batches, path).toEqual([]);
+    }
+    // Una sola llave (o señales contradictorias) también es 503:
+    // sin site key el front no obtiene token y sin secret no se
+    // puede verificar; jamás se pasa sin verificación.
+    const unaLlave: Record<string, string>[] = [
+      { APP_ENV: 'staging', DEMO_MODE: 'false', TURNSTILE_SECRET_KEY: 'SECRET-NO-SALE' },
+      { APP_ENV: 'production', DEMO_MODE: 'true', TURNSTILE_SITE_KEY: 'site-key-publica-ejemplo' },
+    ];
+    for (const vars of unaLlave) {
+      const db = new FakeDb();
+      wireWrites(db);
+      const res = await apiPost(db, '/appointments', reserva, vars);
+      expect(res.status, JSON.stringify(vars)).toBe(503);
+      expect(res.body.code, JSON.stringify(vars)).toBe('turnstile_misconfigured');
+      expect(res.text).not.toContain('SECRET-NO-SALE');
+      expect(db.queries.every((q) => q.sql.includes('rate_limits'))).toBe(true);
+      expect(db.batches).toEqual([]);
     }
   });
 });
@@ -1924,5 +2014,224 @@ describe('manage público: settings.automations y despacho inmediato', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Textos honestos: sin mapa falso, sin pago anticipado, sin URLs     */
+/* crudas visibles; tokens dorado/beige del diseño                    */
+/* ------------------------------------------------------------------ */
+
+describe('QA pública: textos honestos (mapa, pago, URLs) y tokens dorado/beige', () => {
+  const ubicacion = publicApp.slice(
+    publicApp.indexOf('<section id="ubicacion"'),
+    publicApp.indexOf('<section id="faq"'),
+  );
+
+  it('sin mapa falso: ilustración decorativa aria-hidden, sin embed ni coordenadas inventadas', () => {
+    expect(ubicacion.length, 'No se encontró la sección #ubicacion').toBeGreaterThan(0);
+    const hits = scan([
+      { label: 'iframe de mapa', re: /<iframe|maps\/embed|output=embed|staticmap|maps\.googleapis/i, hard: true },
+      { label: 'mapa afirmado', re: /ver (el )?mapa|mapa interactivo|ubicaci[óo]n exacta en el mapa/i, hard: true },
+      { label: 'coordenadas inventadas', re: /\b(lat|lng|latitude|longitude)\s*:/i, hard: true },
+      { label: 'prueba social inventada', re: /testimonios?|rese[ñn]as?|opiniones de (pacientes|clientes)|calificaci[óo]n de \d|★/i, hard: true },
+    ]);
+    expect(
+      hits,
+      `La pública no embebe un mapa ni inventa coordenadas/prueba social:\n${fmt(hits)}`,
+    ).toEqual([]);
+    // El dibujo de calles/pin es decoración: aria-hidden, sin enlace ni
+    // botón dentro, y no se presenta como mapa real a la paciente.
+    const decorativo = ubicacion.slice(0, ubicacion.indexOf('<div className="p-7">'));
+    expect(decorativo).toMatch(/<div aria-hidden className="relative h-44/);
+    expect(decorativo).toContain('<svg');
+    expect(decorativo).not.toMatch(/<a[\s>]|<button|onClick|href=/);
+    // Sin dirección no se finge ubicación: se dice «por confirmar».
+    expect(ubicacion).toContain("'Dirección por confirmar'");
+  });
+
+  it('«Cómo llegar» solo con dirección real y destino validado o búsqueda por esa dirección', () => {
+    // El botón nace solo si hay dirección; sin ella no hay destino que abrir.
+    expect(ubicacion).toMatch(/\{site\.address && <Button[^>]*onClick=\{\(\) => \{/);
+    expect(ubicacion).toMatch(
+      /const url = site\.mapUrl \|\| clinic\?\.mapUrl \|\| `https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=\$\{encodeURIComponent\(site\.address\)\}`;/,
+    );
+    expect(ubicacion).toMatch(/window\.open\(url, '_blank', 'noopener,noreferrer'\);/);
+    expect(ubicacion).toContain('Cómo llegar');
+    // mapUrl de settings/clínica pasa por safeHttpsUrl: lo inválido o el
+    // tombstone camelCase no resucita el alias legacy ni abre un destino crudo.
+    const conMapa = (site: Record<string, unknown>, clinicMapUrl?: string) => normalizeSite({
+      tenant: { id: 'tenant-1', slug: 'demo', name: 'Ginecología Integral Gto' },
+      settings: { site },
+      services: [], doctors: [], businessHours: [],
+      clinics: [{ id: 'clinic-1', name: 'Consultorio', mapUrl: clinicMapUrl }],
+    } as never);
+    const valido = 'https://example.test/mapa?query=plaza';
+    expect(conMapa({ mapUrl: valido }).mapUrl).toBe(valido);
+    expect(conMapa({ map_url: valido }).mapUrl).toBe(valido);
+    expect(conMapa({ mapUrl: '', map_url: valido }).mapUrl).toBe('');
+    for (const invalido of [
+      'http://example.test/mapa', 'javascript:alert(1)', 'data:text/html,x',
+      '//example.test/mapa', 'https://usuario:clave@example.test/mapa',
+      'https://example.test/con espacio',
+    ]) {
+      expect(conMapa({ mapUrl: invalido }).mapUrl, `mapUrl inválido: ${invalido}`).toBe('');
+      expect(conMapa({}, invalido).clinics[0].mapUrl, `clinic.mapUrl inválido: ${invalido}`).toBe('');
+    }
+    expect(conMapa({}, valido).clinics[0].mapUrl).toBe(valido);
+  });
+
+  it('sin pago anticipado ni en línea: toda mención de pago es negación o «por confirmar»', () => {
+    // Copy honesto presente donde la paciente decide/reserva/confirma:
+    // al menos una negación explícita de pago anticipado/en línea en el
+    // flujo, y las formas de pago/anticipo declarados por confirmar.
+    const todoPublico = files.map((f) => f.text).join('\n');
+    expect(todoPublico).toMatch(/sin pago anticipado|sin pago en línea|no pagas en línea/i);
+    expect(bookingFlow).toMatch(/Aquí no pagas en línea\.|Sin pago en línea\./);
+    expect(data).toMatch(/formas de pago[^'\n]*por confirmar/i);
+    expect(data).toMatch(/anticipo están por confirmar|sin pago anticipado/i);
+    // Invariante: ninguna línea de src/public habla de pagar/apartar si no
+    // es para negarlo («sin pago…») o declarar las formas por confirmar.
+    const afirmativas: string[] = [];
+    for (const f of files) {
+      f.text.split('\n').forEach((line, i) => {
+        if (!/\b(pag\w+|anticipo\w*|apart\w+)\b/i.test(line)) return;
+        if (/sin pago|no pagas en línea|formas de pago[^'\n]*por confirmar|anticipo están por confirmar/i.test(line)) return;
+        afirmativas.push(`${f.rel}:${i + 1} ${line.trim().slice(0, 160)}`);
+      });
+    }
+    expect(
+      afirmativas,
+      `Pago solo negado o por confirmar, nunca pedido para reservar:\n${afirmativas.join('\n')}`,
+    ).toEqual([]);
+    // Ni métodos/pasarelas inventados: las formas de pago están por confirmar.
+    const hits = scan([
+      { label: 'método de pago afirmado', re: /\b(efectivo|transferencia|spei|oxxo)\b|tarjeta de (cr[ée]dito|d[ée]bito)|datos de (tu )?tarjeta|\bcvv\b/i, hard: true },
+      { label: 'pasarela de pago', re: /checkout|stripe|paypal|conekta|mercado ?pago|clip\.mx/i, hard: true },
+      { label: 'pago para reservar', re: /pag\w+[^.\n]*(para|antes de)[^.\n]*(reservar|agendar|confirmar|apartar)/i, hard: true },
+    ]);
+    expect(hits, `Sin cobro ni método de pago inventado en la pública:\n${fmt(hits)}`).toEqual([]);
+  });
+
+  it('sin URLs crudas visibles: enlaces con etiqueta humana; única excepción, el enlace seguro copiable', () => {
+    const hits = scan([
+      { label: 'URL como texto JSX', re: />\s*(?:https?:\/\/|www\.)/i, hard: true },
+      {
+        label: 'URL variable como texto',
+        re: />\s*\{\s*(?:site\.(?:messengerUrl|mapUrl)|clinic\?\.mapUrl|whatsappHref\([^)]*\)|phoneHref\([^)]*\))\s*\}/,
+        hard: true,
+      },
+    ]);
+    expect(hits, `Ninguna URL cruda se imprime como copy:\n${fmt(hits)}`).toEqual([]);
+    // Las etiquetas que ve la paciente son humanas (número/correo de
+    // contacto sí se muestran: son el dato, no una URL).
+    expect(publicApp).toContain('Preguntar por Messenger');
+    expect(publicApp).toMatch(/Messenger<\/a>/);
+    expect(publicApp).toContain('WhatsApp {site.whatsapp}');
+    expect(bookingFlow).toContain('Escribir a la página');
+    // Una URL que venga en FAQ/disclaimer/privacidad no se imprime cruda:
+    // RichText la vuelve enlace con etiqueta hostname (o «Abrir enlace»).
+    expect(publicApp).toMatch(/function RichText\(\{ text \}/);
+    expect(publicApp).toMatch(/label = new URL\(href\)\.hostname\.replace\(\/\^www\\\.\/, ''\)/);
+    expect(publicApp).toMatch(/>\{label\}<\/a>/);
+    expect(publicApp).toMatch(/<RichText text=\{f\.answer\} \/>/);
+    expect(publicApp).toMatch(/<RichText text=\{site\.disclaimer\} \/>/);
+    // Todo target=_blank lleva rel=noreferrer (el «Cómo llegar» usa
+    // window.open con noopener,noreferrer, verificado arriba).
+    for (const f of files) {
+      for (const line of f.text.split('\n')) {
+        if (line.includes('target="_blank"')) {
+          expect(line, `${f.rel}: target=_blank sin rel=noreferrer`).toContain('rel="noreferrer"');
+        }
+      }
+    }
+    // Inventario cerrado de URLs literales en código (sin comentarios):
+    // Messenger confirmado, plantilla wa.me, búsqueda de mapas por la
+    // dirección y el script de Turnstile. Nada de http:// ni hosts nuevos
+    // sin revisar este caso.
+    const permitidas = [
+      /^https:\/\/m\.me\/1121622451045438$/,
+      /^https:\/\/wa\.me\/\$\{[^}]+\}$/,
+      /^https:\/\/www\.google\.com\/maps\/search\/\?api=1&query=\$\{encodeURIComponent\(site\.address\)\}$/,
+      /^https:\/\/challenges\.cloudflare\.com\/turnstile\/v0\/api\.js\?render=explicit$/,
+      // RichText: href construido para un www. que venga en FAQ/disclaimer;
+      // la etiqueta visible es el hostname, nunca la URL (ver abajo).
+      /^https:\/\/\$\{part\}$/,
+    ];
+    for (const f of files) {
+      const sinComentarios = f.text
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
+      for (const m of sinComentarios.matchAll(/https?:\/\/[^\s'"`<>]+/g)) {
+        expect(
+          permitidas.some((re) => re.test(m[0])),
+          `${f.rel}: URL literal no permitida en la pública: ${m[0]}`,
+        ).toBe(true);
+      }
+    }
+    // Excepción deliberada y acotada: tras reservar, el enlace seguro SÍ se
+    // muestra crudo para guardarlo/copiarlo, etiquetado, una sola vez y
+    // reconstruido solo same-origin /manage/… (nunca el manageUrl ajeno).
+    expect(bookingFlow).toContain('Enlace seguro para gestionar tu cita');
+    expect(bookingFlow.match(/break-all[^>]*>\{manage\}<\/p>/g) ?? []).toHaveLength(1);
+    expect(bookingFlow).toMatch(/if \(u\.origin === location\.origin && u\.pathname\.startsWith\('\/manage\/'\)\) manage = u\.href;/);
+    expect(bookingFlow).toMatch(/manage = `\$\{location\.origin\}\/manage\/\$\{encodeURIComponent\(result\.manageToken\)\}`/);
+    expect(bookingFlow).toContain('Copiar enlace');
+  });
+
+  it('tokens dorado/beige: definidos una vez, usados en la pública y con contraste AA donde llevan texto', () => {
+    const css = readFileSync(join(ROOT, 'src', 'index.css'), 'utf8');
+    const ui = readFileSync(join(ROOT, 'src', 'components', 'ui.tsx'), 'utf8');
+    const token = (nombre: string): string => {
+      const encontrados = [...css.matchAll(new RegExp(`--color-${nombre}:(#[0-9a-f]{6})`, 'g'))];
+      expect(encontrados, `--color-${nombre} debe definirse una sola vez en @theme`).toHaveLength(1);
+      return encontrados[0][1];
+    };
+    const gold = token('gold-soft');
+    const beige = token('beige');
+    const ink = token('ink');
+    expect(gold).toBe('#c9a86a');
+    expect(beige).toBe('#f5efe6');
+    // La línea dorada del hero usa el mismo hex del token, no un dorado
+    // distinto suelto; y los tokens se usan de verdad en la pública.
+    expect(publicApp).toContain(`.site-gold-line{background:linear-gradient(90deg,transparent,${gold},transparent)}`);
+    expect((publicApp.match(/gold-soft/g) ?? []).length).toBeGreaterThanOrEqual(5);
+    expect((publicApp.match(/tone="gold"/g) ?? []).length).toBeGreaterThanOrEqual(3);
+    expect(publicApp).toContain('variant="gold"');
+    expect(publicApp).toContain('bg-beige/50'); // footer
+    // Dorado/beige son fondo/decoración, nunca color de texto en la pública
+    // (gold-soft sobre blanco da ~2.3:1, insuficiente para texto).
+    const hits = scan([
+      { label: 'dorado/beige como texto', re: /\btext-(gold-soft|beige)\b/, hard: true },
+    ]);
+    expect(hits, `gold-soft/beige no van como color de texto:\n${fmt(hits)}`).toEqual([]);
+    // Donde el dorado/beige sí lleva texto (ui.tsx), el par es AA ≥4.5:1.
+    const luminancia = (hex: string): number => {
+      const [r, g, b] = [1, 3, 5].map((i) => {
+        const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    const contraste = (a: string, b: string): number => {
+      const [hi, lo] = [luminancia(a), luminancia(b)].sort((x, y) => y - x);
+      return (hi + 0.05) / (lo + 0.05);
+    };
+    const mezcla = (fg: string, bg: string, alfa: number): string =>
+      `#${[1, 3, 5].map((i) => Math.round(
+        parseInt(fg.slice(i, i + 2), 16) * alfa
+        + parseInt(bg.slice(i, i + 2), 16) * (1 - alfa),
+      ).toString(16).padStart(2, '0')).join('')}`;
+    const badgeGold = ui.match(/gold: 'bg-\[(#[0-9a-f]{6})\] text-\[(#[0-9a-f]{6})\]/);
+    expect(badgeGold, 'Badge gold de ui.tsx con fondo/texto hex').not.toBeNull();
+    expect(contraste(badgeGold![2], badgeGold![1])).toBeGreaterThanOrEqual(4.5);
+    const botonGold = ui.match(/gold: 'bg-gold-soft text-\[(#[0-9a-f]{6})\]/);
+    expect(botonGold, 'Button gold de ui.tsx sobre el token gold-soft').not.toBeNull();
+    expect(contraste(botonGold![1], gold)).toBeGreaterThanOrEqual(4.5);
+    expect(ui).toContain("beige: 'bg-beige text-ink/70");
+    expect(contraste(mezcla(ink, beige, 0.7), beige)).toBeGreaterThanOrEqual(4.5);
+    // Y el token dorado a secas no alcanza ni 3:1 sobre blanco: por eso la
+    // regla de arriba (decoración/fondo con texto oscuro, nunca texto).
+    expect(contraste(gold, '#ffffff')).toBeLessThan(3);
   });
 });

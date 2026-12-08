@@ -6,7 +6,7 @@
 // 2) Botones muertos evidentes: todo <button>/<Button> (fuera de la
 //    definición en components/ui) trae onClick o type="submit", sin
 //    href="#"/""/javascript:, y las anclas del nav público tienen sección.
-// 3) WhatsApp solo como contacto visible wa.me/529565091964 fuera de
+// 3) WhatsApp solo como contacto visible wa.me/19565091964 fuera de
 //    src/worker (migraciones, public, index.html, wrangler,
 //    package.json) y sin WhatsApp Cloud API ni canal/automatización en
 //    ninguna superficie viva (src/worker incluidos).
@@ -40,8 +40,10 @@
 //    de su ausencia); configured = puede operar en los 4 motores
 //    (Messenger/Resend/DeepSeek/Google) con techo
 //    configured_not_verified, cero salidas en demo/contradicción aun
-//    con credenciales y única excepción Turnstile siteverify si hay
-//    secret; IA apagada por defecto con modelo deepseek-flash.
+//    con credenciales y única excepción Turnstile siteverify (solo
+//    demo explícito sin llaves lo omite; fuera de demo sin ambas
+//    llaves la escritura pública es 503 fail-closed); IA apagada por
+//    defecto con modelo deepseek-flash.
 // 7) Runtime del Worker único (worker/index.ts importado de verdad):
 //    health 200/503 con bindings utilizables, env desconocido sin eco,
 //    demo fail-closed, no-store/nosniff en API y errores, 404 JSON en
@@ -358,9 +360,9 @@ describe('QA cierre: botones y anclas muertos evidentes', () => {
 // Único enlace permitido: contacto humano visible confirmado por Pandito
 // (956 509 1964). No es canal de avisos ni automatización: eso sigue
 // solo por Messenger/correo, sin WhatsApp Cloud API.
-const WA_CONTACT = '529565091964';
+const WA_CONTACT = '19565091964';
 
-describe('QA cierre: WhatsApp solo contacto wa.me/529565091964, sin Cloud API/canal', () => {
+describe('QA cierre: WhatsApp solo contacto wa.me/19565091964, sin Cloud API/canal', () => {
   const surfaces = [
     ...walk(join(ROOT, 'migrations'), ['.sql']),
     ...walk(join(ROOT, 'public'), ['.html', '.js', '.webmanifest']),
@@ -398,7 +400,7 @@ describe('QA cierre: WhatsApp solo contacto wa.me/529565091964, sin Cloud API/ca
     // Contacto visible (teléfono/número/whatsappUrl) o exclusión expresa
     // (sin/no/nunca/ni canal...). Una mención como canal, automatización
     // o servicio de envío no trae ese vocabulario y cae aquí.
-    const allowed = /\b(sin|no|nunca|jam[áa]s|fuera|prohibid\w*)\b|\bni\s+(canal|automatizaci)|contacto|tel[ée]fono|llamar|escribir|publicable|confirmad\w*|editable|humano|visible|956 509 1964|529565091964|whatsappUrl/i;
+    const allowed = /\b(sin|no|nunca|jam[áa]s|fuera|prohibid\w*)\b|\bni\s+(canal|automatizaci)|contacto|tel[ée]fono|llamar|escribir|publicable|confirmad\w*|editable|humano|visible|956 509 1964|19565091964|whatsappUrl/i;
     const hits: string[] = [];
     for (const f of surfaces) {
       const text = readFileSync(f, 'utf8');
@@ -953,14 +955,21 @@ describe('QA cierre: automations, despacho inmediato y demo fail-closed', () => 
     const google = read('worker/integrations/google-calendar.ts');
     expect(google).toContain('function externalCallsBlocked(env: IntegrationEnv): boolean');
     expect(google).toContain('if (conn && !blocked) {');
-    // Única salida permitida en demo: Turnstile siteverify, y solo si
-    // hay secret (sin secret se omite; con secret sin token válido no
-    // se reserva). Es además el ÚNICO fetch de la ruta pública: un
-    // fetch nuevo ahí debe justificar su guarda demo aquí.
+    // Única salida permitida en demo: Turnstile siteverify. Solo el
+    // demo explícito sin llaves lo omite; fuera de demo (producción,
+    // env ausente/no estándar/contradictorio) es obligatorio y sin
+    // ambas llaves utilizables la escritura es 503 fail-closed
+    // (turnstile_not_configured/misconfigured), nunca una omisión
+    // silenciosa por falta de secret. Es además el ÚNICO fetch de la
+    // ruta pública: un fetch nuevo ahí debe justificar su guarda aquí.
     const pub = read('worker/routes/public.ts');
     const pubFetches = [...pub.matchAll(/\bfetch\(\s*'([^']+)'/g)].map((m) => m[1]);
     expect(pubFetches).toEqual(['https://challenges.cloudflare.com/turnstile/v0/siteverify']);
-    expect(pub).toMatch(/const secret = c\.env\.TURNSTILE_SECRET_KEY\?\.trim\(\);\s*\n\s*if \(!secret\) return;/);
+    expect(pub).toContain('const blocker = getTurnstileBlocker(c.env);');
+    expect(pub).toMatch(/throw new BookingError\(\s*\n\s*503,\s*\n\s*blocker,/);
+    expect(pub).toContain('if (!isTurnstileRequired(c.env)) return;');
+    // El fail-open viejo (sin secret se omite) no debe resucitar.
+    expect(pub).not.toMatch(/const secret = c\.env\.TURNSTILE_SECRET_KEY\?\.trim\(\);\s*\n\s*if \(!secret\) return;/);
     expect(pub).toContain("'turnstile_required'");
     // Turnstile configured no lleva freno demo a propósito (excepción):
     // secret + site key presentes = puede verificar, techo sin verificar.

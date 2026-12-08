@@ -371,7 +371,7 @@ describe('saneo de manage token', () => {
     expect(notifications).not.toContain('replyTo,');
     expect(notifications).not.toContain('const replyTo');
     // Copy honesto: ningún default usa {{manage_url}} ni promete gestionar
-    // con el enlace genérico; deriva al enlace seguro recibido al reservar
+    // con el enlace genérico; deriva al enlace seguro más reciente
     // y {{booking_url}} solo sirve para agendar otra cita.
     for (const [key, tpl] of Object.entries(DEFAULT_TEMPLATES)) {
       expect(tpl.subject, `${key}: subject con manage_url`).not.toContain('{{manage_url}}');
@@ -381,13 +381,13 @@ describe('saneo de manage token', () => {
       );
     }
     expect(DEFAULT_TEMPLATES.appointment_confirmation.body).toContain(
-      'enlace seguro que recibiste al reservar',
+      'tu enlace seguro más reciente',
     );
     expect(DEFAULT_TEMPLATES.appointment_confirmation.body).toContain(
       'Para agendar otra cita: {{booking_url}}',
     );
     expect(DEFAULT_TEMPLATES.appointment_reminder.body).toContain(
-      'enlace seguro que recibiste al reservar',
+      'tu enlace seguro más reciente',
     );
     expect(DEFAULT_TEMPLATES.appointment_reminder.body).toContain(
       'Para agendar otra cita: {{booking_url}}',
@@ -1173,6 +1173,398 @@ describe('procesador: cierre — canal WhatsApp y URL en variable del payload', 
     const body = JSON.parse(init.body as string) as Record<string, string>;
     expect(body.text).not.toContain('phishing.test');
     expect(body.text).not.toContain('SECRETO');
+    expect(body).not.toHaveProperty('reply_to');
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* QA adicional: enlace seguro, dedupe, demo y plantilla cálida       */
+/* ------------------------------------------------------------------ */
+
+describe('QA enlace seguro / dedupe / demo cero envíos / plantilla cálida', () => {
+  it('correo: {{manage_url}} es referencia honesta y el único enlace clicable lo genera el servidor', async () => {
+    const fetchMock = mockSendFetch();
+    const job = makeJob({
+      payload_json: JSON.stringify({
+        kind: 'confirmation',
+        startsAt: STARTS,
+        patient_name: 'Ana https://phishing.test/manage/SECRETO-A',
+        manage_url: 'https://phishing.test/manage/SECRETO-B',
+        booking_url: 'https://phishing.test/reservar',
+        nota: 'respaldo %2Fmanage%2FSECRETO-C',
+        nested: { secure_link: 'https://phishing.test/manage/SECRETO-D' },
+      }),
+    });
+    const { db } = makeDb({
+      jobs: [job],
+      tenant: { slug: 'clinica ejemplo', timezone: 'America/Mexico_City' },
+      templateRow: {
+        subject: 'Hola {{patient_name}} · {{appointment_code}}',
+        body:
+          'Hola {{patient_name}}, para cancelar o reagendar usa ' +
+          '{{manage_url}}. Para agendar otra cita: {{booking_url}}',
+        is_active: 1,
+      },
+    });
+
+    const summary = await processNotificationJobs(
+      procEnv(db, { APP_BASE_URL: 'https://clinica.example///' }),
+      NOW,
+    );
+
+    expect(summary).toMatchObject({ sent: 1, failed: 0 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(init.body as string) as Record<string, string>;
+    expect(body.subject).toBe('Hola Ana Ficha · PM-ABC123');
+    expect(body.text).toContain(
+      'usa el enlace seguro de tu comprobante de reserva',
+    );
+    expect(body.text).toContain(
+      'https://clinica.example/?reservar=1&tenant=clinica+ejemplo',
+    );
+    // Ni el token personal ni un enlace del payload se convierten en URL
+    // del correo: solo viaja el booking_url público generado por servidor.
+    expect(body.text.match(/https?:\/\//g)).toHaveLength(1);
+    expect(JSON.stringify(body)).not.toContain('/manage/');
+    expect(JSON.stringify(body)).not.toContain('phishing.test');
+    expect(JSON.stringify(body)).not.toContain('SECRETO');
+    expect(body).not.toHaveProperty('html');
+    expect(body).not.toHaveProperty('reply_to');
+  });
+
+  it('dedupe al encolar: misma clave normalizada no crea otro job; otro tenant sí es otro aviso', async () => {
+    const stored = new Map<string, string>();
+    const calls: { sql: string; binds: unknown[] }[] = [];
+    const db = {
+      prepare(sql: string) {
+        let binds: unknown[] = [];
+        const stmt = {
+          bind(...b: unknown[]) {
+            binds = b;
+            return stmt;
+          },
+          async run() {
+            calls.push({ sql, binds });
+            // Simula el UNIQUE + ON CONFLICT(idempotency_key) DO NOTHING.
+            const key = String(binds[10]);
+            if (stored.has(key)) return { meta: { changes: 0 } };
+            stored.set(key, String(binds[7]));
+            return { meta: { changes: 1 } };
+          },
+        };
+        return stmt;
+      },
+    } as unknown as D1Database;
+    const env = { DB: db } as IntegrationEnv;
+    const base = {
+      tenantId: 'tenant-1',
+      templateKey: 'appointment_confirmation',
+      channel: 'email' as const,
+      recipient: 'ana@correo.mx',
+      scheduledAt: NOW.toISOString(),
+      idempotencyKey: 'job-dedupe',
+      payload: { kind: 'confirmation', manage_url: 'https://x.test/manage/SECRETO' },
+    };
+
+    const first = await enqueueNotification(env, base);
+    const duplicate = await enqueueNotification(env, {
+      ...base,
+      tenantId: ' tenant-1 ',
+      recipient: ' ana@correo.mx ',
+      idempotencyKey: ' job-dedupe ',
+    });
+    const alreadyNamespaced = await enqueueNotification(env, {
+      ...base,
+      idempotencyKey: 'tenant-1:job-dedupe',
+    });
+    const otherTenant = await enqueueNotification(env, {
+      ...base,
+      tenantId: 'tenant-2',
+    });
+
+    expect(first).toEqual({ created: true, idempotencyKey: 'tenant-1:job-dedupe' });
+    expect(duplicate).toEqual({
+      created: false,
+      idempotencyKey: 'tenant-1:job-dedupe',
+    });
+    expect(alreadyNamespaced).toEqual({
+      created: false,
+      idempotencyKey: 'tenant-1:job-dedupe',
+    });
+    expect(otherTenant).toEqual({
+      created: true,
+      idempotencyKey: 'tenant-2:job-dedupe',
+    });
+    expect([...stored.keys()].sort()).toEqual([
+      'tenant-1:job-dedupe',
+      'tenant-2:job-dedupe',
+    ]);
+    expect(stored.get('tenant-1:job-dedupe')).not.toContain('SECRETO');
+    expect(calls).toHaveLength(4);
+    expect(
+      calls.every((c) => c.sql.includes('ON CONFLICT(idempotency_key) DO NOTHING')),
+    ).toBe(true);
+  });
+
+  it('dedupeJobs: recorta claves, cae a dedupe_key si idempotency viene corrupta y no colisiona sin clave', () => {
+    type DedupeJob = {
+      id: number;
+      idempotency_key?: string | null;
+      dedupe_key?: string | null;
+      dedupeKey?: string | null;
+    };
+    const jobs = [
+      { id: 1, idempotency_key: ' clave-1 ' },
+      { id: 2, idempotency_key: 'clave-1' },
+      { id: 3, idempotency_key: 123, dedupe_key: ' respaldo ' },
+      { id: 4, idempotency_key: '', dedupeKey: 'respaldo' },
+      { id: 5, idempotency_key: null, dedupe_key: '   ' },
+      { id: 6, idempotency_key: null, dedupe_key: '  ' },
+      null,
+    ] as unknown as DedupeJob[];
+
+    const { kept, duplicates } = dedupeJobs(jobs);
+    expect(kept.map((j) => j.id)).toEqual([1, 3, 5, 6]);
+    expect(duplicates.map((j) => j.id)).toEqual([2, 4]);
+  });
+
+  it('demo con credenciales válidas: correo + Messenger quedan test_logged y hay cero fetch', async () => {
+    const fetchMock = mockSendFetch();
+    const messengerJob = makeJob({
+      id: 'job-messenger-demo',
+      channel: 'messenger',
+      recipient: '1234567890123456',
+      idempotency_key: 'appt-1:confirmation:messenger:demo',
+    });
+    const { db, logs, finishes } = makeDb({
+      jobs: [makeJob(), messengerJob],
+      state: makeState({ patient_psid: '1234567890123456' }),
+      inbound: { at: new Date(NOW.getTime() - 60_000).toISOString() },
+    });
+    const env = procEnv(db, {
+      APP_ENV: 'demo',
+      DEMO_MODE: 'true',
+      META_PAGE_ACCESS_TOKEN: 'token-falso-messenger',
+    });
+
+    // Aunque Resend tenga key + remitente válidos, demo no se reporta
+    // como configurado para envío real.
+    expect(isResendConfigured(env)).toBe(false);
+    const summary = await processNotificationJobs(env, NOW);
+
+    expect(summary).toMatchObject({
+      processed: 2,
+      sent: 0,
+      testLogged: 2,
+      failed: 0,
+      fallbackEmail: 0,
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(logs.map((log) => log[9])).toEqual(['demo', 'demo']);
+    expect(logs.map((log) => log[11])).toEqual([null, null]);
+    expect(finishes.map((finish) => finish[0])).toEqual(['failed', 'failed']);
+    expect(finishes.map((finish) => finish[4])).toEqual([null, null]);
+    expect(finishes.every((finish) => String(finish[3]).includes('NO enviado'))).toBe(
+      true,
+    );
+
+    // Señales contradictorias también son fail-closed: cero salidas.
+    const contradictory = makeDb({});
+    const contradictorySummary = await processNotificationJobs(
+      procEnv(contradictory.db, { APP_ENV: 'production', DEMO_MODE: 'true' }),
+      NOW,
+    );
+    expect(contradictorySummary).toMatchObject({ sent: 0, testLogged: 1 });
+    expect(String(contradictory.logs[0][10])).toContain('contradictorias');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Ni siquiera el fallback Messenger -> correo sale en demo.
+    const fallbackJob = makeJob({
+      channel: 'messenger',
+      recipient: '4771234567',
+      payload_json: JSON.stringify({
+        kind: 'confirmation',
+        startsAt: STARTS,
+        messengerPsidPending: true,
+      }),
+      idempotency_key: 'appt-1:confirmation:messenger:demo-fallback',
+    });
+    const fallback = makeDb({
+      jobs: [fallbackJob],
+      state: makeState({ notify_channel: 'messenger' }),
+    });
+    const fallbackSummary = await processNotificationJobs(
+      procEnv(fallback.db, { APP_ENV: 'demo', DEMO_MODE: 'true' }),
+      NOW,
+    );
+    expect(fallbackSummary).toMatchObject({
+      sent: 0,
+      testLogged: 1,
+      fallbackEmail: 1,
+    });
+    expect(fallback.logs[0][5]).toBe('email');
+    expect(fallback.logs[0][6]).toBe('nueva@correo.mx');
+    expect(fallback.logs[0][9]).toBe('demo');
+    expect(fallback.logs[0][11]).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('plantillas default: tono cálido en tú, saludo personal y variables administrativas completas', () => {
+    const vars = {
+      patient_name: 'María Fernanda',
+      service_name: 'Chequeo ginecológico',
+      doctor_name: 'Dra. Ejemplo',
+      clinic_name: 'Consultorio Ejemplo',
+      date: 'miércoles 6 de enero',
+      time: '4:40 p.m.',
+      code: 'PM-ABC123',
+      manage_url: 'el enlace seguro de tu comprobante de reserva',
+      booking_url: 'https://clinica.example/?reservar=1&tenant=clinica-1',
+    };
+    const rendered = Object.fromEntries(
+      Object.entries(DEFAULT_TEMPLATES).map(([key, tpl]) => [
+        key,
+        {
+          subject: renderTemplate(tpl.subject, vars),
+          body: renderTemplate(tpl.body, vars),
+        },
+      ]),
+    );
+
+    // Solo variables que el procesador siempre provee o respalda: una
+    // variable opcional de contacto en un default bloquearía el aviso
+    // completo por `missing` en consultorios sin ese dato cargado.
+    const guaranteedVars = new Set([
+      'patient_name',
+      'service_name',
+      'doctor_name',
+      'clinic_name',
+      'date',
+      'time',
+      'code',
+      'booking_url',
+    ]);
+    for (const [key, tpl] of Object.entries(rendered)) {
+      expect(tpl.subject.missing, `${key}: subject incompleto`).toEqual([]);
+      expect(tpl.body.missing, `${key}: body incompleto`).toEqual([]);
+      expect(tpl.body.text, `${key}: saludo cálido`).toMatch(
+        /^Hola María Fernanda,/,
+      );
+      expect(tpl.body.text, `${key}: sin placeholders`).not.toMatch(/\{\{/);
+      expect(tpl.body.text, `${key}: sin tono frío ni datos clínicos`).not.toMatch(
+        /Estimada paciente|Gestiona tu cita aquí|diagnóstico|resultados|tratamiento/i,
+      );
+      // Cálido sin inventar políticas del consultorio.
+      expect(tpl.body.text, `${key}: sin políticas inventadas`).not.toMatch(
+        /llega .*minutos antes|ayuno|trae tus documentos|costo por cancelar|penalizaci/i,
+      );
+      const placeholders = [
+        ...`${DEFAULT_TEMPLATES[key].subject} ${DEFAULT_TEMPLATES[key].body}`.matchAll(
+          /\{\{\s*([a-z_]+)\s*\}\}/g,
+        ),
+      ].map((match) => match[1]);
+      expect(
+        placeholders.every((name) => guaranteedVars.has(name)),
+        `${key}: variables no garantizadas ${placeholders.join(',')}`,
+      ).toBe(true);
+    }
+
+    expect(rendered.appointment_confirmation.subject.text).toBe(
+      '¡Listo! Tu cita quedó reservada · PM-ABC123',
+    );
+    expect(rendered.appointment_confirmation.body.text).toBe(
+      'Hola María Fernanda, ¡qué gusto saludarte! Tu cita de Chequeo ' +
+        'ginecológico con Dra. Ejemplo quedó reservada para el miércoles 6 ' +
+        'de enero a las 4:40 p.m. en Consultorio Ejemplo. Tu folio es ' +
+        'PM-ABC123. Te esperamos con gusto. Si necesitas cancelar o ' +
+        'reagendar, usa tu enlace seguro más reciente; si no lo tienes a ' +
+        'la mano, no te preocupes: el consultorio te ayuda ' +
+        'con tu folio. Para agendar otra cita: ' +
+        'https://clinica.example/?reservar=1&tenant=clinica-1',
+    );
+    expect(rendered.appointment_reminder.subject.text).toBe(
+      'Recordatorio amable de tu cita · PM-ABC123',
+    );
+    expect(rendered.appointment_reminder.body.text).toContain(
+      'esperamos que estés muy bien. Te recordamos con gusto tu cita de ' +
+        'Chequeo ginecológico con Dra. Ejemplo el miércoles 6 de enero',
+    );
+    expect(rendered.appointment_reminder.body.text).toContain(
+      'Si necesitas cancelar o reagendar',
+    );
+    expect(rendered.appointment_reminder.body.text).toContain(
+      'si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio',
+    );
+    expect(rendered.appointment_rescheduled.subject.text).toBe(
+      'Tu cita tiene un nuevo horario · PM-ABC123',
+    );
+    expect(rendered.appointment_rescheduled.body.text).toContain(
+      'gracias por tu paciencia. Tu cita de Chequeo ginecológico con ' +
+        'Dra. Ejemplo ahora es el miércoles 6 de enero',
+    );
+    expect(rendered.appointment_cancelled.body.text).toContain(
+      'lamentamos avisarte que tu cita del miércoles 6 de enero a las ' +
+        '4:40 p.m. en Consultorio Ejemplo (folio PM-ABC123) fue cancelada',
+    );
+    expect(rendered.appointment_cancelled.body.text).toContain(
+      'Esperamos verte pronto; cuando quieras, puedes agendar de nuevo aquí:',
+    );
+    expect(rendered.waitlist_available.subject.text).toBe(
+      'Se liberó un espacio — Consultorio Ejemplo',
+    );
+    expect(rendered.waitlist_available.body.text).toContain(
+      'se liberó un espacio para Chequeo ginecológico en Consultorio Ejemplo',
+    );
+    expect(rendered.waitlist_available.body.text).toContain('Si te conviene');
+  });
+
+  it('variables de correo: alias y contacto salen de la ficha actual, no del payload viejo', async () => {
+    const fetchMock = mockSendFetch();
+    const job = makeJob({
+      payload_json: JSON.stringify({
+        kind: 'confirmation',
+        startsAt: STARTS,
+        patient_name: 'Nombre Viejo',
+        service_name: 'Servicio Viejo',
+        clinic_name: 'Clínica Vieja',
+        clinic_phone: '000 000 0000',
+        code: 'PM-VIEJO',
+        date: 'fecha vieja',
+        time: 'hora vieja',
+      }),
+    });
+    const { db } = makeDb({
+      jobs: [job],
+      templateRow: {
+        subject: 'Tu cita {{appointment_code}} · {{appointment_date}}',
+        body:
+          'Hola {{patient_name}}, {{service_name}} con {{doctor_name}} el ' +
+          '{{appointment_date}} a las {{appointment_time}} en {{clinic_name}}, ' +
+          '{{clinic_address}}. Teléfono {{clinic_phone}}; correo ' +
+          '{{clinic_email}}. Folio {{appointment_code}}.',
+        is_active: 1,
+      },
+    });
+
+    const summary = await processNotificationJobs(procEnv(db), NOW);
+
+    expect(summary).toMatchObject({ sent: 1, failed: 0 });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const body = JSON.parse(init.body as string) as Record<string, string>;
+    expect(body.subject).toContain('Tu cita PM-ABC123');
+    expect(body.subject).toContain('6 de enero de 2027');
+    expect(body.text).toContain('Hola Ana Ficha, Chequeo con Dra. Ejemplo');
+    expect(body.text).toContain('6 de enero de 2027');
+    expect(body.text).toContain('4:40');
+    expect(body.text).toContain('Consultorio Ejemplo, Plaza Ejemplo 20');
+    expect(body.text).toContain('Teléfono 462 000 0000');
+    expect(body.text).toContain(`correo ${CONTACT}`);
+    expect(body.text).toContain('Folio PM-ABC123');
+    expect(body.text).not.toMatch(/Viejo|Vieja|PM-VIEJO|fecha vieja|hora vieja/);
+    // clinic_email puede mostrarse si la plantilla lo pide, pero sigue
+    // sin ser remitente ni reply_to.
+    expect(body.from).not.toContain(CONTACT);
     expect(body).not.toHaveProperty('reply_to');
   });
 });

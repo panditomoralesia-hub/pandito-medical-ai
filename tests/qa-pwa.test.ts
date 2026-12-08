@@ -12,17 +12,27 @@
 //    preferencia guardada o la del sistema, fondo previo al CSS y metas
 //    acordes; pública y /manage/<...> intactas. Sin CSP hoy que lo
 //    bloquee (si se añade, hará falta su hash en script-src).
-//  - Manifest completo con iconos que existen (dimensiones PNG reales).
-//  - SW: nunca cachea /api/*, /manage/<token> ni /admin; ningún
+//  - Manifest completo con iconos que existen (dimensiones PNG reales)
+//    y atajo principal de agenda honesto de demo a /?reservar=1 (sin
+//    tenant, servicio ni token en la URL); el resto de atajos apunta a
+//    anclas públicas que existen, nunca a /api, /manage ni /admin.
+//  - SW: nunca intercepta ni cachea /api/* (tampoco en navegación ni
+//    con métodos no-GET), /manage/<token> ni /admin; la navegación
+//    sensible en línea pasa de largo sin escribir en caché, la raíz con
+//    query sensible no refresca la cáscara y el atajo /?reservar=1 solo
+//    la refresca bajo la clave "/" sin query. Ningún
 //    subrecurso con query entra a caché; precache solo cáscara/assets
 //    públicos validados (admin/FullCalendar fuera); foto de la doctora
 //    no precacheada, runtime solo allowlist sin query con MIME exacto
 //    y purga ante 401/403/404/410.
 //  - Offline honesto con botón de llamada y nota de que la demo no
-//    confirma citas reales. Sin automatización ni promesa de WhatsApp:
+//    confirma citas reales: sin formulario ni guardado local/remoto,
+//    sin recarga automática al volver la señal (solo avisa) y, si ni
+//    offline.html estuviera en caché, 503 de texto plano honesto.
+//    Sin automatización ni promesa de WhatsApp:
 //    la única mención permitida es el contacto visible exacto del
 //    <noscript> de index.html («Teléfono y WhatsApp: 956 509 1964»,
-//    tel:+529565091964 o https://wa.me/529565091964); en sw/manifest/
+//    tel:+19565091964 o https://wa.me/19565091964); en sw/manifest/
 //    offline no se nombra WhatsApp ni wa.me. Igual con el correo: solo
 //    el exacto autorizado en index.html; sin prometer Messenger/
 //    Google/DeepSeek/Resend activos (no se nombran siquiera).
@@ -39,8 +49,8 @@ const swJs = read('public/sw.js');
 const manifestRaw = read('public/manifest.webmanifest');
 const manifest = JSON.parse(manifestRaw);
 const PHONE_DISPLAY = '956 509 1964';
-const PHONE_TEL = 'tel:+529565091964';
-const WHATSAPP_WA_ME = 'https://wa.me/529565091964';
+const PHONE_TEL = 'tel:+19565091964';
+const WHATSAPP_WA_ME = 'https://wa.me/19565091964';
 const EMAIL = 'ginecologiaintegralgto@gmail.com';
 // Único bloque <noscript> de index.html: ahí, y solo ahí, puede ir el
 // contacto visible autorizado (teléfono/WhatsApp y correo exactos).
@@ -318,11 +328,71 @@ describe('QA PWA: manifest completo', () => {
     expect(has('maskable', '512x512')).toBe(true);
   });
 
-  it('shortcuts same-origin con iconos existentes', () => {
-    for (const s of manifest.shortcuts ?? []) {
-      expect(s.url).toMatch(/^\/#[a-z]+$/);
-      for (const icon of s.icons ?? []) expect(publicExists(icon.src), icon.src).toBe(true);
+  it('shortcuts same-origin seguros, sin duplicados y con iconos reales', () => {
+    const shortcuts = manifest.shortcuts ?? [];
+    expect(Array.isArray(shortcuts)).toBe(true);
+    expect(shortcuts.length).toBeGreaterThanOrEqual(1);
+    expect(shortcuts.length).toBeLessThanOrEqual(4);
+    expect(new Set(shortcuts.map((s: any) => s.url)).size).toBe(shortcuts.length);
+    expect(new Set(shortcuts.map((s: any) => s.name)).size).toBe(shortcuts.length);
+    // Las anclas de atajo deben existir en la pública: un shortcut a un
+    // id inexistente es un botón muerto en la pantalla de inicio.
+    const publicApp = read('src/public/PublicApp.tsx');
+    const publicIds = new Set([...publicApp.matchAll(/\bid="([a-z0-9-]+)"/g)].map((m) => m[1]));
+    for (const s of shortcuts) {
+      expect(typeof s.name).toBe('string');
+      expect(s.name.trim().length).toBeGreaterThan(0);
+      expect(typeof s.short_name).toBe('string');
+      expect(s.short_name.trim().length).toBeGreaterThan(0);
+      expect(typeof s.description).toBe('string');
+      expect(s.description.trim().length).toBeGreaterThan(0);
+      // Solo rutas relativas dentro del scope "/": nada absoluto, nada
+      // protocol-relative y ningún destino sensible o de API.
+      expect(s.url).toMatch(/^\/(?![/\\])/);
+      const url = new URL(s.url, 'https://demo.example.test');
+      expect(url.origin).toBe('https://demo.example.test');
+      expect(url.pathname).toBe('/');
+      expect(decodeURIComponent(url.pathname)).not.toMatch(/\/(api|manage|admin)(\/|$)/i);
+      // La única query permitida en un atajo estático es el deep link de
+      // reserva; tenant/servicio/token jamás van quemados en el manifest.
+      for (const key of url.searchParams.keys()) expect(key).toBe('reservar');
+      if (url.hash) expect(publicIds.has(url.hash.slice(1)), s.url).toBe(true);
+      expect(Array.isArray(s.icons)).toBe(true);
+      expect(s.icons.length).toBeGreaterThanOrEqual(1);
+      for (const icon of s.icons) {
+        expect(publicExists(icon.src), icon.src).toBe(true);
+        if (icon.type === 'image/png' && /^\d+x\d+$/.test(icon.sizes)) {
+          const [w, h] = icon.sizes.split('x').map(Number);
+          expect(pngSize(icon.src), icon.src).toEqual({ w, h });
+        }
+      }
     }
+  });
+
+  it('atajo principal de agenda: demo honesta a /?reservar=1, sin datos quemados', () => {
+    const shortcuts = manifest.shortcuts ?? [];
+    const agenda = shortcuts.filter((s: any) => /agenda/i.test(`${s.name} ${s.short_name}`));
+    expect(agenda).toHaveLength(1);
+    // Es la acción principal de la PWA instalada: va primero.
+    expect(shortcuts[0]).toBe(agenda[0]);
+    const [shortcut] = agenda;
+    expect(shortcut.name).toMatch(/agenda/i);
+    expect(shortcut.name).toMatch(/demo/i);
+    expect(shortcut.short_name).toMatch(/agenda/i);
+    expect(shortcut.short_name).toMatch(/demo/i);
+    // Honesto en el propio atajo: disponibilidad de ejemplo y sin
+    // prometer confirmación de citas reales.
+    expect(shortcut.description).toMatch(/demo/i);
+    expect(shortcut.description).toMatch(/ejemplo/i);
+    expect(shortcut.description).toMatch(/no confirma citas reales/i);
+    // Deep link que la pública ya sabe abrir (modal de reserva), exacto:
+    // sin tenant, serviceId ni token que caduque o filtre en el manifest.
+    expect(shortcut.url).toBe('/?reservar=1');
+    const url = new URL(shortcut.url, 'https://demo.example.test');
+    expect([...url.searchParams.entries()]).toEqual([['reservar', '1']]);
+    expect(url.hash).toBe('');
+    expect(shortcut.icons).toContainEqual(
+      expect.objectContaining({ src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' }));
   });
 });
 
@@ -347,6 +417,57 @@ describe('QA PWA: offline honesto', () => {
     const refs = [...offlineHtml.matchAll(/(?:href|src)="([^"]*)"/g)].map((m) => m[1]);
     for (const ref of refs) expect(ref).toMatch(/^(\/|tel:|#|$)/);
   });
+
+  it('acciones exactas y sin formulario que capture datos sin conexión', () => {
+    const actions = [...offlineHtml.matchAll(/<a class="btn[^"]*"[^>]*href="([^"]*)"[^>]*>([^<]+)<\/a>/g)]
+      .map((m) => [m[1], m[2]]);
+    expect(actions).toEqual([
+      ['', 'Reintentar'],
+      [PHONE_TEL, `Llamar al ${PHONE_DISPLAY}`],
+      ['/', 'Ir al inicio'],
+    ]);
+    // Offline no se piden ni se guardan datos de paciente: sin form,
+    // sin campos y sin ningún mecanismo de persistencia o envío.
+    expect(offlineHtml).not.toMatch(/<form[\s>]|<input[\s>]|<textarea[\s>]|<select[\s>]/i);
+    expect(offlineHtml).not.toMatch(
+      /localStorage|sessionStorage|indexedDB|document\.cookie|fetch\s*\(|XMLHttpRequest|sendBeacon|WebSocket/i);
+  });
+
+  it('no promete cita confirmada, guardada ni envío posterior', () => {
+    expect(offlineHtml).toMatch(/no puede confirmar si una cita quedó registrada/i);
+    expect(offlineHtml).toMatch(/ni guardar cambios sin conexión/i);
+    expect(offlineHtml).not.toMatch(
+      /tu cita (quedó|está|fue) (confirmada|registrada|guardada)|cita confirmada|se (guardó|enviará|confirmará)|guardaremos|confirmaremos/i);
+  });
+
+  it('al volver la señal solo avisa: no recarga ni navega sola', () => {
+    const script = offlineHtml.match(/<script>([\s\S]*?)<\/script>/)?.[1] ?? '';
+    expect(script).toBeTruthy();
+    expect(script).not.toMatch(/location\s*\.\s*(reload|assign|replace)|location\s*=/);
+    const status = { textContent: '' };
+    let onlineHandler: (() => void) | undefined;
+    let reloads = 0;
+    const ctx = vm.createContext({
+      addEventListener: (type: string, fn: () => void) => {
+        expect(type).toBe('online');
+        onlineHandler = fn;
+      },
+      document: {
+        getElementById: (id: string) => {
+          expect(id).toBe('status');
+          return status;
+        },
+      },
+      location: { reload: () => { reloads += 1; } },
+    });
+    vm.runInContext(script, ctx);
+    expect(onlineHandler).toBeTypeOf('function');
+    onlineHandler?.();
+    expect(status.textContent).toMatch(/volvió la conexión/i);
+    expect(status.textContent).toMatch(/Reintentar/);
+    expect(reloads).toBe(0);
+    expect(offlineHtml).toMatch(/id="status" role="status" aria-live="polite"/);
+  });
 });
 
 describe('QA PWA: honestidad de canales en las 4 superficies', () => {
@@ -364,7 +485,7 @@ describe('QA PWA: honestidad de canales en las 4 superficies', () => {
     expect(indexHtml.match(/<noscript>/gi)).toHaveLength(1);
     expect(noscriptHtml.match(/whatsapp/gi)).toHaveLength(1);
     const exactContact =
-      /Teléfono y WhatsApp: <a href="(?:tel:\+529565091964|https:\/\/wa\.me\/529565091964)">956 509 1964<\/a>/;
+      /Teléfono y WhatsApp: <a href="(?:tel:\+19565091964|https:\/\/wa\.me\/19565091964)">956 509 1964<\/a>/;
     expect(noscriptHtml).toMatch(exactContact);
     // Fuera de ese snippet no queda mención alguna en el noscript (ni
     // otro número, ni agenda/respuesta automática por WhatsApp)...
@@ -561,6 +682,62 @@ describe('QA PWA: service worker (comportamiento)', () => {
     }
   });
 
+  it('/api no se intercepta en navegación, subrecurso ni métodos de escritura', async () => {
+    let fetchCalls = 0;
+    const sw = loadSw((path) => {
+      fetchCalls += 1;
+      return shellFetch(path);
+    });
+    const urls = [
+      '/api/public/site?tenant=demo',
+      '/api/admin/appointments',
+      '/API/admin/appointments',
+      '/%61pi/admin/appointments',
+      '/api%2fadmin%2fappointments',
+      '/api',
+    ];
+    for (const url of urls) {
+      for (const mode of ['navigate', 'cors']) {
+        const { event, settle } = sw.dispatchFetch(url, { mode });
+        expect(event.response, `${mode} ${url}`).toBeUndefined();
+        await settle();
+      }
+    }
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      const { event, settle } = sw.dispatchFetch('/api/public/bookings', { method });
+      expect(event.response, method).toBeUndefined();
+      await settle();
+    }
+    // Ni siquiera llama a fetch por su cuenta: la petición sigue a red
+    // directa del navegador y ninguna clave de API toca Cache Storage.
+    expect(fetchCalls).toBe(0);
+    expect(sw.allKeys()).toEqual([]);
+  });
+
+  it('navegación sensible en línea pasa de largo y nunca se cachea', async () => {
+    const sw = loadSw(() => fakeRes({
+      ct: 'text/html; charset=utf-8',
+      body: '<h1>Datos de la cita</h1>',
+      setCookie: true,
+    }));
+    for (const url of [
+      '/manage/token-secreto-123',
+      '/manage/token-secreto-123?next=/admin',
+      '/admin',
+      '/admin/agenda',
+      '/ADMIN/agenda',
+      '/%61dmin/agenda',
+      '/x/..%2fmanage%2ftoken-secreto-456',
+    ]) {
+      const { event, settle } = sw.dispatchFetch(url, { mode: 'navigate' });
+      const res = await event.response;
+      expect(res.status, url).toBe(200);
+      expect(await res.text(), url).toContain('Datos de la cita');
+      await settle();
+      expect(sw.allKeys(), url).toEqual([]);
+    }
+  });
+
   it('ningún subrecurso con query se intercepta ni entra a caché', async () => {
     const sw = loadSw(shellFetch);
     for (const url of ['/assets/index-eee.js?token=abc', '/assets/index-eee.js?utm=x',
@@ -600,6 +777,96 @@ describe('QA PWA: service worker (comportamiento)', () => {
     expect(keys).toContain('/assets/index-eee.js');
     expect(keys.some((k) => /adminapp|fullcalendar|agenda|dashboard|patients/i.test(k))).toBe(false);
     expect(keys.some((k) => k.includes('utm'))).toBe(false);
+  });
+
+  it('raíz con query sensible no refresca la cáscara ni guarda la query', async () => {
+    const oldShell = '<!doctype html><html><body><div id="root">vieja</div></body></html>';
+    for (const query of [
+      'token=secreto',
+      'manageToken=secreto',
+      'access_token=secreto',
+      'code=secreto',
+      'sessionId=secreto',
+      'api_key=secreto',
+    ]) {
+      const sw = loadSw(shellFetch);
+      const statik = await sw.openCache('pandito-medical-static-v6');
+      await statik.put('/', fakeRes({ ct: 'text/html', body: oldShell }));
+      const { event, settle } = sw.dispatchFetch(`/?${query}`, { mode: 'navigate' });
+      expect((await event.response).status, query).toBe(200);
+      await settle();
+      // La respuesta de red se entrega, pero la pareja cacheada queda
+      // intacta y ninguna clave contiene la query ni su valor.
+      expect(sw.allKeys(), query).toEqual([`${ORIGIN}/`]);
+      expect(await (await statik.match('/')).text(), query).toContain('vieja');
+    }
+  });
+
+  it('atajo de agenda /?reservar=1 refresca solo la cáscara "/" sin query', async () => {
+    const agenda = (manifest.shortcuts ?? []).find((s: any) => /agenda/i.test(s.name));
+    expect(agenda?.url).toBe('/?reservar=1');
+    const sw = loadSw(shellFetch);
+    const { event, settle } = sw.dispatchFetch(agenda.url, { mode: 'navigate' });
+    expect((await event.response).status).toBe(200);
+    await settle();
+    const keys = sw.allKeys().map((k) => new URL(k).pathname + new URL(k).search);
+    expect(keys).toContain('/');
+    expect(keys).toContain('/assets/index-eee.js');
+    expect(keys.some((k) => k.includes('reservar') || k.includes('?'))).toBe(false);
+    expect(keys.some((k) => /adminapp|fullcalendar|agenda|dashboard|patients/i.test(k))).toBe(false);
+  });
+
+  it('atajo de agenda sin red: cáscara si existe, offline honesto si no, sin guardar query', async () => {
+    const agenda = (manifest.shortcuts ?? []).find((s: any) => /agenda/i.test(s.name));
+    expect(agenda?.url).toBe('/?reservar=1');
+
+    const conCascara = loadSw(() => { throw new Error('sin red'); });
+    const statik = await conCascara.openCache('pandito-medical-static-v6');
+    await statik.put('/', fakeRes({ ct: 'text/html', body: SHELL }));
+    await statik.put('/offline.html', fakeRes({ ct: 'text/html', body: OFFLINE_BODY }));
+    const r1 = conCascara.dispatchFetch(agenda.url, { mode: 'navigate' });
+    expect(await (await r1.event.response).text()).toContain('id="root"');
+    await r1.settle();
+    expect(conCascara.allKeys().join(' ')).not.toContain('reservar');
+
+    const sinCascara = loadSw(() => { throw new Error('sin red'); });
+    const statik2 = await sinCascara.openCache('pandito-medical-static-v6');
+    await statik2.put('/offline.html', fakeRes({ ct: 'text/html', body: OFFLINE_BODY }));
+    const r2 = sinCascara.dispatchFetch(agenda.url, { mode: 'navigate' });
+    expect(await (await r2.event.response).text()).toContain('Estás sin conexión');
+    await r2.settle();
+    expect(sinCascara.allKeys().join(' ')).not.toContain('reservar');
+  });
+
+  it('sin red y sin offline.html en caché: 503 de texto honesto, nunca la app fingida', async () => {
+    for (const url of ['/', '/?reservar=1', '/manage/token-secreto-123', '/admin/agenda']) {
+      const sw = loadSw(() => { throw new Error('sin red'); });
+      const { event, settle } = sw.dispatchFetch(url, { mode: 'navigate' });
+      const res = await event.response;
+      expect(res.status, url).toBe(503);
+      expect(res.headers.get('content-type'), url).toMatch(/^text\/plain/);
+      const body = await res.text();
+      expect(body, url).toMatch(/sin conexión/i);
+      expect(body, url).not.toContain('id="root"');
+      await settle();
+      expect(sw.allKeys(), url).toEqual([]);
+    }
+  });
+
+  it('público con Set-Cookie o redirección no entra a caché runtime ni de assets', async () => {
+    for (const opts of [{ setCookie: true }, { redirected: true }]) {
+      const icon = loadSw(() => fakeRes({ ct: 'image/png', body: 'img', ...opts }));
+      const r1 = icon.dispatchFetch('/icons/icon-192.png');
+      expect((await r1.event.response).status).toBe(200);
+      await r1.settle();
+      expect(icon.allKeys(), JSON.stringify(opts)).toEqual([]);
+
+      const asset = loadSw(() => fakeRes({ ct: 'text/javascript', body: 'x', ...opts }));
+      const r2 = asset.dispatchFetch('/assets/index-eee.js');
+      expect((await r2.event.response).status).toBe(200);
+      await r2.settle();
+      expect(asset.allKeys(), JSON.stringify(opts)).toEqual([]);
+    }
   });
 
   it('foto doctora: runtime solo allowlist sin query y con MIME exacto', async () => {

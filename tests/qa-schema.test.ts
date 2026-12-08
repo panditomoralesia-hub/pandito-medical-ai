@@ -423,8 +423,8 @@ describe('QA esquema D1 (cierre)', () => {
     for (const literal of [
       "'Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro'",
       "'956 509 1964', 'ginecologiaintegralgto@gmail.com'",
-      '"phone": "956 509 1964"', '"phoneUrl": "tel:+529565091964"',
-      '"whatsappUrl": "https://wa.me/529565091964"',
+      '"phone": "956 509 1964"', '"phoneUrl": "tel:+19565091964"',
+      '"whatsappUrl": "https://wa.me/19565091964"',
       '"email": "ginecologiaintegralgto@gmail.com"',
     ]) {
       expect(seedSql.includes(literal), `Contacto confirmado esperado: ${literal}`).toBe(true);

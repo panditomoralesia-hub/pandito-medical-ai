@@ -1767,7 +1767,7 @@ describe('automations/templates/settings de contacto', () => {
     // display inflado de separadores tampoco se publican.
     for (const value of [
       { whatsappPhone: 'no-es-telefono' },
-      { whatsappUrl: 'https://usuario:clave@wa.me/529565091964' },
+      { whatsappUrl: 'https://usuario:clave@wa.me/19565091964' },
       { phone: `956${' '.repeat(40)}509 1964` },
     ]) {
       const res = await putSite(value);
@@ -2568,7 +2568,7 @@ describe('re-auditoría admin: validación sin coerción silenciosa', () => {
       user: 'user-admin-a', method: 'PUT',
       body: {
         value: {
-          phone: '956 509 1964', phoneUrl: 'tel:+529565091964',
+          phone: '956 509 1964', phoneUrl: 'tel:+19565091964',
           email: 'ginecologiaintegralgto@gmail.com',
         },
       },

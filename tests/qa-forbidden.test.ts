@@ -3,7 +3,7 @@
 // webhook, canal de notificaciones, variables WHATSAPP_*), Calendly,
 // ManyChat, GoHighLevel, Make/Zapier/n8n como motor. EXCEPCIÓN autorizada
 // por Pandito (2026-12-07): teléfono/WhatsApp 956 509 1964 SOLO como
-// contacto visible humano (tel:/https://wa.me/529565091964; en
+// contacto visible humano (tel:/https://wa.me/19565091964; en
 // SiteEditor ese contacto es editable y whatsappUrl se sincroniza del
 // teléfono editado, vacío = ''); la automatización sigue solo por
 // Messenger + correo Resend. Google Calendar: SOLO espejo opcional
@@ -48,13 +48,17 @@ describe('QA servicios prohibidos', () => {
     expect(codeFiles.length, 'Aún no hay código de agentes en src/ y worker/').toBeGreaterThan(2);
   });
 
-  it('WhatsApp solo contacto visible (default wa.me/529565091964; editable en SiteEditor), sin literal no autorizado', () => {
+  it('WhatsApp solo contacto visible (default wa.me/19565091964; editable en SiteEditor), sin literal no autorizado', () => {
     // Contacto visible sí existe: fallback confirmado + enlace wa.me en el
     // front público. Si desaparece, el contacto autorizado se perdió.
     const dataTs = readFileSync(join(ROOT, 'src/public/data.ts'), 'utf8');
     const publicApp = readFileSync(join(ROOT, 'src/public/PublicApp.tsx'), 'utf8');
     expect(dataTs).toContain("export const CONFIRMED_PHONE = '956 509 1964';");
-    expect(dataTs).toMatch(/return `https:\/\/wa\.me\/\$\{local \? `52\$\{local\}` : digits\}`;/);
+    // Confirmado McAllen EE.UU.: +1 (19565091964), nunca +52; el resto
+    // de 10 dígitos sigue MX (+52) vía intlDigitsOf.
+    expect(dataTs).toContain("export const CONFIRMED_PHONE_INTL = '19565091964';");
+    expect(dataTs).toMatch(/return `https:\/\/wa\.me\/\$\{intlDigitsOf\(digitsOf\(display\)\)\}`;/);
+    expect(dataTs).toMatch(/if \(isConfirmedPhoneDigits\(digits\)\) return CONFIRMED_PHONE_INTL;/);
     expect(publicApp).toMatch(/whatsappHref\(site\.whatsapp\)/);
     // SiteEditor sincroniza el contacto VISIBLE editable al guardar:
     // whatsappUrl sale de phoneIntl, y phoneIntl SOLO puede derivarse de
@@ -62,13 +66,14 @@ describe('QA servicios prohibidos', () => {
     // (site.phone). Se aserta la cadena completa y única para que la
     // exención de abajo no sea por nombre de variable: si phoneIntl
     // pasara a venir de otro dato (paciente, plantilla, automatización)
-    // o phoneIntlDigits dejara de devolver solo dígitos MX
-    // (10 dígitos -> 52+..., 12 empezando en 52, resto null), esto falla.
+    // o phoneIntlDigits dejara de devolver solo dígitos del contacto
+    // (confirmado McAllen -> 19565091964; otro 10 dígitos -> 52+...,
+    // 12 empezando en 52, resto null), esto falla.
     // Vacío/inválido => phoneIntl null => whatsappUrl '' (sin contacto).
     const siteEditor = readFileSync(join(ROOT, 'src/admin/views/SiteEditor.tsx'), 'utf8');
     expect(siteEditor.match(/const phoneTrim = String\(site\.phone \?\? ''\)\.trim\(\);/g)).toHaveLength(1);
     expect(siteEditor.match(/const phoneIntl = phoneIntlDigits\(phoneTrim\);/g)).toHaveLength(1);
-    expect(siteEditor).toMatch(/const phoneIntlDigits = \(phone: unknown\): string \| null => \{\n {2}const digits = String\(phone \?\? ''\)\.replace\(\/\\D\/g, ''\);\n {2}if \(digits\.length === 10\) return `52\$\{digits\}`;\n {2}if \(digits\.length === 12 && digits\.startsWith\('52'\)\) return digits;\n {2}return null;\n\};/);
+    expect(siteEditor).toMatch(/const phoneIntlDigits = \(phone: unknown\): string \| null => \{\n {2}const digits = String\(phone \?\? ''\)\.replace\(\/\\D\/g, ''\);\n {2}if \(digits === '9565091964' \|\| digits === '19565091964'\) return '19565091964';\n {2}if \(digits\.length === 10\) return `52\$\{digits\}`;\n {2}if \(digits\.length === 12 && digits\.startsWith\('52'\)\) return digits;\n {2}return null;\n\};/);
     expect(siteEditor.match(/whatsappUrl: phoneIntl \? `https:\/\/wa\.me\/\$\{phoneIntl\}` : '',/g)).toHaveLength(1);
     expect(siteEditor).toContain('phone: phoneTrim,');
     expect(siteEditor).toContain('whatsapp: phoneTrim,');
@@ -83,7 +88,7 @@ describe('QA servicios prohibidos', () => {
         // Todo wa.me con número literal (también en comentarios) debe ser
         // el autorizado; otro número = contacto no autorizado/inventado.
         for (const m of line.matchAll(/wa\.me\/(\d{7,})/g)) {
-          if (m[1] !== '529565091964') hits.push(`${rel(f)}:${i + 1}: wa.me/${m[1]} no autorizado`);
+          if (m[1] !== '19565091964') hits.push(`${rel(f)}:${i + 1}: wa.me/${m[1]} no autorizado`);
         }
         // Plantillas wa.me/${...} solo en la normalización de contacto o
         // en las dos construcciones EXACTAS de contacto visible de
@@ -110,7 +115,7 @@ describe('QA servicios prohibidos', () => {
         }
       });
     }
-    expect(hits, `WhatsApp de contacto solo wa.me/529565091964:\n${hits.join('\n')}`).toEqual([]);
+    expect(hits, `WhatsApp de contacto solo wa.me/19565091964:\n${hits.join('\n')}`).toEqual([]);
   });
 
   it('sin WhatsApp Cloud API, webhook, canal ni variables WHATSAPP_*', () => {
@@ -155,7 +160,12 @@ describe('QA servicios prohibidos', () => {
       // ejecutando automationAllowsNotification, y los patrones
       // prohibidos de arriba se siguen aplicando a la línea.
       || (file === 'worker/integrations/deepseek.ts'
-        && line.trim() === "} else if (e.channel === 'whatsapp') channels = new Set();");
+        && line.trim() === "} else if (e.channel === 'whatsapp') channels = new Set();")
+      // Detector envio_no_confirmado en deepseek.ts: nombra WhatsApp solo
+      // para RECHAZAR que el modelo afirme «te mandé por WhatsApp»; no es
+      // canal ni envío. Solo ese fragmento exacto del regex en ese archivo.
+      || (file === 'worker/integrations/deepseek.ts'
+        && line.includes('(correo|mensaje|confirmacion|recordatorio|whatsapp)'));
     for (const f of codeFiles) {
       readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
         // Comentarios de exclusión no son uso funcional: p. ej.

@@ -21,8 +21,10 @@
 //   valores de secretos de env: se plantan marcadores ficticios en DB y
 //   env y se barre el cuerpo de cada respuesta.
 // - CSV de pacientes solo admin (clinic_admin/superadmin con tenant).
-// Sin datos reales, sin red (fetch espiado: debe quedar en cero), sin
-// despliegue. Los "secretos" de abajo son marcadores ficticios de prueba.
+// Sin datos reales, sin red (fetch espiado: debe quedar en cero salvo
+// el siteverify de Turnstile mockeado en la waitlist pública, única
+// salida permitida y asertada llamada a llamada), sin despliegue.
+// Los "secretos" de abajo son marcadores ficticios de prueba.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -418,6 +420,38 @@ function spyFetch() {
   const fetchSpy = vi.fn(async () => { throw new Error('red prohibida en esta auditoría'); });
   vi.stubGlobal('fetch', fetchSpy);
   return fetchSpy;
+}
+
+/**
+ * Este mundo es fuera de demo (APP_ENV='test', DEMO_MODE='false') con
+ * ambas llaves Turnstile plantadas: la escritura pública exige token
+ * y lo verifica. Mock único permitido: siteverify de Cloudflare con
+ * éxito; cada llamada queda registrada para asertar URL/token/secret
+ * y que no hubo ninguna otra salida.
+ */
+const TURNSTILE_TOKEN_AUDIT = 'token-turnstile-audit';
+function mockTurnstileSiteverify() {
+  const calls: { url: string; token: unknown; secret: unknown }[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: unknown, init?: { body?: unknown }) => {
+    const form = init?.body as FormData;
+    calls.push({
+      url: String(url),
+      token: form?.get?.('response'),
+      secret: form?.get?.('secret'),
+    });
+    return { json: async () => ({ success: true }) };
+  }));
+  return calls;
+}
+function expectSiteverifyCalls(
+  calls: { url: string; token: unknown; secret: unknown }[], count: number,
+): void {
+  expect(calls).toHaveLength(count);
+  for (const call of calls) {
+    expect(call.url).toBe('https://challenges.cloudflare.com/turnstile/v0/siteverify');
+    expect(call.token).toBe(TURNSTILE_TOKEN_AUDIT);
+    expect(call.secret).toBe('turnstile-secreto-ficticio-audit');
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1228,8 +1262,10 @@ describe('QA tenant-audit: superficie pública aislada', () => {
   });
 
   it('waitlist pública: FKs de otro tenant 404 sin insertar; la válida cae en su tenant', async () => {
-    // Sin secret de Turnstile en este mundo: la ruta no exige token.
-    const w = await makeWorld({ TURNSTILE_SECRET_KEY: undefined, TURNSTILE_SITE_KEY: undefined });
+    // Fuera de demo con ambas llaves: token mock verificado por
+    // siteverify (mock) en cada POST; sin eso sería 503 fail-closed.
+    const siteverify = mockTurnstileSiteverify();
+    const w = await makeWorld();
     const patient = { fullName: 'Espera-Publica-A', email: 'espera-publica-a@ejemplo.mx' };
     for (const [label, extra] of [
       ['servicio B', { serviceId: 'service-b' }],
@@ -1238,7 +1274,10 @@ describe('QA tenant-audit: superficie pública aislada', () => {
     ] as [string, Row][]) {
       const res = await w.req('/api/public/waitlist', {
         method: 'POST',
-        body: { tenantSlug: 'consultorio-a', patient, consent: true, ...extra },
+        body: {
+          tenantSlug: 'consultorio-a', patient, consent: true,
+          turnstileToken: TURNSTILE_TOKEN_AUDIT, ...extra,
+        },
       });
       expect(res.status, `waitlist con ${label}`).toBe(404);
       expectNoSecrets(await textOf(res), `waitlist ${label}`);
@@ -1249,12 +1288,14 @@ describe('QA tenant-audit: superficie pública aislada', () => {
       body: {
         tenantSlug: 'consultorio-a', serviceId: 'service-a', clinicId: 'clinic-a',
         doctorId: 'doctor-a', patient, consent: true,
+        turnstileToken: TURNSTILE_TOKEN_AUDIT,
       },
     });
     expect(ok.status).toBe(201);
     expectNoSecrets(await textOf(ok), 'waitlist válida');
     expect(w.db.one("SELECT tenant_id FROM waitlist WHERE email='espera-publica-a@ejemplo.mx'")!.tenant_id)
       .toBe('tenant-a');
+    expectSiteverifyCalls(siteverify, 4); // 3 FK ajenas + 1 válida
   });
 
   it('duplicado waitlist por correo/teléfono acotado al tenant: B no bloquea ni revela a A, y en A sí dedupe', async () => {
@@ -1262,10 +1303,13 @@ describe('QA tenant-audit: superficie pública aislada', () => {
     // duplicado casa igual en A y B: solo tenant_id distingue. Si la
     // llave no estuviera acotada, el alta en B devolvería la fila de A
     // sin crear la suya (bloqueo + revelación entre consultorios).
-    const w = await makeWorld({ TURNSTILE_SECRET_KEY: undefined, TURNSTILE_SITE_KEY: undefined });
+    // Fuera de demo con ambas llaves: token mock + siteverify mock.
+    const siteverify = mockTurnstileSiteverify();
+    const w = await makeWorld();
     const post = async (tenantSlug: string, patient: Row, extra: Row = {}) => {
       const res = await w.req('/api/public/waitlist', {
-        method: 'POST', body: { tenantSlug, patient, consent: true, ...extra },
+        method: 'POST',
+        body: { tenantSlug, patient, consent: true, turnstileToken: TURNSTILE_TOKEN_AUDIT, ...extra },
       });
       expect(res.status, `waitlist ${tenantSlug}`).toBe(201);
       const body = await textOf(res);
@@ -1299,5 +1343,29 @@ describe('QA tenant-audit: superficie pública aislada', () => {
     expect(Number(w.db.one(
       "SELECT COUNT(*) n FROM waitlist WHERE tenant_id='tenant-a' AND full_name='Espera-Telefono'",
     )!.n)).toBe(1);
+    expectSiteverifyCalls(siteverify, 6); // un token verificado por POST
+  });
+
+  it('waitlist fuera de demo sin llaves Turnstile => 503 fail-closed sin insertar; una sola llave => 503 misconfigured', async () => {
+    const fetchSpy = spyFetch();
+    const patient = { fullName: 'Espera-Sin-Turnstile', email: 'sin-turnstile@ejemplo.mx' };
+    for (const [envOver, code] of [
+      [{ TURNSTILE_SECRET_KEY: undefined, TURNSTILE_SITE_KEY: undefined }, 'turnstile_not_configured'],
+      [{ TURNSTILE_SITE_KEY: undefined }, 'turnstile_misconfigured'],
+    ] as [Record<string, string | undefined>, string][]) {
+      const w = await makeWorld(envOver);
+      const res = await w.req('/api/public/waitlist', {
+        method: 'POST',
+        body: { tenantSlug: 'consultorio-a', patient, consent: true },
+      });
+      expect(res.status, code).toBe(503);
+      const body = await textOf(res);
+      expect(JSON.parse(body).code, code).toBe(code);
+      expectNoSecrets(body, `waitlist 503 ${code}`);
+      expect(w.db.one("SELECT id FROM waitlist WHERE email='sin-turnstile@ejemplo.mx'"), code)
+        .toBeNull();
+    }
+    // Fail-closed sin tocar la red: ni siquiera siteverify.
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
