@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { ArrowLeft, CalendarDays, CalendarX2, CheckCircle2, Flower2, MapPin, MessageCircle, Phone, RefreshCw, ShieldCheck, Stethoscope, UserRound } from 'lucide-react';
+import { ArrowLeft, CalendarDays, CalendarX2, Check, CheckCircle2, Clock3, Flower2, MapPin, MessageCircle, Phone, RefreshCw, ShieldCheck, Stethoscope, UserRound } from 'lucide-react';
 import { publicApi, errMsg, fmtDateTime, fmtMoney, fmtTime, STATUS_LABEL, type ManageResult, type Slot } from '../lib/api';
 import { Button, Card, Alert, Badge, Spinner, EmptyState, Modal, cx } from '../components/ui';
 import { nextDays } from './BookingFlow';
@@ -35,6 +35,25 @@ const SITE_BTN_OUTLINE: CSSProperties = {
   color: 'var(--site-accent-strong, #8a4b58)', backgroundColor: 'rgb(255 255 255 / .6)',
 };
 
+// Tono del estado: pendiente/en espera NO van en verde (eso se lee como
+// confirmada) y completada/no asistió tampoco fingen estar activas. El texto
+// del badge manda; el color y el icono solo refuerzan.
+const STATUS_TONE: Record<string, 'green' | 'gold' | 'red' | 'gray' | 'lila'> = {
+  confirmed: 'green', reserved: 'green',
+  pending: 'gold', waiting: 'gold',
+  cancelled: 'red', no_show: 'red',
+  completed: 'gray', in_consultation: 'lila',
+};
+function StatusIcon({ status }: { status: string }) {
+  const cls = 'size-3.5 shrink-0';
+  if (status === 'confirmed' || status === 'reserved' || status === 'completed')
+    return <CheckCircle2 className={cls} aria-hidden />;
+  if (status === 'cancelled' || status === 'no_show')
+    return <CalendarX2 className={cls} aria-hidden />;
+  if (status === 'in_consultation') return <Stethoscope className={cls} aria-hidden />;
+  return <Clock3 className={cls} aria-hidden />;
+}
+
 export default function ManageView({ token }: { token: string }) {
   const [data, setData] = useState<ManageResult | null>(null);
   const [loading, setLoading] = useState(true);
@@ -54,6 +73,32 @@ export default function ManageView({ token }: { token: string }) {
   const [slot, setSlot] = useState<Slot | null>(null);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [slotsError, setSlotsError] = useState('');
+  // Foco tras acciones que desmontan el control usado (cancelar cierra el
+  // modal y quita los botones; reagendar quita su tarjeta): sin esto el
+  // foco cae a <body> y la persona pierde el aviso de resultado.
+  const noticeRef = useRef<HTMLDivElement>(null);
+  const rescheduleTitleRef = useRef<HTMLHeadingElement>(null);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const wasRescheduling = useRef(false);
+  const suppressReturnFocus = useRef(false);
+  useEffect(() => {
+    if (rescheduling) {
+      wasRescheduling.current = true;
+      rescheduleTitleRef.current?.focus();
+    } else if (wasRescheduling.current) {
+      wasRescheduling.current = false;
+      // Al volver sin cambios, el foco regresa a «Reagendar»; tras un
+      // reagendado exitoso manda el aviso (focusNotice), no este retorno.
+      if (!suppressReturnFocus.current)
+        actionsRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+      suppressReturnFocus.current = false;
+    }
+  }, [rescheduling]);
+  const focusNotice = () => {
+    // Tras await load() el aviso ya está en el DOM; rAF espera el pintado
+    // del estado final (cancelada/reagendada) antes de mover el foco.
+    requestAnimationFrame(() => noticeRef.current?.focus());
+  };
 
   const load = useCallback(async () => {
     setLoading(true); setError('');
@@ -207,7 +252,7 @@ export default function ManageView({ token }: { token: string }) {
     if (busyRef.current) return;
     busyRef.current = 'cancel';
     setBusy('cancel'); setCancelError('');
-    try { await publicApi.cancelManage(token); setConfirmCancel(false); setNotice('Tu cita fue cancelada. Esperamos verte pronto.'); await load(); }
+    try { await publicApi.cancelManage(token); setConfirmCancel(false); setNotice('Tu cita fue cancelada. Esperamos verte pronto.'); await load(); focusNotice(); }
     catch (e) { setCancelError(errMsg(e)); } // visible dentro del modal, no detrás
     finally { busyRef.current = ''; setBusy(''); }
   }
@@ -217,8 +262,9 @@ export default function ManageView({ token }: { token: string }) {
     setBusy('reschedule'); setError('');
     try {
       await publicApi.rescheduleManage(token, slot.startAt);
+      suppressReturnFocus.current = true;
       setRescheduling(false); setNotice(`¡Listo! Tu cita quedó reagendada para el ${fmtDateTime(slot.startAt)}.`);
-      await load();
+      await load(); focusNotice();
     } catch (e) {
       // El horario pudo ocuparse: se deselecciona para no confirmar el
       // mismo a ciegas; el error trae Reintentar para recargar la lista.
@@ -227,63 +273,78 @@ export default function ManageView({ token }: { token: string }) {
     finally { busyRef.current = ''; setBusy(''); }
   }
 
-  return <div className="min-h-dvh bg-[color-mix(in_srgb,var(--site-soft,#f6e8ea)_40%,white)] text-ink">
-    <style>{`@media (prefers-reduced-motion: reduce){*,*::before,*::after{transition-duration:.01ms!important;scroll-behavior:auto!important}}`}</style>
-    <div className="bg-ink px-4 py-2 text-center text-[13px] font-semibold tracking-wide text-white">
+  return <div className="manage-view min-h-dvh overflow-x-clip bg-[color-mix(in_srgb,var(--site-soft,#f6e8ea)_40%,white)] text-ink">
+    {/* Reduced-motion también apaga animaciones (spinner); forced-colors:
+        la selección día/hora no puede depender del gradiente, que ahí
+        desaparece: contorno Highlight sobre el aria-pressed activo. */}
+    <style>{`@media (prefers-reduced-motion: reduce){*,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important}}@media (forced-colors: active){.manage-view [aria-pressed="true"]{outline:3px solid Highlight;outline-offset:-3px}}`}</style>
+    <div className="bg-ink px-4 py-2.5 text-center text-[13px] font-semibold leading-snug tracking-wide text-white">
       DEMO{data?.tenant?.name ? ` · ${data.tenant.name}` : ''} — plataforma en demostración, aún no opera con pacientes reales
     </div>
-    <main id="contenido" tabIndex={-1} className="mx-auto w-full max-w-2xl px-4 py-10 sm:py-16">
-      <a href={homeHref} className="mb-8 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-[var(--site-primary-strong,#a55e6a)] hover:underline"><ArrowLeft className="size-4" /> Volver al inicio</a>
+    {/* Safe-areas laterales (landscape con notch) sin perder el px base;
+        a 320px quedan 288px útiles y nada debe desbordar en horizontal. */}
+    <main id="contenido" tabIndex={-1} aria-busy={loading || undefined}
+      className="mx-auto w-full max-w-2xl pb-10 pt-6 sm:pb-16 sm:pt-16"
+      style={{ paddingLeft: 'max(1rem, env(safe-area-inset-left))', paddingRight: 'max(1rem, env(safe-area-inset-right))' }}>
+      <a href={homeHref} className="mb-6 inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-[var(--site-primary-strong,#8a4b58)] underline decoration-current/40 underline-offset-4 hover:decoration-current sm:mb-8"><ArrowLeft className="size-4 shrink-0" aria-hidden /> Volver al inicio</a>
       <div className="mb-8 text-center">
-        <span className="mx-auto mb-4 grid size-16 place-items-center rounded-full bg-[var(--site-soft,#f6e8ea)] text-[var(--site-primary-strong,#a55e6a)]"><Flower2 className="size-8" /></span>
-        <h1 className="font-serif text-4xl">Tu cita</h1>
-        <p className="mt-2 flex items-center justify-center gap-1.5 text-sm text-ink/65"><ShieldCheck className="size-4 text-[var(--site-primary-strong,#a55e6a)]" /> Enlace seguro y personal — no lo compartas</p>
-        {(contactAddress || contactEmail) && <p className="mt-1.5 break-all text-sm text-ink/65">
+        <span aria-hidden className="mx-auto mb-4 grid size-14 place-items-center rounded-full bg-[var(--site-soft,#f6e8ea)] text-[var(--site-primary-strong,#8a4b58)] sm:size-16"><Flower2 className="size-7 sm:size-8" /></span>
+        <h1 className="font-serif text-[34px] leading-tight sm:text-4xl">Tu cita</h1>
+        {/* ink/75 (≈6.5:1): ink/65 quedaba justo en AA sobre soft y el
+            fallback #a55e6a de enlace daba 4.45:1 sobre el fondo página. */}
+        <p className="mt-2 flex items-center justify-center gap-1.5 text-sm leading-snug text-ink/75"><ShieldCheck className="size-4 shrink-0 text-[var(--site-primary-strong,#8a4b58)]" aria-hidden /> <span className="text-balance">Enlace seguro y personal — no lo compartas</span></p>
+        {(contactAddress || contactEmail) && <p className="mt-1.5 text-sm leading-relaxed text-ink/75 [overflow-wrap:anywhere]">
           {contactAddress}{contactAddress && contactEmail ? ' · ' : ''}
-          {contactEmail && <a className="inline-flex min-h-11 items-center font-medium text-[var(--site-primary-strong,#a55e6a)] hover:underline" href={`mailto:${contactEmail}`}>{contactEmail}</a>}</p>}
+          {contactEmail && <a className="inline-flex min-h-11 max-w-full items-center font-semibold text-[var(--site-primary-strong,#8a4b58)] underline decoration-current/40 underline-offset-4 [overflow-wrap:anywhere] hover:decoration-current" href={`mailto:${contactEmail}`}>{contactEmail}</a>}</p>}
         {(contactPhone || contactWhatsapp) && <>
-          <p className="flex flex-wrap items-center justify-center gap-x-4 text-sm text-ink/65">
-            {contactPhone && <a className="inline-flex min-h-11 items-center gap-1.5 px-1 font-medium text-[var(--site-primary-strong,#a55e6a)] hover:underline" href={phoneHref(contactPhone)} aria-label={`Llamar al consultorio: ${contactPhone}`}><Phone className="size-4" /> {contactPhone}</a>}
-            {contactWhatsapp && <a className="inline-flex min-h-11 items-center gap-1.5 px-1 font-medium text-[var(--site-primary-strong,#a55e6a)] hover:underline" href={whatsappHref(contactWhatsapp)} target="_blank" rel="noreferrer" aria-label={`WhatsApp del consultorio: ${contactWhatsapp}`}><MessageCircle className="size-4" /> WhatsApp {contactWhatsapp}</a>}
+          <p className="flex flex-wrap items-center justify-center gap-x-4 text-sm text-ink/75">
+            {contactPhone && <a className="inline-flex min-h-11 items-center gap-1.5 px-1 font-semibold text-[var(--site-primary-strong,#8a4b58)] underline decoration-current/40 underline-offset-4 hover:decoration-current" href={phoneHref(contactPhone)} aria-label={`Llamar al consultorio: ${contactPhone}`}><Phone className="size-4 shrink-0" aria-hidden /> {contactPhone}</a>}
+            {contactWhatsapp && <a className="inline-flex min-h-11 items-center gap-1.5 px-1 font-semibold text-[var(--site-primary-strong,#8a4b58)] underline decoration-current/40 underline-offset-4 hover:decoration-current" href={whatsappHref(contactWhatsapp)} target="_blank" rel="noreferrer" aria-label={`WhatsApp del consultorio: ${contactWhatsapp}`}><MessageCircle className="size-4 shrink-0" aria-hidden /> WhatsApp {contactWhatsapp}</a>}
           </p>
-          <p className="text-xs text-ink/60">Teléfono y WhatsApp: solo contacto directo. Los avisos de tu cita llegan por correo o Messenger; en esta demo esa automatización está en prueba y aún no envía mensajes reales.</p>
+          {/* ink/75: el ink/60 anterior daba ~4.1:1 en texto chico (<AA). */}
+          <p className="mx-auto max-w-md text-xs leading-relaxed text-ink/75">Teléfono y WhatsApp: solo contacto directo. Los avisos de tu cita llegan por correo o Messenger; en esta demo esa automatización está en prueba y aún no envía mensajes reales.</p>
         </>}
       </div>
 
       {loading ? <Spinner label="Cargando tu cita…" />
         : error && !data ? <div className="space-y-4">
-            <EmptyState title="No encontramos tu cita" description={`${error} Revisa que el enlace esté completo o agenda una cita nueva.`}
-              action={<div className="flex gap-3"><Button variant="outline" className="hover:brightness-95" style={SITE_BTN_OUTLINE} onClick={() => void load()}><RefreshCw className="size-4" /> Reintentar</Button>
-              <Button className="hover:brightness-95" onClick={() => { location.href = bookingHref; }}>Agendar cita</Button></div>} />
+            <EmptyState title="No encontramos tu cita" description={`${error} Revisa que el enlace esté completo o agenda una cita nueva.${contactPhone ? ` Si necesitas ayuda, contáctanos al ${contactPhone}` : ''}${contactEmail ? `${contactPhone ? ' o' : ' Si necesitas ayuda, contáctanos'} a ${contactEmail}` : ''}${contactPhone || contactEmail ? '.' : ''}`}
+              action={<div className="flex w-[calc(100vw-5rem)] max-w-xs flex-col gap-3 min-[420px]:w-auto min-[420px]:max-w-none min-[420px]:flex-row"><Button variant="outline" className="w-full hover:brightness-95 min-[420px]:w-auto" style={SITE_BTN_OUTLINE} onClick={() => void load()}><RefreshCw className="size-4 shrink-0" aria-hidden /> Reintentar</Button>
+              <Button className="w-full hover:brightness-95 min-[420px]:w-auto" onClick={() => { location.href = bookingHref; }}>Agendar cita</Button></div>} />
           </div>
         : !appt ? <div className="[overflow-wrap:anywhere]"><EmptyState title="No encontramos tu cita" description={`La respuesta del servidor no trajo una cita. Revisa que el enlace esté completo${contactPhone ? ` o contáctanos al ${contactPhone}` : ''}${contactEmail ? ` o a ${contactEmail}` : ''}.`}
-            action={<div className="flex flex-wrap justify-center gap-3"><Button variant="outline" className="hover:brightness-95" style={SITE_BTN_OUTLINE} onClick={() => void load()}><RefreshCw className="size-4" /> Reintentar</Button>
-            <Button className="hover:brightness-95" onClick={() => { location.href = bookingHref; }}>Agendar cita</Button></div>} /></div>
+            action={<div className="flex w-[calc(100vw-5rem)] max-w-xs flex-col gap-3 min-[420px]:w-auto min-[420px]:max-w-none min-[420px]:flex-row"><Button variant="outline" className="w-full hover:brightness-95 min-[420px]:w-auto" style={SITE_BTN_OUTLINE} onClick={() => void load()}><RefreshCw className="size-4 shrink-0" aria-hidden /> Reintentar</Button>
+            <Button className="w-full hover:brightness-95 min-[420px]:w-auto" onClick={() => { location.href = bookingHref; }}>Agendar cita</Button></div>} /></div>
         : <div className="space-y-5">
-            {notice && <Alert tone="success">{notice}</Alert>}
+            {notice && <div ref={noticeRef} tabIndex={-1} className="rounded-2xl">
+              <Alert tone="success"><span className="flex items-start gap-2">
+                <CheckCircle2 className="mt-0.5 size-5 shrink-0" aria-hidden /><span>{notice}</span></span></Alert></div>}
             {error && <Alert>{error}
               <Button size="sm" variant="outline" className="mt-3 block w-full hover:brightness-95 sm:ml-3 sm:mt-0 sm:inline-flex sm:w-auto" style={SITE_BTN_OUTLINE}
-                onClick={() => void load()}><RefreshCw className="size-4" /> Reintentar</Button></Alert>}
+                onClick={() => void load()}><RefreshCw className="size-4 shrink-0" aria-hidden /> Reintentar</Button></Alert>}
             <Card className="overflow-hidden">
-              <div className="bg-gradient-to-r from-[var(--site-soft,#f6e8ea)] via-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_18%,white)] to-[var(--site-soft,#f6e8ea)] px-6 py-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <p className="font-serif text-2xl capitalize">{fmtDateTime(appt.startAt)}</p>
-                  <Badge tone={cancelled ? 'red' : 'green'}>{STATUS_LABEL[appt.status] ?? appt.status}</Badge>
+              <div className="bg-gradient-to-r from-[var(--site-soft,#f6e8ea)] via-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_18%,white)] to-[var(--site-soft,#f6e8ea)] px-4 py-5 sm:px-6">
+                <div className="flex flex-col items-start gap-2.5 min-[480px]:flex-row min-[480px]:flex-wrap min-[480px]:items-center min-[480px]:justify-between min-[480px]:gap-3">
+                  <h2 className="min-w-0 font-serif text-[22px] capitalize leading-snug sm:text-2xl">{fmtDateTime(appt.startAt)}</h2>
+                  <Badge tone={STATUS_TONE[appt.status] ?? 'gray'} className="shrink-0">
+                    <StatusIcon status={appt.status} />
+                    <span><span className="sr-only">Estado: </span>{STATUS_LABEL[appt.status] ?? appt.status}</span>
+                  </Badge>
                 </div>
-                {appt.code && <p className="mt-1 text-sm text-ink/65">Código de cita: <strong className="tracking-wide">{appt.code}</strong></p>}
+                {appt.code && <p className="mt-1.5 text-sm text-ink/75 [overflow-wrap:anywhere]">Código de cita: <strong className="tracking-wide">{appt.code}</strong></p>}
               </div>
-              <dl className="space-y-4 px-6 py-6">
-                {data?.patient?.fullName && <Row icon={<UserRound className="size-5" />} label="Paciente" value={data.patient.fullName} />}
-                <Row icon={<Stethoscope className="size-5" />} label="Servicio" value={appt.serviceName || nameOf(data?.service) || 'Consulta'} />
-                {fmtMoney(data?.service?.priceCents) && <Row icon={<ShieldCheck className="size-5" />} label="Precio"
+              <dl className="space-y-4 px-4 py-5 sm:px-6 sm:py-6">
+                {data?.patient?.fullName && <Row icon={<UserRound className="size-5" aria-hidden />} label="Paciente" value={data.patient.fullName} />}
+                <Row icon={<Stethoscope className="size-5" aria-hidden />} label="Servicio" value={appt.serviceName || nameOf(data?.service) || 'Consulta'} />
+                {fmtMoney(data?.service?.priceCents) && <Row icon={<ShieldCheck className="size-5" aria-hidden />} label="Precio"
                   value={`${fmtMoney(data?.service?.priceCents)} MXN · precio permanente`} />}
-                {nameOf(data?.doctor) && <Row icon={<UserRound className="size-5" />} label="Doctora" value={nameOf(data?.doctor)} />}
-                {nameOf(data?.clinic) && <Row icon={<MapPin className="size-5" />} label="Consultorio"
+                {nameOf(data?.doctor) && <Row icon={<UserRound className="size-5" aria-hidden />} label="Doctora" value={nameOf(data?.doctor)} />}
+                {nameOf(data?.clinic) && <Row icon={<MapPin className="size-5" aria-hidden />} label="Consultorio"
                   value={[nameOf(data?.clinic), contactAddress].filter(Boolean).join(' · ')} />}
               </dl>
             </Card>
 
-            <p className="rounded-2xl bg-[var(--site-soft,#f6e8ea)] px-4 py-3 text-sm leading-relaxed text-ink/70" role="note">
+            <p className="rounded-2xl border border-[color-mix(in_srgb,var(--site-accent-strong,#7a5aa0)_35%,white)] bg-[var(--site-soft,#f6e8ea)] px-4 py-3 text-sm leading-relaxed text-ink/80" role="note">
               {scheduleText}
               {demoAvailability !== false && <>{' '}<strong className="font-semibold">Disponibilidad de ejemplo (demo):</strong>{' '}
                 los horarios mostrados aún no reflejan las citas ya agendadas en el consultorio. La disponibilidad
@@ -291,72 +352,139 @@ export default function ManageView({ token }: { token: string }) {
                 a confirmación.</>}
             </p>
 
-            {cancelled ? <Alert tone="info">Esta cita está cancelada. Si necesitas otra, agenda una nueva cuando quieras.
+            {cancelled ? <Alert tone="info">Esta cita está cancelada, así que ya no se puede reagendar. Si necesitas otra, agenda una nueva cuando quieras.
                 <Button size="sm" className="mt-3 block w-full hover:brightness-95 sm:ml-3 sm:mt-0 sm:inline-flex sm:w-auto" onClick={() => { location.href = bookingHref; }}>Agendar nueva cita</Button></Alert>
-              : past ? <Alert tone="info">Esta cita ya pasó. Gracias por tu visita.
+              : appt.status === 'completed' ? <Alert tone="info">Esta cita quedó registrada como completada, así que ya no se puede cancelar ni reagendar.
+                  <Button size="sm" className="mt-3 block w-full hover:brightness-95 sm:ml-3 sm:mt-0 sm:inline-flex sm:w-auto" onClick={() => { location.href = bookingHref; }}>Agendar otra cita</Button></Alert>
+              : appt.status === 'no_show' ? <Alert tone="info">Esta cita quedó registrada como «no asistió», así que ya no se puede cancelar ni reagendar.
+                  <Button size="sm" className="mt-3 block w-full hover:brightness-95 sm:ml-3 sm:mt-0 sm:inline-flex sm:w-auto" onClick={() => { location.href = bookingHref; }}>Agendar otra cita</Button></Alert>
+              : past ? <Alert tone="info">Esta cita ya pasó, así que ya no se puede cancelar ni reagendar en línea.
                   <Button size="sm" className="mt-3 block w-full hover:brightness-95 sm:ml-3 sm:mt-0 sm:inline-flex sm:w-auto" onClick={() => { location.href = bookingHref; }}>Agendar otra cita</Button></Alert>
               : !canModify ? <Alert tone="info">Esta cita está en un estado que ya no permite cancelar ni reagendar en línea ({STATUS_LABEL[appt.status] ?? appt.status}).
-                {(contactPhone || contactEmail) && <> Si necesitas ayuda, contáctanos{contactPhone && <> al <a className="font-semibold underline" href={phoneHref(contactPhone)}>{contactPhone}</a></>}{contactEmail && <> o a <a className="break-all font-semibold underline" href={`mailto:${contactEmail}`}>{contactEmail}</a></>}.</>}
+                {(contactPhone || contactEmail) && <> Si necesitas ayuda, contáctanos{contactPhone && <> al <a className="font-semibold underline underline-offset-2" href={phoneHref(contactPhone)}>{contactPhone}</a></>}{contactEmail && <> o a <a className="break-all font-semibold underline underline-offset-2" href={`mailto:${contactEmail}`}>{contactEmail}</a></>}.</>}
                 <Button size="sm" className="mt-3 block w-full hover:brightness-95 sm:ml-3 sm:mt-0 sm:inline-flex sm:w-auto" onClick={() => { location.href = bookingHref; }}>Agendar otra cita</Button></Alert>
-              : canModify && !rescheduling && <div className="grid gap-3 sm:grid-cols-2">
-                  <Button size="lg" className="hover:brightness-95" onClick={() => setRescheduling(true)}><CalendarDays className="size-5" /> Reagendar</Button>
-                  <Button size="lg" variant="outline" className="border-red-200 text-red-700 hover:bg-red-50" onClick={() => { setCancelError(''); setConfirmCancel(true); }}>
-                    <CalendarX2 className="size-5" /> Cancelar cita</Button>
+              : canModify && !rescheduling && <div ref={actionsRef}>
+                  <h2 className="mb-3 font-serif text-xl leading-snug">¿Necesitas cambiar tu cita?</h2>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <Button size="lg" className="w-full hover:brightness-95" onClick={() => setRescheduling(true)}><CalendarDays className="size-5 shrink-0" aria-hidden /> Reagendar</Button>
+                    {/* Borde red-700 (antes red-200, ~1.4:1: el botón casi
+                        no se distinguía del fondo; ahora ≥6:1) y fondo
+                        blanco para que el texto rojo mantenga AA. */}
+                    <Button size="lg" variant="outline" className="w-full border-red-700 bg-white text-red-700 hover:bg-red-50" onClick={() => { setCancelError(''); setConfirmCancel(true); }}>
+                      <CalendarX2 className="size-5 shrink-0" aria-hidden /> Cancelar cita</Button>
+                  </div>
+                  <p className="mt-3 text-sm leading-relaxed text-ink/75">Al reagendar eliges un horario nuevo antes de confirmar; tu horario actual se libera solo cuando confirmas el cambio. Cancelar te pide confirmación antes de liberar tu horario.</p>
                 </div>}
 
-            {rescheduling && canModify && <Card className="p-6">
-              <h2 className="font-serif text-2xl">Elige tu nuevo horario</h2>
-              <p className="mt-3 rounded-2xl bg-[var(--site-soft,#f6e8ea)] px-4 py-3 text-sm leading-relaxed text-ink/70" role="note">
+            {rescheduling && canModify && <Card className="p-4 sm:p-6">
+              <h2 ref={rescheduleTitleRef} tabIndex={-1} className="font-serif text-[22px] leading-snug sm:text-2xl">Elige tu nuevo horario</h2>
+              <p className="mt-2 text-sm leading-relaxed text-ink/80">
+                Tu horario actual es el <strong className="capitalize">{fmtDateTime(appt.startAt)}</strong>.
+                Todavía no cambia nada: el cambio se hace solo cuando confirmas el horario nuevo.
+              </p>
+              <p className="mt-3 rounded-2xl border border-[color-mix(in_srgb,var(--site-accent-strong,#7a5aa0)_35%,white)] bg-[var(--site-soft,#f6e8ea)] px-4 py-3 text-sm leading-relaxed text-ink/80" role="note">
                 {demoAvailability !== false && <><strong className="font-semibold">Disponibilidad de ejemplo (demo):</strong>{' '}
                   estos horarios aún no reflejan las citas ya agendadas en el consultorio. La disponibilidad real se
                   mostrará al conectar el espejo de Google Calendar; mientras tanto, tu nuevo horario quedará sujeto
                   a confirmación.{' '}</>}
                 {scheduleText}
               </p>
-              <div className="-mx-1 mt-4 flex snap-x gap-2 overflow-x-auto px-1 pb-2" role="group" aria-label="Fecha">
-                {days.map(d => { const closed = closedIn(hours, d.date); return <button key={d.date} type="button" disabled={closed}
-                  onClick={() => setDate(d.date)} aria-pressed={date === d.date}
+              <h3 className="mt-5 text-sm font-semibold">1. Elige la fecha</h3>
+              {/* py-2/px-2: el outline de foco (3px + halo) no se recorta
+                  contra el overflow de la tira; scroll-px alinea el snap. */}
+              <div className="-mx-2 mt-1 flex snap-x scroll-px-2 gap-2 overflow-x-auto px-2 py-2" role="group" aria-label="Fecha del nuevo horario">
+                {days.map(d => { const closed = closedIn(hours, d.date); const selected = date === d.date; return <button key={d.date} type="button" disabled={closed || !!busy}
+                  onClick={() => setDate(d.date)} aria-pressed={selected}
                   aria-label={closed ? `${d.label}: sin consulta` : d.label}
-                  className={cx('flex min-h-[68px] w-[64px] shrink-0 flex-col items-center justify-center rounded-2xl border-2 py-3 capitalize transition',
-                    closed ? 'cursor-not-allowed border-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_18%,white)] bg-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_7%,white)] text-ink/35'
-                    : date === d.date ? 'cursor-pointer border-[var(--site-accent-strong,#7a5aa0)] bg-gradient-to-b from-[var(--site-primary-strong,#a55e6a)] to-[var(--site-accent-strong,#7a5aa0)] text-white shadow-[0_10px_24px_-10px_color-mix(in_srgb,var(--site-accent,#9b7ebd)_55%,transparent)]'
-                    : 'cursor-pointer border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white hover:border-[var(--site-primary-strong,#a55e6a)]')}>
-                  <span className="text-[11px] font-semibold uppercase opacity-80">{d.dow}</span>
+                  className={cx('flex min-h-[72px] w-16 shrink-0 snap-start flex-col items-center justify-center gap-0.5 rounded-2xl border-2 px-1 py-2.5 capitalize motion-safe:transition',
+                    // Cerrado: texto ink/70 (≈5.5:1, antes ink/35 ≈2.1:1)
+                    // y borde punteado, para que «sin consulta» se lea y
+                    // no dependa solo del color.
+                    closed ? 'cursor-not-allowed border-dashed border-[color-mix(in_srgb,var(--site-accent-strong,#7a5aa0)_45%,white)] bg-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_7%,white)] text-ink/70'
+                    : selected ? 'cursor-pointer border-[var(--site-accent-strong,#7a5aa0)] bg-gradient-to-b from-[var(--site-primary-strong,#a55e6a)] to-[var(--site-accent-strong,#7a5aa0)] text-white shadow-[0_10px_24px_-10px_color-mix(in_srgb,var(--site-accent,#9b7ebd)_55%,transparent)]'
+                    : 'cursor-pointer bg-white text-ink hover:bg-[var(--site-soft,#f6e8ea)]',
+                    !closed && !selected && 'border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] hover:border-[var(--site-primary-strong,#8a4b58)]',
+                    busy && !closed ? 'cursor-wait opacity-60' : '')}>
+                  {/* Sin opacity: blanco al 80% sobre el gradiente daba
+                      ~3.7:1 en este texto de 11px; pleno da ≥4.76:1. */}
+                  <span className="text-[11px] font-semibold uppercase leading-tight">{d.dow}</span>
                   <span className="font-serif text-xl leading-none">{d.dayNum}</span>
-                  {closed && <span className="mt-1 text-[10px] font-semibold normal-case">Sin consulta</span>}</button>; })}
+                  {closed
+                    ? <span className="text-[10px] font-semibold normal-case leading-tight">Sin consulta</span>
+                    : selected
+                      ? <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold normal-case leading-tight"><Check className="size-3" aria-hidden /> Elegida</span>
+                      : <span aria-hidden className="text-[10px] leading-tight">&nbsp;</span>}
+                </button>; })}
               </div>
-              <p className="mt-1 text-sm capitalize text-ink/65">{days.find(d => d.date === date)?.label} · hora de Ciudad de México</p>
+              <p className="text-xs leading-relaxed text-ink/75">Desliza para ver los próximos 14 días. Los días con borde punteado no tienen consulta.</p>
+              <p className="mt-3 text-sm font-medium capitalize text-ink/80">{days.find(d => d.date === date)?.label} · hora de Ciudad de México</p>
+              <h3 className="mt-4 text-sm font-semibold">2. Elige la hora</h3>
+              {/* Anuncio para lector de pantalla al cambiar de fecha: el
+                  resultado (cargando/error/sin horarios/N opciones) no
+                  debe depender de recorrer la tarjeta. */}
+              <p className="sr-only" role="status">
+                {slotsLoading ? 'Buscando horarios…'
+                  : slotsError ? 'No se pudieron cargar los horarios de esta fecha.'
+                  : slots.length === 0 ? `Sin horarios el ${days.find(d => d.date === date)?.label ?? 'día elegido'}.`
+                  : `${slots.length} ${slots.length === 1 ? 'horario disponible' : 'horarios disponibles'} el ${days.find(d => d.date === date)?.label ?? 'día elegido'}.`}
+              </p>
               {slotsLoading ? <Spinner label="Buscando horarios…" />
-                : slotsError ? <div className="mt-4 space-y-3"><Alert>{slotsError}</Alert><Button variant="outline" className="hover:brightness-95" style={SITE_BTN_OUTLINE} onClick={() => void loadSlots()}>Reintentar</Button></div>
-                : slots.length === 0 ? <EmptyState title="Sin horarios este día" description="Prueba con otra fecha de los próximos 14 días, o vuelve y conserva tu horario actual." />
-                : <div className="mt-4 grid grid-cols-3 gap-2 sm:grid-cols-4" role="group" aria-label="Hora">
-                    {slots.map(s => <button key={s.startAt} type="button" onClick={() => setSlot(s)} aria-pressed={slot?.startAt === s.startAt}
-                      className={cx('min-h-11 cursor-pointer rounded-2xl border-2 py-3 text-sm font-semibold transition',
-                        slot?.startAt === s.startAt ? 'border-[var(--site-accent-strong,#7a5aa0)] bg-gradient-to-b from-[var(--site-primary-strong,#a55e6a)] to-[var(--site-accent-strong,#7a5aa0)] text-white shadow-[0_10px_24px_-10px_color-mix(in_srgb,var(--site-accent,#9b7ebd)_55%,transparent)]' : 'border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white hover:border-[var(--site-primary-strong,#a55e6a)] hover:bg-[var(--site-soft,#f6e8ea)]')}>
-                      {fmtTime(s.startAt)}</button>)}
+                : slotsError ? <div className="mt-3 space-y-3">
+                    <Alert>{slotsError} No pudimos confirmar ningún cambio: revisa tu cita arriba antes de intentarlo de nuevo.
+                      {(contactPhone || contactEmail) && <> Si el problema sigue, contáctanos{contactPhone && <> al <a className="font-semibold underline underline-offset-2" href={phoneHref(contactPhone)}>{contactPhone}</a></>}{contactEmail && <> o a <a className="break-all font-semibold underline underline-offset-2" href={`mailto:${contactEmail}`}>{contactEmail}</a></>}.</>}</Alert>
+                    <Button variant="outline" className="w-full hover:brightness-95 min-[420px]:w-auto" style={SITE_BTN_OUTLINE} onClick={() => void loadSlots()}><RefreshCw className="size-4 shrink-0" aria-hidden /> Reintentar</Button></div>
+                : slots.length === 0 ? <div className="mt-3"><EmptyState title="Sin horarios este día" description="Prueba con otra fecha de los próximos 14 días, o vuelve y conserva tu horario actual." /></div>
+                : <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4" role="group" aria-label="Hora del nuevo horario">
+                    {slots.map(s => { const selected = slot?.startAt === s.startAt; return <button key={s.startAt} type="button" disabled={!!busy}
+                      onClick={() => setSlot(s)} aria-pressed={selected}
+                      aria-label={`${fmtTime(s.startAt)}${selected ? ', elegida' : ''}`}
+                      className={cx('inline-flex min-h-12 items-center justify-center gap-1 rounded-2xl border-2 px-1 py-2.5 text-sm font-semibold motion-safe:transition',
+                        selected ? 'cursor-pointer border-[var(--site-accent-strong,#7a5aa0)] bg-gradient-to-b from-[var(--site-primary-strong,#a55e6a)] to-[var(--site-accent-strong,#7a5aa0)] text-white shadow-[0_10px_24px_-10px_color-mix(in_srgb,var(--site-accent,#9b7ebd)_55%,transparent)]'
+                        : 'cursor-pointer border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white text-ink hover:border-[var(--site-primary-strong,#8a4b58)] hover:bg-[var(--site-soft,#f6e8ea)]',
+                        busy ? 'cursor-wait opacity-60' : '')}>
+                      {selected && <Check className="size-4 shrink-0" aria-hidden />}{fmtTime(s.startAt)}</button>; })}
                   </div>}
-              <div className="mt-5 flex gap-3">
-                <Button variant="ghost" onClick={() => setRescheduling(false)} disabled={!!busy}>Volver</Button>
-                <Button className="flex-1 hover:brightness-95" disabled={!slot} loading={busy === 'reschedule'} onClick={() => void doReschedule()}>
-                  <CheckCircle2 className="size-4" /> Confirmar nuevo horario</Button>
+              <p id="reschedule-summary" className="mt-4 rounded-2xl bg-[var(--site-soft,#f6e8ea)] px-4 py-3 text-sm leading-relaxed text-ink/80" aria-live="polite">
+                {slot
+                  ? <>Nuevo horario elegido: <strong className="capitalize">{fmtDateTime(slot.startAt)}</strong>. Al confirmar, tu cita se mueve a ese horario y el actual se libera.</>
+                  : 'Aún no eliges hora. Elige una para poder confirmar; mientras tanto tu cita sigue en su horario actual.'}
+              </p>
+              {/* Apilados a 320px: lado a lado, «Confirmar nuevo horario»
+                  (nowrap) desbordaba la tarjeta. */}
+              <div className="mt-4 flex flex-col gap-3 min-[480px]:flex-row min-[480px]:items-center">
+                <Button variant="ghost" className="w-full min-[480px]:w-auto" onClick={() => setRescheduling(false)} disabled={!!busy}>Volver sin cambiar</Button>
+                <Button className="w-full hover:brightness-95 min-[480px]:w-auto min-[480px]:flex-1" disabled={!slot} loading={busy === 'reschedule'}
+                  aria-describedby="reschedule-summary" onClick={() => void doReschedule()}>
+                  <CheckCircle2 className="size-4 shrink-0" aria-hidden /> Confirmar nuevo horario</Button>
               </div>
             </Card>}
           </div>}
     </main>
 
     <Modal open={confirmCancel} onClose={() => { if (!busy) setConfirmCancel(false); }} title="¿Cancelar tu cita?">
-      <p className="leading-relaxed text-ink/70">Se liberará tu horario{appt ? <> del <strong className="capitalize">{fmtDateTime(appt.startAt)}</strong></> : ''} y podrás agendar una nueva cuando quieras. Esta acción no se puede deshacer.</p>
-      {cancelError && <Alert className="mt-4">{cancelError}</Alert>}
+      {appt && <dl className="space-y-1.5 rounded-2xl bg-[var(--site-soft,#f6e8ea)] px-4 py-3 text-sm leading-relaxed text-ink/85">
+        <div className="flex flex-wrap gap-x-2"><dt className="font-semibold">Horario:</dt>
+          <dd className="capitalize">{fmtDateTime(appt.startAt)}</dd></div>
+        <div className="flex flex-wrap gap-x-2"><dt className="font-semibold">Servicio:</dt>
+          <dd className="[overflow-wrap:anywhere]">{appt.serviceName || nameOf(data?.service) || 'Consulta'}</dd></div>
+        {appt.code && <div className="flex flex-wrap gap-x-2"><dt className="font-semibold">Código:</dt>
+          <dd className="[overflow-wrap:anywhere]">{appt.code}</dd></div>}
+      </dl>}
+      <p className="mt-4 leading-relaxed text-ink/80">Si confirmas, se liberará ese horario y podrás agendar una cita nueva cuando quieras. Esta acción no se puede deshacer. Si cierras esta ventana, tu cita se conserva como está.</p>
+      {cancelError && <Alert className="mt-4">{cancelError} No pudimos confirmar la cancelación: inténtalo de nuevo o revisa tu cita antes de agendar otra.
+        {(contactPhone || contactEmail) && <> Si el problema sigue, contáctanos{contactPhone && <> al <a className="font-semibold underline underline-offset-2" href={phoneHref(contactPhone)}>{contactPhone}</a></>}{contactEmail && <> o a <a className="break-all font-semibold underline underline-offset-2" href={`mailto:${contactEmail}`}>{contactEmail}</a></>}.</>}</Alert>}
       <div className="mt-6 grid gap-3 sm:grid-cols-2">
-        <Button variant="outline" className="hover:brightness-95" style={SITE_BTN_OUTLINE} onClick={() => setConfirmCancel(false)} disabled={!!busy}>No, conservarla</Button>
-        <Button variant="danger" loading={busy === 'cancel'} onClick={() => void doCancel()}>Sí, cancelar cita</Button>
+        <Button variant="outline" className="w-full hover:brightness-95" style={SITE_BTN_OUTLINE} onClick={() => setConfirmCancel(false)} disabled={!!busy}>No, conservarla</Button>
+        <Button variant="danger" className="w-full" loading={busy === 'cancel'} onClick={() => void doCancel()}>Sí, cancelar cita</Button>
       </div>
     </Modal>
   </div>;
 }
 function Row({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
   return <div className="flex items-start gap-3">
-    <span className="grid size-10 shrink-0 place-items-center rounded-full bg-[var(--site-soft,#f6e8ea)] text-[var(--site-primary-strong,#a55e6a)]">{icon}</span>
-    <div><dt className="text-xs font-semibold uppercase tracking-wider text-ink/65">{label}</dt>
-    <dd className="mt-0.5 font-medium">{value}</dd></div></div>;
+    <span aria-hidden className="grid size-10 shrink-0 place-items-center rounded-full bg-[var(--site-soft,#f6e8ea)] text-[var(--site-primary-strong,#8a4b58)]">{icon}</span>
+    {/* min-w-0 + anywhere: nombres/direcciones largos no desbordan a
+        320px; etiqueta ink/70 (≈5.7:1 sobre blanco, antes ink/65). */}
+    <div className="min-w-0 flex-1"><dt className="text-xs font-semibold uppercase tracking-wider text-ink/70">{label}</dt>
+    <dd className="mt-0.5 font-medium leading-snug [overflow-wrap:anywhere]">{value}</dd></div></div>;
 }

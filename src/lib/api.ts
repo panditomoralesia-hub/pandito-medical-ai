@@ -16,6 +16,20 @@
 //    nunca lo manda: su tenant sale de la sesión y un parámetro ajeno en la
 //    URL no debe romperle el panel con un 403. El servidor (tenantScope)
 //    sigue siendo la autoridad; esto solo evita perder el parámetro.
+//  - Timeout siempre (AbortController, cubre fetch + lectura del cuerpo):
+//    lectura 20 s, escritura 60 s (sync/pruebas de integración tardan más).
+//    Sin timeout una petición colgada dejaba la vista cargando para siempre.
+//  - Reintento SOLO en lecturas seguras (GET) y solo ante fallo transitorio
+//    (red, timeout, 502/503/504), máx. 3 intentos con backoff y respetando
+//    Retry-After corto. Una escritura jamás se reintenta sola: si la
+//    respuesta se pierde no se sabe si el servidor la aplicó, y el error lo
+//    dice así («verifica antes de intentarlo otra vez») en vez de fingir
+//    que no pasó nada o duplicar la acción.
+//  - Nada de logs aquí y nada sensible en el error: ningún mensaje/detalle
+//    incluye la ruta (lleva el token de /manage/:token), el cuerpo enviado
+//    ni la causa cruda de fetch; el mensaje y los detalles del servidor se
+//    sanean (Bearer/JWT/claves y campos token/password/secret fuera) antes
+//    de que una vista los pinte o un error boundary los mande a consola.
 
 /** Slug del único tenant demo sembrado (migrations/seed-demo.sql). */
 export const DEMO_TENANT_SLUG = 'demo';
@@ -23,10 +37,13 @@ export const DEMO_TENANT_SLUG = 'demo';
 export interface ApiErrorDetails { [k: string]: unknown }
 export class ApiError extends Error {
   status: number; code?: string;
-  /** Campos extra del payload de error (issues, missing, ok, …), sin error/code. */
+  /** Campos extra del payload de error (issues, missing, ok, …), sin error/code, ya saneados. */
   details?: ApiErrorDetails;
-  constructor(message: string, status: number, code?: string, details?: ApiErrorDetails) {
+  /** Retry-After del servidor en ms, si lo mandó (informativo; acotado). */
+  retryAfterMs?: number;
+  constructor(message: string, status: number, code?: string, details?: ApiErrorDetails, retryAfterMs?: number) {
     super(message); this.name = 'ApiError'; this.status = status; this.code = code; this.details = details;
+    this.retryAfterMs = retryAfterMs;
   }
   /** Issues de validación del API público: [{ path, message }]. */
   get issues(): { path: string; message: string }[] | undefined {
@@ -69,7 +86,73 @@ function withAdminTenant(path: string): string {
   return `${path}${path.includes('?') ? '&' : '?'}tenantId=${encodeURIComponent(tenantId)}`;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+/** Timeout por intento: lectura corta; escritura amplia (Google sync y
+ *  pruebas de integración hacen llamadas externas en el servidor). */
+export const API_READ_TIMEOUT_MS = 20_000;
+export const API_WRITE_TIMEOUT_MS = 60_000;
+/** Intentos totales de una lectura segura (1 + 2 reintentos). */
+export const API_READ_MAX_ATTEMPTS = 3;
+const READ_RETRY_BACKOFF_MS = [400, 1_200];
+/** Retry-After mayor que esto no se espera en silencio: se devuelve el
+ *  error honesto y la persona decide cuándo reintentar. */
+const READ_RETRY_AFTER_MAX_MS = 5_000;
+
+// Saneado de lo que el servidor devuelve en un error antes de que llegue a
+// una vista o a consola vía error boundary: un eco accidental de un token
+// o una clave en `error`/`details` no debe filtrarse. No se toca el resto
+// del mensaje (folio, horario, teléfono público del consultorio, etc.).
+const SECRET_TEXT_PATTERNS: [RegExp, string][] = [
+  [/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [oculto]'],
+  [/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[oculto]'],
+  [/\b(?:sk-[A-Za-z0-9_-]{8,}|re_[A-Za-z0-9]{8,})\b/g, '[oculto]'],
+  [/([?&](?:token|access_token|refresh_token|api[_-]?key|password|secret)=)[^&\s"']+/gi, '$1[oculto]'],
+  [/\b(token|password|passwd|secret|api[_-]?key|authorization|cookie)\s*[:=]\s*\S+/gi, '$1=[oculto]'],
+];
+function scrubErrorText(text: string): string {
+  let out = text;
+  for (const [pattern, replacement] of SECRET_TEXT_PATTERNS) out = out.replace(pattern, replacement);
+  return out.length > 500 ? `${out.slice(0, 500)}…` : out;
+}
+const SENSITIVE_DETAIL_KEY = /(token|password|passwd|secret|authorization|cookie|api[_-]?key|credential|private[_-]?key)/i;
+function scrubErrorDetails(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return scrubErrorText(value);
+  if (value === null || typeof value === 'number' || typeof value === 'boolean') return value;
+  if (depth >= 4) return '[…]';
+  if (Array.isArray(value)) return value.slice(0, 50).map((v) => scrubErrorDetails(v, depth + 1));
+  if (typeof value === 'object') {
+    const out: ApiErrorDetails = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (!SENSITIVE_DETAIL_KEY.test(k)) out[k] = scrubErrorDetails(v, depth + 1);
+    }
+    return out;
+  }
+  return undefined;
+}
+/** Retry-After (segundos o fecha HTTP) en ms, acotado a 2 min; undefined si no viene o no parsea. */
+function parseRetryAfterMs(res: Response): number | undefined {
+  const raw = res.headers.get('retry-after')?.trim();
+  if (!raw) return undefined;
+  const seconds = Number(raw);
+  const ms = Number.isFinite(seconds) ? seconds * 1_000 : Date.parse(raw) - Date.now();
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, 120_000) : undefined;
+}
+/** Error de transporte honesto: en escritura la respuesta perdida deja el
+ *  resultado incierto (pudo aplicarse); en lectura reintentar es seguro. */
+function transportError(timedOut: boolean, method: string): ApiError {
+  if (method === 'GET') {
+    return new ApiError(
+      timedOut ? 'La conexión tardó demasiado. Revisa tu internet e inténtalo de nuevo.'
+        : 'Sin conexión. Revisa tu internet e inténtalo de nuevo.',
+      0, timedOut ? 'timeout' : 'network');
+  }
+  return new ApiError(
+    timedOut
+      ? 'La conexión tardó demasiado y no pudimos confirmar si la acción se completó. Verifica el resultado antes de intentarlo otra vez.'
+      : 'Se perdió la conexión y no pudimos confirmar si la acción se completó. Verifica el resultado antes de intentarlo otra vez.',
+    0, timedOut ? 'timeout' : 'network');
+}
+
+async function requestOnce<T>(method: string, path: string, body?: unknown): Promise<T> {
   // Solo rutas relativas del mismo origen bajo '/api/'. Nada de URLs
   // absolutas ni '//host/...' (eso enviaría la cookie de sesión fuera),
   // ni rutas same-origin fuera de la API (este cliente no debe mandar la
@@ -97,15 +180,23 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   let payload: string | undefined;
   if (body !== undefined) {
-    try { payload = JSON.stringify(body); } catch (cause) {
+    try { payload = JSON.stringify(body); } catch {
       // Circular/BigInt de un caller: ApiError legible, no el TypeError
-      // crudo en inglés que errMsg pintaría en la vista.
-      const err = new ApiError('Datos no válidos. Revisa el formulario e inténtalo de nuevo.', 0, 'invalid_body');
-      err.cause = cause;
-      throw err;
+      // crudo en inglés que errMsg pintaría en la vista. Sin `cause`: la
+      // cadena cruda podría llevar datos del formulario a consola.
+      throw new ApiError('Datos no válidos. Revisa el formulario e inténtalo de nuevo.', 0, 'invalid_body');
     }
   }
+  // Timeout por intento con AbortController; el temporizador sigue vivo
+  // durante la lectura del cuerpo (un servidor que manda headers y luego
+  // se cuelga también debe cortar). Sin `cause` en el error de transporte:
+  // el mensaje ya es honesto y la causa cruda no aporta a la vista.
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller?.abort(); },
+    method === 'GET' ? API_READ_TIMEOUT_MS : API_WRITE_TIMEOUT_MS);
   let res: Response;
+  let text: string;
   try {
     // Cast de tipos: credentials/cache son del fetch del navegador; los
     // tipos de Workers (proyecto worker, ver withAdminTenant) no los traen.
@@ -115,30 +206,27 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       cache: 'no-store',
       headers: body !== undefined ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
       body: payload,
+      signal: controller?.signal,
     } as RequestInit);
-  } catch (cause) {
-    const err = new ApiError('Sin conexión. Revisa tu internet e inténtalo de nuevo.', 0, 'network');
-    err.cause = cause;
-    throw err;
+    // 401 en admin = sesión expirada/revocada (requireAuth): olvidar el rol
+    // conocido para no seguir propagando ?tenantId= de superadmin con una
+    // sesión que ya no existe (p. ej. logout en otra pestaña). El servidor
+    // ya lo rechazaría; esto evita el 403 confuso tras volver a entrar con
+    // otra cuenta sin recargar. Público/manage no tocan la sesión admin.
+    if (res.status === 401 && path.startsWith('/api/admin/')) sessionUser = null;
+    text = await res.text();
+  } catch {
+    throw transportError(timedOut, method);
+  } finally {
+    clearTimeout(timer);
   }
-  // 401 en admin = sesión expirada/revocada (requireAuth): olvidar el rol
-  // conocido para no seguir propagando ?tenantId= de superadmin con una
-  // sesión que ya no existe (p. ej. logout en otra pestaña). El servidor
-  // ya lo rechazaría; esto evita el 403 confuso tras volver a entrar con
-  // otra cuenta sin recargar. Público/manage no tocan la sesión admin.
-  if (res.status === 401 && path.startsWith('/api/admin/')) sessionUser = null;
-  let text: string;
-  try { text = await res.text(); } catch (cause) {
-    const err = new ApiError('Sin conexión. Revisa tu internet e inténtalo de nuevo.', 0, 'network');
-    err.cause = cause;
-    throw err;
-  }
+  const retryAfterMs = parseRetryAfterMs(res);
   const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
   let data: unknown = null;
   if (text) {
     if (contentType.includes('application/json') || contentType.includes('+json')) {
       try { data = JSON.parse(text); } catch {
-        throw new ApiError('El servidor respondió algo que no se pudo leer. Inténtalo de nuevo.', res.status, 'invalid_response');
+        throw new ApiError('El servidor respondió algo que no se pudo leer. Inténtalo de nuevo.', res.status, 'invalid_response', undefined, retryAfterMs);
       }
     } else if (contentType.includes('text/html')) {
       // HTML donde se esperaba JSON = fallback SPA o proxy tapando la API.
@@ -146,7 +234,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
       throw new ApiError(
         res.ok ? 'El servidor respondió algo que no se pudo leer. Inténtalo de nuevo.'
           : `Algo salió mal (${res.status}). Inténtalo de nuevo.`,
-        res.status, 'invalid_response');
+        res.status, 'invalid_response', undefined, retryAfterMs);
     } else {
       // Texto plano legítimo (p. ej. CSV): se entrega tal cual.
       try { data = JSON.parse(text); } catch { data = text; }
@@ -154,17 +242,21 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   if (!res.ok) {
     const d = (data && typeof data === 'object' && !Array.isArray(data)) ? data as Record<string, unknown> : {};
-    const serverMsg = typeof d.error === 'string' && d.error.trim() ? d.error
+    // Mensaje del servidor saneado y acotado; code solo con formato de
+    // código (snake_case corto), nunca texto libre que la vista/log repita.
+    const rawMsg = typeof d.error === 'string' && d.error.trim() ? d.error
       : typeof d.message === 'string' && d.message.trim() ? d.message : null;
-    const msg = serverMsg
+    const msg = (rawMsg ? scrubErrorText(rawMsg.trim()) : null)
       ?? (res.status === 401 ? 'Tu sesión expiró. Inicia sesión de nuevo.'
         : res.status === 409 ? 'Ese horario ya no está disponible. Elige otro, por favor.'
         : res.status === 429 ? 'Demasiados intentos. Espera un momento e inténtalo de nuevo.'
         : `Algo salió mal (${res.status}). Inténtalo de nuevo.`);
-    const { error: _error, message: _message, code: _code, ...details } = d;
+    const { error: _error, message: _message, code: _code, ...rawDetails } = d;
+    const details = scrubErrorDetails(rawDetails) as ApiErrorDetails;
     throw new ApiError(msg, res.status,
-      typeof d.code === 'string' && d.code ? d.code : undefined,
-      Object.keys(details).length ? details : undefined);
+      typeof d.code === 'string' && /^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(d.code) ? d.code : undefined,
+      Object.keys(details).length ? details : undefined,
+      retryAfterMs);
   }
   // 2xx sin cuerpo o JSON null: ningún endpoint del contrato responde
   // así (todo es objeto/arreglo, o texto CSV); entregarlo como T sería
@@ -174,6 +266,30 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     throw new ApiError('El servidor respondió algo que no se pudo leer. Inténtalo de nuevo.', res.status, 'invalid_response');
   }
   return data as T;
+}
+
+/** Reintento seguro: solo GET (lectura idempotente por contrato) ante
+ *  fallo transitorio de transporte o 502/503/504 de gateway. Nunca 4xx
+ *  (401/403/404/409/422/429 son respuesta, no transitorio), nunca una
+ *  escritura, y nunca contra un Retry-After largo del servidor. Cada
+ *  intento reevalúa withAdminTenant dentro de requestOnce, así un 401 o
+ *  un logout entre intentos no reenvía el tenant de superadmin. */
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const maxAttempts = method === 'GET' ? API_READ_MAX_ATTEMPTS : 1;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await requestOnce<T>(method, path, body);
+    } catch (e) {
+      const retryable = e instanceof ApiError
+        && (e.code === 'network' || e.code === 'timeout'
+          || e.status === 502 || e.status === 503 || e.status === 504)
+        && !(e.retryAfterMs !== undefined && e.retryAfterMs > READ_RETRY_AFTER_MAX_MS);
+      if (attempt >= maxAttempts || !retryable) throw e;
+      const backoff = READ_RETRY_BACKOFF_MS[attempt - 1] ?? 1_200;
+      const delay = Math.max(backoff, (e as ApiError).retryAfterMs ?? 0) + Math.random() * 200;
+      await new Promise<void>((resolve) => { setTimeout(resolve, delay); });
+    }
+  }
 }
 export const apiGet = <T>(path: string) => request<T>('GET', path);
 export const apiPost = <T>(path: string, body?: unknown) => request<T>('POST', path, body ?? {});
@@ -185,7 +301,10 @@ export const qs = (params: Record<string, string | number | undefined | null>) =
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') p.set(k, String(v));
   const s = p.toString(); return s ? `?${s}` : '';
 };
-export const errMsg = (e: unknown) => e instanceof Error && e.message ? e.message : 'Algo salió mal. Inténtalo de nuevo.';
+/** Mensaje para la vista: solo el de ApiError (ya honesto y saneado). Un
+ *  Error ajeno puede traer URL con token, datos del formulario o texto de
+ *  una librería; no se pinta ni se deja camino a consola tal cual. */
+export const errMsg = (e: unknown) => e instanceof ApiError && e.message ? e.message : 'Algo salió mal. Inténtalo de nuevo.';
 
 // ---------- Tipos de dominio ----------
 // Forma real de las rutas públicas (worker/routes/public.ts). Los campos

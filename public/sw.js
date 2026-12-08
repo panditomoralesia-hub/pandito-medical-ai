@@ -18,8 +18,19 @@
  *    segmento en cualquier posición: /assets/..%2fmanage%2f<token>.js o
  *    /foo/admin/… también son sensibles, no solo el prefijo inicial.
  *  - Peticiones con Authorization, no-GET, cross-origin o Range -> no se tocan.
+ *    Tampoco un subrecurso pedido con cache:'no-store', ni una navegación
+ *    así refresca la cáscara: quien pide no guardar, no se le guarda.
  *  - Respuestas no-200, opacas, redirigidas (para cáscara/precache) o con
- *    Set-Cookie -> no se cachean.
+ *    Set-Cookie -> no se cachean. Igual si el origen prohíbe guardarlas
+ *    (Cache-Control: no-store/private) o varían por credencial
+ *    (Vary: *, Cookie o Authorization: respuesta personalizada). Ojo:
+ *    no-cache SÍ se puede guardar (la cáscara y el manifest lo traen de
+ *    _headers; significa revalidar, no prohibir la copia offline).
+ *  - Subrecurso con % o \ en la ruta -> red directa: ningún nombre
+ *    cacheable (hash de Vite, iconos, foto) necesita codificación, y así
+ *    un disfraz codificado no entra por la rama de assets/allowlist ni
+ *    se precachea como asset de la cáscara (p. ej. un chunk del panel
+ *    con el nombre codificado esquivaría el filtro por nombre).
  *
  * Chunks lazy / code splitting (Vite, /assets/* con hash en el nombre):
  *  - Cache-first en una caché SIN versión (pandito-medical-assets): los
@@ -156,12 +167,27 @@ function hasSensitiveQuery(url) {
   return false;
 }
 
+/* El origen manda: si prohíbe guardar la respuesta (no-store/private) o
+ * esta varía por credencial (Vary con * o Cookie/Authorization),
+ * no entra a Cache Storage aunque la URL sea de la allowlist. no-cache no
+ * prohíbe guardar: la cáscara y el manifest lo traen y deben poder servirse
+ * offline; su frescura la da la navegación network-first / revalidación. */
+function responseForbidsCaching(response) {
+  const cacheControl = (response.headers.get('cache-control') || '').toLowerCase();
+  if (/(?:^|,)\s*(?:no-store|private)(?:\s*=|\s|,|$)/.test(cacheControl)) return true;
+  const vary = (response.headers.get('vary') || '').toLowerCase();
+  return vary
+    .split(',')
+    .some((field) => ['*', 'cookie', 'authorization'].includes(field.trim()));
+}
+
 function isCacheableResponse(response) {
   return (
     response &&
     response.status === 200 &&
     response.type === 'basic' &&
-    !response.headers.has('set-cookie')
+    !response.headers.has('set-cookie') &&
+    !responseForbidsCaching(response)
   );
 }
 
@@ -225,6 +251,11 @@ function shellAssetUrls(html) {
   const attr = /(?:src|href)\s*=\s*(?:"(\/assets\/[^"#?]+)"|'(\/assets\/[^'#?]+)')/g;
   for (const match of html.matchAll(attr)) {
     const path = match[1] || match[2];
+    // Sin codificación: un nombre con % o \ podría ser un chunk del panel
+    // disfrazado que el filtro por nombre no reconoce. Los assets reales
+    // de Vite no lo necesitan; si apareciera uno, no se precachea y la
+    // pareja cáscara+assets falla cerrada en vez de colarlo.
+    if (path.includes('%') || path.includes('\\')) continue;
     if (LAZY_ADMIN_CHUNK.test(path)) continue;
     // Ni disfrazado: /assets/..%2fmanage%2f… no es un asset de entrada.
     let decoded = path.replace(/\\/g, '/');
@@ -367,9 +398,11 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('message', (event) => {
   if (!event.data || event.data.type !== 'SKIP_WAITING') return;
-  // Solo un cliente de este origen puede pedir la activación inmediata.
+  // Solo una ventana de este origen puede pedir la activación inmediata
+  // (la UI de actualización vive en la página, no en un worker).
   try {
     if (!event.source || new URL(event.source.url).origin !== self.location.origin) return;
+    if (event.source.type && event.source.type !== 'window') return;
   } catch {
     return;
   }
@@ -394,7 +427,7 @@ async function migrateAssetsAndPurge() {
         continue;
       }
       if (url.origin !== self.location.origin || !url.pathname.startsWith('/assets/')) continue;
-      if (url.search) continue;
+      if (url.search || url.pathname.includes('%') || url.pathname.includes('\\')) continue;
       if (hasSensitiveSegment(normalizedPathname(url))) continue;
       if (await assets.match(request)) continue;
       const response = await old.match(request);
@@ -434,11 +467,33 @@ async function migrateAssetsAndPurge() {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      await migrateAssetsAndPurge();
-      await self.clients.claim();
+      try {
+        await migrateAssetsAndPurge();
+      } finally {
+        // Aunque la migración/poda falle (cuota, caché corrupta), la
+        // versión nueva debe tomar control: si no, las pestañas abiertas
+        // quedan con el SW viejo hasta la siguiente navegación y la UI
+        // de actualización espera un controllerchange que no llega.
+        await self.clients.claim();
+      }
     })(),
   );
 });
+
+/* La cáscara cacheada se valida antes de servirla offline, igual que al
+ * guardarla: una copia envenenada (HTML ajeno, no-store, Set-Cookie…) no
+ * se sirve como si fuera la app. Se lee un clon; el original se entrega. */
+async function isValidCachedShell(response) {
+  if (
+    !isCacheableResponse(response) ||
+    response.redirected ||
+    mimeEssence(response) !== 'text/html'
+  ) {
+    return false;
+  }
+  const html = await response.clone().text().catch(() => '');
+  return isShellHtml(html);
+}
 
 async function handleNavigation(request, url, event) {
   try {
@@ -448,6 +503,7 @@ async function handleNavigation(request, url, event) {
     // /manage/<token> y /admin jamás escriben en caché.
     if (
       url.pathname === '/' &&
+      request.cache !== 'no-store' &&
       !hasSensitiveQuery(url) &&
       isCacheableResponse(response) &&
       !response.redirected &&
@@ -472,23 +528,45 @@ async function handleNavigation(request, url, event) {
     return response;
   } catch {
     // Sin red: rutas sensibles -> offline.html (nunca una copia guardada);
-    // rutas públicas -> cáscara "/" si existe, si no offline.html.
+    // rutas públicas -> cáscara "/" si existe, si no offline.html. Todo lo
+    // cacheado se valida antes de servirse (marcador + MIME + sin
+    // no-store/Set-Cookie/redirección): una copia envenenada se borra y
+    // se cae a la siguiente opción honesta, nunca se finge la app.
     const cache = await caches.open(STATIC_CACHE);
+    const normalized = normalizedPathname(url);
     // Navegación directa a un archivo público precacheado (/offline.html,
-    // manifest, iconos): se sirve su copia, no la cáscara de la app.
+    // manifest, iconos): se sirve su copia validada, no la cáscara.
     if (url.pathname !== '/' && PRECACHE_URLS.includes(url.pathname)) {
       const precached = await cache.match(url.pathname);
-      if (precached) return precached;
-    }
-    if (!isSensitivePath(normalizedPathname(url))) {
+      if (precached) {
+        if (await isValidPublicStatic(url.pathname, precached)) return precached;
+        await cache.delete(url.pathname).catch(() => {});
+      }
+      // Sin copia válida de ese archivo no se sirve la cáscara en su
+      // lugar (sería fingir otra página): directo a offline.html/503.
+    } else if (!isSensitivePath(normalized) && !normalized.includes('%')) {
+      // % residual tras decodificar = codificación sospechosa: offline.
       const shell = await cache.match('/', { ignoreSearch: true });
-      if (shell) return shell;
+      if (shell) {
+        if (await isValidCachedShell(shell)) return shell;
+        await cache.delete('/').catch(() => {});
+      }
     }
-    const offline = (await cache.match('/offline.html')) || (await caches.match('/offline.html'));
-    if (offline) return offline;
+    // offline.html validado por marcador: primero la estática del
+    // precache y luego cualquier caché (la runtime puede traer una
+    // revalidación más nueva). Sin copia válida, 503 de texto honesto.
+    const offlineCandidates = [
+      await cache.match('/offline.html'),
+      await caches.match('/offline.html'),
+    ];
+    for (const candidate of offlineCandidates) {
+      if (candidate && (await isValidPublicStatic('/offline.html', candidate))) {
+        return candidate;
+      }
+    }
     return new Response('Sin conexión. Inténtalo de nuevo cuando tengas internet.', {
       status: 503,
-      headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
     });
   }
 }
@@ -579,7 +657,11 @@ async function handlePublicStatic(request, url, event) {
         return response;
       }
       const cacheable = await isValidPublicStatic(url.pathname, response);
-      if (cacheable) await cache.put(request, response.clone());
+      if (cacheable) {
+        // Si guardar falla (cuota, Vary:*…), la respuesta de red se
+        // entrega igual: un fallo de caché no debe fingir un 504.
+        await cache.put(request, response.clone()).catch(() => {});
+      }
       return response;
     })
     .catch(() => cached);
@@ -617,6 +699,12 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(handleNavigation(request, url, event));
     return;
   }
+
+  // Quien pide no guardar (cache:'no-store') va a red directa, y un
+  // subrecurso con % o \ en la ruta también: ningún nombre cacheable
+  // necesita codificación y así ningún disfraz entra a caché.
+  if (request.cache === 'no-store') return;
+  if (url.pathname.includes('%') || url.pathname.includes('\\')) return;
 
   // Subrecursos de rutas sensibles o con CUALQUIER query: red directa.
   // Lo cacheable (assets con hash, iconos, manifest, imágenes/fuentes) no

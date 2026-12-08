@@ -54,6 +54,9 @@ const EXPECTED: { provider: string; name: string; optional?: boolean; missing: s
 ];
 function statusBadge(i: Integration): { tone: 'green' | 'gold' | 'red' | 'gray'; label: string } {
   if (i.provider === 'google_calendar' && !i.configured) return { tone: 'gray', label: 'Opcional · desconectado' };
+  // Contradicción servidor (configured=false con estado de credenciales):
+  // manda configured; jamás anunciar credenciales que no pueden operar.
+  if (!i.configured && i.status === 'configured_not_verified') return { tone: 'gold', label: 'Sin configurar' };
   // Contrato del servidor: configured = puede operar (Resend exige clave +
   // remitente válido de dominio propio + sin demo; DeepSeek/Messenger,
   // credencial utilizable + sin demo), pero el estado es
@@ -65,9 +68,11 @@ function statusBadge(i: Integration): { tone: 'green' | 'gold' | 'red' | 'gray';
     case 'disconnected': return { tone: 'red', label: 'Desconectado' };
     case 'not_configured': return { tone: 'gold', label: 'Sin configurar' };
     case 'unknown': return { tone: 'gray', label: 'Sin datos del servidor' };
+    // Estado no reconocido: no se ecoa el texto crudo del servidor (podría
+    // decir «connected» sin que configured lo respalde).
     default: return i.configured
       ? { tone: 'gold', label: 'Credenciales presentes · sin verificar en vivo' }
-      : { tone: 'gold', label: i.status || 'Sin configurar' };
+      : { tone: 'gold', label: 'Sin configurar' };
   }
 }
 
@@ -158,11 +163,15 @@ export default function System({ toast }: { toast: Toast }) {
 
 function AiTab({ toast }: { toast: Toast }) {
   const { data, error, loading, reload } = useLoad(async () => {
-    const [ai, kb] = await Promise.all([
+    const [ai, kb, integrations] = await Promise.all([
       adminApi.aiSettings<{ settings: AiSettings; configured: boolean; mode: string }>(),
       adminApi.knowledgeBase<{ items: KbItem[] }>(),
+      // Solo para etiquetar «IA activada» con el estado real de Messenger;
+      // si esta consulta falla, no bloquea la pestaña (null = sin dato).
+      adminApi.integrations<Integration[]>().catch(() => null),
     ]);
-    return { ai, kb: kb.items };
+    const messenger = integrations?.find((i) => i.provider === 'messenger');
+    return { ai, kb: kb.items, messengerConfigured: messenger ? messenger.configured : null };
   });
   const [form, setForm] = useState<AiSettings>({ enabled: false });
   const [kbForm, setKbForm] = useState({ title: '', question: '', category: 'General', content: '', active: true });
@@ -180,7 +189,7 @@ function AiTab({ toast }: { toast: Toast }) {
     try {
       const r = await adminApi.putAiSettings<{ settings: AiSettings }>(form);
       setForm(r.settings);
-      toast('Configuración de IA guardada.');
+      toast('Configuración guardada: aplican «IA activada» y las reglas; modelo, tono, saludo, respuesta de respaldo y permisos siguen sin efecto hoy.');
     } catch (e) { toast(errMsg(e), false); }
     finally { setBusy(''); }
   }
@@ -213,7 +222,19 @@ function AiTab({ toast }: { toast: Toast }) {
         onChange={(e) => setForm({ ...form, [key]: e.target.checked })} />{label}
     </label>
   );
+  // Interruptores guardados que el motor NO lee (parseAiSettings solo toma
+  // enabled/rules/mainOffer): deshabilitados y etiquetados, no botones
+  // muertos. El valor guardado se conserva tal cual al guardar la IA
+  // (sigue en `form`), pero moverlos no cambiaría nada hoy.
+  const inertCheck = (label: string, key: keyof AiSettings) => (
+    <label className="a-muted flex min-h-11 cursor-not-allowed items-center gap-3 text-sm font-medium">
+      <input type="checkbox" className="size-5 shrink-0 accent-[#b76e79]" checked={!!form[key]} disabled
+        aria-label={`${label} (sin efecto hoy)`} />
+      {label} <Badge tone="gray">Sin efecto hoy</Badge>
+    </label>
+  );
   const offer = form.mainOffer;
+  const kbActiveCount = (data?.kb ?? []).filter((i) => (i.isActive ?? i.is_active ?? 1) === 1).length;
   const kbVisible = (data?.kb ?? []).filter((item) => {
     const q = kbSearch.trim().toLowerCase();
     if (!q) return true;
@@ -255,20 +276,50 @@ function AiTab({ toast }: { toast: Toast }) {
           <p className="a-muted mt-3 text-sm">
             Hoy el motor de la IA solo aplica <b>«IA activada»</b> y las <b>reglas</b> (más la oferta
             principal y la base de conocimiento). Modelo, tono, saludo, respuesta de respaldo y los
-            permisos de agendar/reagendar/escalar se guardan, pero todavía no cambian el comportamiento:
-            el modelo real lo fija el servidor.
+            permisos de agendar/reagendar/escalar están guardados, pero el motor no los lee: van
+            <b> deshabilitados y etiquetados «Sin efecto hoy»</b> para no ofrecer controles muertos.
+            El modelo real lo fija el servidor, no este panel; agendar/reagendar y escalar dudas
+            clínicas los rigen hoy las herramientas y guardas fijas del servidor.
           </p>
           <div className="mt-4 grid gap-4">
-            {check('IA activada para responder', 'enabled')}
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div><Label htmlFor="sys-ai-model">Modelo DeepSeek</Label>
-                <Input id="sys-ai-model" value={form.model ?? ''} onChange={(e) => setForm({ ...form, model: e.target.value })} placeholder="deepseek-flash" />
-                <p className="a-muted mt-1 text-xs">Vacío = <code>deepseek-flash</code> (default). Los nombres retirados se normalizan a ese modelo en el servidor.</p></div>
-              <div><Label htmlFor="sys-ai-tone">Tono</Label>
-                <Input id="sys-ai-tone" value={form.tone ?? ''} onChange={(e) => setForm({ ...form, tone: e.target.value })} placeholder="Cercano y profesional, español de México" /></div>
+            <div>
+              {check(!data?.ai.configured
+                ? 'IA activada (guardada; sin efecto hasta que DeepSeek opere)'
+                : data.messengerConfigured === false
+                  ? 'IA activada (guardada; sin efecto hasta que Messenger opere)'
+                  : 'IA activada para responder por Messenger', 'enabled')}
+              {!data?.ai.configured && (
+                <p className="a-muted text-xs">
+                  Encenderla hoy no hace que responda la IA: DeepSeek no está operando (motivo arriba).
+                  Queda guardada para cuando la clave opere; mientras tanto responde el mensaje seguro
+                  del sistema o una persona, según Messenger.
+                </p>
+              )}
+              {data?.ai.configured && data.messengerConfigured === false && (
+                <p className="a-muted text-xs">
+                  DeepSeek puede operar, pero Messenger no (sin token utilizable de la página o demo
+                  bloqueando; detalle en Integraciones): encenderla hoy no manda ninguna respuesta.
+                  Queda guardada para cuando Messenger opere.
+                </p>
+              )}
+              {data?.ai.configured && data.messengerConfigured === null && (
+                <p className="a-muted text-xs">
+                  No se pudo consultar el estado de Messenger: no se afirma que la IA pueda responder
+                  por ese canal; revisa Integraciones.
+                </p>
+              )}
             </div>
-            <div><Label htmlFor="sys-ai-greeting">Saludo</Label>
-              <Textarea id="sys-ai-greeting" value={form.greeting ?? ''} onChange={(e) => setForm({ ...form, greeting: e.target.value })} /></div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div><Label htmlFor="sys-ai-model">Modelo DeepSeek <Badge tone="gray">Sin efecto hoy</Badge></Label>
+                <Input id="sys-ai-model" value={form.model ?? ''} disabled aria-describedby="sys-ai-model-note" />
+                <p id="sys-ai-model-note" className="a-muted mt-1 text-xs">Valor guardado en el panel; el modelo efectivo de las llamadas lo fija el servidor, no este campo.</p></div>
+              <div><Label htmlFor="sys-ai-tone">Tono <Badge tone="gray">Sin efecto hoy</Badge></Label>
+                <Input id="sys-ai-tone" value={form.tone ?? ''} disabled aria-describedby="sys-ai-tone-note" />
+                <p id="sys-ai-tone-note" className="a-muted mt-1 text-xs">Guardado; el motor no lo lee hoy.</p></div>
+            </div>
+            <div><Label htmlFor="sys-ai-greeting">Saludo <Badge tone="gray">Sin efecto hoy</Badge></Label>
+              <Textarea id="sys-ai-greeting" value={form.greeting ?? ''} disabled aria-describedby="sys-ai-greeting-note" />
+              <p id="sys-ai-greeting-note" className="a-muted mt-1 text-xs">Guardado; el motor no lo lee hoy (el saludo real sale de las reglas y la oferta principal).</p></div>
             <div><Label htmlFor="sys-ai-rules">Reglas (sin diagnósticos)</Label>
               <Textarea id="sys-ai-rules" className="min-h-28" value={form.rules ?? ''} onChange={(e) => setForm({ ...form, rules: e.target.value })} />
               <p className="a-muted mt-1 text-xs">
@@ -278,11 +329,12 @@ function AiTab({ toast }: { toast: Toast }) {
                   4 000 caracteres a la IA; lo que pase de ahí se guarda pero no la instruye.</span>
                 )}
               </p></div>
-            <div><Label htmlFor="sys-ai-fallback">Respuesta de respaldo</Label>
-              <Textarea id="sys-ai-fallback" value={form.fallbackMessage ?? ''} onChange={(e) => setForm({ ...form, fallbackMessage: e.target.value })} /></div>
-            {check('Puede agendar citas', 'canBook')}
-            {check('Puede reagendar / cancelar', 'canReschedule')}
-            {check('Escalar a humano ante dudas clínicas', 'escalateOnMedical')}
+            <div><Label htmlFor="sys-ai-fallback">Respuesta de respaldo <Badge tone="gray">Sin efecto hoy</Badge></Label>
+              <Textarea id="sys-ai-fallback" value={form.fallbackMessage ?? ''} disabled aria-describedby="sys-ai-fallback-note" />
+              <p id="sys-ai-fallback-note" className="a-muted mt-1 text-xs">Guardada; el motor no la lee hoy (usa su mensaje seguro fijo con la oferta principal).</p></div>
+            {inertCheck('Puede agendar citas', 'canBook')}
+            {inertCheck('Puede reagendar / cancelar', 'canReschedule')}
+            {inertCheck('Escalar a humano ante dudas clínicas', 'escalateOnMedical')}
           </div>
           <div className="mt-5 flex justify-end">
             <Button loading={busy === 'ai'} onClick={() => void saveAi()}><Save className="size-4" /> Guardar IA</Button>
@@ -317,7 +369,7 @@ function AiTab({ toast }: { toast: Toast }) {
             <label className="flex min-h-11 cursor-pointer items-center gap-3 text-sm font-medium">
               <input type="checkbox" className="size-5 shrink-0 accent-[#b76e79]" checked={kbForm.active}
                 onChange={(e) => setKbForm({ ...kbForm, active: e.target.checked })} />
-              Activa para la IA
+              Activa para la IA{data?.ai.configured ? '' : ' (cuando DeepSeek opere)'}
             </label>
             <Button loading={busy === 'kb'} onClick={() => void addKb()}><Plus className="size-4" /> Agregar entrada</Button>
           </div>
@@ -340,7 +392,11 @@ function AiTab({ toast }: { toast: Toast }) {
                   </div>
                   <div className="mt-1 flex flex-wrap gap-1.5">
                     {item.category && <Badge tone="beige">{item.category}</Badge>}
-                    <Badge tone={active ? 'green' : 'gray'}>{active ? 'Activa' : 'Inactiva'}</Badge>
+                    <Badge tone={active && kbActiveCount <= 30 && data?.ai.configured ? 'green' : 'gray'}>
+                      {!active ? 'Inactiva'
+                        : kbActiveCount > 30 ? 'Activa · sujeta al tope de 30'
+                        : data?.ai.configured ? 'Activa' : 'Activa · IA sin operar'}
+                    </Badge>
                   </div>
                   {item.question && item.question !== item.title && (
                     <p className="mt-2 text-sm font-medium">¿{item.question.replace(/^[¿?]+|[¿?]+$/g, '')}?</p>
@@ -507,6 +563,12 @@ const MOTOR_TEMPLATE_KEYS = new Set([
   'appointment_rescheduled', 'waitlist_available',
 ]);
 
+// Plantilla que hoy no manda nada: clave que el motor no busca, o la de
+// lista de espera (clave del motor sin emisor automático). Sus campos van
+// deshabilitados; se conserva tal cual al guardar las demás.
+const isInertTemplate = (t: Template) =>
+  !MOTOR_TEMPLATE_KEYS.has(t.key) || t.key === 'waitlist_available';
+
 function TemplatesTab({ toast }: { toast: Toast }) {
   const { data, error, loading, reload } = useLoad(() => adminApi.templates<{ templates: Template[] }>());
   const [list, setList] = useState<Template[]>([]);
@@ -514,10 +576,13 @@ function TemplatesTab({ toast }: { toast: Toast }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => { if (data) setList(data.templates); }, [data]);
   async function save() {
-    if (list.some((t) => !t.name.trim())) { toast('Ninguna plantilla puede quedar sin nombre (el servidor pondría «Plantilla» en silencio).', false); return; }
-    if (list.some((t) => !t.body.trim())) { toast('Ninguna plantilla puede quedar con el mensaje vacío.', false); return; }
-    if (list.some((t) => t.body.length > 10000)) { toast('Hay una plantilla demasiado larga (máx. 10 000 caracteres por mensaje).', false); return; }
-    if (list.some((t) => t.channel === 'email' && !String(t.subject ?? '').trim())) {
+    // Solo se validan las editables: una inerte deshabilitada no debe
+    // bloquear guardar las demás por un campo que no se puede tocar.
+    const editable = list.filter((t) => !isInertTemplate(t));
+    if (editable.some((t) => !t.name.trim())) { toast('Ninguna plantilla editable puede quedar sin nombre (el servidor pondría «Plantilla» en silencio).', false); return; }
+    if (editable.some((t) => !t.body.trim())) { toast('Ninguna plantilla editable puede quedar con el mensaje vacío.', false); return; }
+    if (editable.some((t) => t.body.length > 10000)) { toast('Hay una plantilla demasiado larga (máx. 10 000 caracteres por mensaje).', false); return; }
+    if (editable.some((t) => t.channel === 'email' && !String(t.subject ?? '').trim())) {
       toast('Las plantillas de correo necesitan asunto.', false); return;
     }
     setBusy(true);
@@ -525,9 +590,12 @@ function TemplatesTab({ toast }: { toast: Toast }) {
       const r = await adminApi.putTemplates<{ templates: Template[] }>({ templates: list });
       setList(r.templates);
       const unused = r.templates.filter((t) => !MOTOR_TEMPLATE_KEYS.has(t.key));
+      const hasWaitlist = r.templates.some((t) => t.key === 'waitlist_available');
       toast(unused.length
         ? `Plantillas guardadas, pero ${unused.length} tienen una clave que el motor no busca (${unused.map((t) => t.key).join(', ')}): esas no se usarán en los avisos.`
-        : 'Plantillas guardadas. Se usan en confirmaciones y recordatorios.', unused.length === 0);
+        : hasWaitlist
+          ? 'Plantillas guardadas. Confirmación, recordatorios, cancelación y reagendado sí se usan; la de lista de espera sigue sin envío automático.'
+          : 'Plantillas guardadas. Se usan en confirmación, recordatorios, cancelación y reagendado.', unused.length === 0);
     } catch (e) { toast(errMsg(e), false); }
     finally { setBusy(false); }
   }
@@ -543,20 +611,24 @@ function TemplatesTab({ toast }: { toast: Toast }) {
           <div className="grid items-start gap-4 lg:grid-cols-2">
             {list.map((t, i) => {
               const id = `${t.key}-${t.channel}`;
+              const inert = isInertTemplate(t);
               return (
                 <section key={id} className="a-surface rounded-3xl p-6">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="font-serif text-lg">{t.name}</h3>
-                    <Badge tone={t.channel === 'email' ? 'beige' : 'rose'}>{t.channel === 'email' ? 'Correo' : 'Messenger'}</Badge>
+                    <div className="flex flex-wrap gap-1.5">
+                      {inert && <Badge tone="gray">Sin envío automático hoy</Badge>}
+                      <Badge tone={t.channel === 'email' ? 'beige' : 'rose'}>{t.channel === 'email' ? 'Correo' : 'Messenger'}</Badge>
+                    </div>
                   </div>
                   <p className="a-muted mt-0.5 text-xs">Clave: {t.key}</p>
                   {t.key === 'waitlist_available' && (
                     <p className="mt-2 text-sm font-medium text-amber-700 dark:text-amber-300">
                       Clave del motor, pero hoy ningún aviso automático la envía (la lista de espera es manual):
-                      editarla no manda nada hasta que exista ese emisor.
+                      campos deshabilitados hasta que exista ese emisor; se conserva tal cual.
                     </p>
                   )}
-                  {malformedVars(t) && (
+                  {!inert && malformedVars(t) && (
                     <p className="mt-2 text-sm font-medium text-amber-700 dark:text-amber-300">
                       Hay un marcador mal formado (p. ej. {'{{patient-name}}'} o sin cerrar): el motor no lo
                       sustituye y puede quedar literal en el aviso. Usa solo las variables listadas arriba.
@@ -564,23 +636,24 @@ function TemplatesTab({ toast }: { toast: Toast }) {
                   )}
                   {!MOTOR_TEMPLATE_KEYS.has(t.key) && (
                     <p className="mt-2 text-sm font-medium text-amber-700 dark:text-amber-300">
-                      Esta clave no la busca el motor de avisos: guardarla no cambia ningún mensaje real.
+                      Esta clave no la busca el motor de avisos: campos deshabilitados, no cambia ningún
+                      mensaje real y se conserva tal cual al guardar las demás.
                     </p>
                   )}
-                  {unknownVars(t).length > 0 && (
+                  {!inert && unknownVars(t).length > 0 && (
                     <p className="mt-2 text-sm font-medium text-amber-700 dark:text-amber-300">
                       Variables no soportadas ({unknownVars(t).map((v) => `{{${v}}}`).join(' ')}):
                       el motor las borra del mensaje al enviar.
                     </p>
                   )}
-                  <div className="mt-3"><Label htmlFor={`tpl-${id}-name`}>Nombre</Label>
-                    <Input id={`tpl-${id}-name`} value={t.name} onChange={(e) => setList(list.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} /></div>
+                  <div className="mt-3"><Label htmlFor={`tpl-${id}-name`}>Nombre{inert ? ' (sin envío automático hoy)' : ''}</Label>
+                    <Input id={`tpl-${id}-name`} value={t.name} disabled={inert} onChange={(e) => setList(list.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} /></div>
                   {t.channel === 'email' && (
-                    <div className="mt-3"><Label htmlFor={`tpl-${id}-subject`}>Asunto</Label>
-                      <Input id={`tpl-${id}-subject`} value={t.subject ?? ''} onChange={(e) => setList(list.map((x, j) => (j === i ? { ...x, subject: e.target.value } : x)))} /></div>
+                    <div className="mt-3"><Label htmlFor={`tpl-${id}-subject`}>Asunto{inert ? ' (sin envío automático hoy)' : ''}</Label>
+                      <Input id={`tpl-${id}-subject`} value={t.subject ?? ''} disabled={inert} onChange={(e) => setList(list.map((x, j) => (j === i ? { ...x, subject: e.target.value } : x)))} /></div>
                   )}
-                  <div className="mt-3"><Label htmlFor={`tpl-${id}-body`}>Mensaje</Label>
-                    <Textarea id={`tpl-${id}-body`} className="min-h-28" value={t.body}
+                  <div className="mt-3"><Label htmlFor={`tpl-${id}-body`}>Mensaje{inert ? ' (sin envío automático hoy)' : ''}</Label>
+                    <Textarea id={`tpl-${id}-body`} className="min-h-28" value={t.body} disabled={inert}
                       onChange={(e) => setList(list.map((x, j) => (j === i ? { ...x, body: e.target.value } : x)))} />
                     <p className={`mt-1 text-xs ${t.body.length > 10000 ? 'font-bold text-red-600' : 'a-muted'}`}>
                       {t.body.length}/10 000 caracteres. {'{{manage_url}}'} no es un enlace: se resuelve como
@@ -654,6 +727,11 @@ const GOOGLE_SCOPE_LABEL: Record<string, string> = {
   'https://www.googleapis.com/auth/calendar.events': 'ver y editar los eventos de su calendario',
   'https://www.googleapis.com/auth/calendar.freebusy': 'ver sus horarios ocupados',
 };
+// Solo NOMBRES de variable (MAYÚSCULAS_CON_GUION_BAJO): si el servidor
+// mandara otra cosa en `missing`, no se ecoa en pantalla (podría ser un
+// valor, no un nombre). Sin literales de nombres de secreto en el front.
+const missingVarNames = (missing: string[] | undefined): string[] =>
+  [...new Set((missing ?? []).filter((name) => /^[A-Z][A-Z0-9_]{2,63}$/.test(name)))];
 
 function GoogleCalendarCard({ toast, onChanged }: { toast: Toast; onChanged: () => void }) {
   const { data, error, loading, reload } = useLoad(() => apiGet<GoogleStatus>(googlePath('status')));
@@ -780,7 +858,7 @@ function GoogleCalendarCard({ toast, onChanged }: { toast: Toast; onChanged: () 
           La autorización la da la doctora en la pantalla oficial de Google, con su cuenta y su contraseña
           solo en Google: esta plataforma nunca la ve ni la pide.
           {data && data.scopes.length > 0 && (
-            <> Permiso solicitado: {data.scopes.map((s) => GOOGLE_SCOPE_LABEL[s] ?? s).join(' y ')}.
+            <> Permiso solicitado: {data.scopes.map((s) => GOOGLE_SCOPE_LABEL[s] ?? 'un permiso de calendario adicional').join(' y ')}.
             Nada de correo, contactos ni archivos.</>
           )}
         </span>
@@ -800,14 +878,15 @@ function GoogleCalendarCard({ toast, onChanged }: { toast: Toast; onChanged: () 
       {data && !data.configured && (
         <div className="mt-4">
           <Alert tone="info">
-            <b>Desconectado: Google no está disponible en el servidor</b> (configuración incompleta o bloqueada en este entorno).{' '}
+            <b>Google no opera en este servidor</b> (configuración incompleta o bloqueada en este entorno;
+            si hubiera una conexión guardada, no sincroniza aquí).{' '}
             {data.demoBlocked && (
               <>Este despliegue está en modo demo o con configuración contradictoria: cero salidas
               externas hacia Google, aunque hubiera credenciales cargadas.{' '}</>
             )}
-            {data.missing.length > 0 && (
+            {missingVarNames(data.missing).length > 0 && (
               <>Faltan estos secretos del Worker (solo nombres, los valores nunca se muestran aquí):{' '}
-                {data.missing.map((name) => <code key={name} className="mx-0.5 font-semibold">{name}</code>)}.</>
+                {missingVarNames(data.missing).map((name) => <code key={name} className="mx-0.5 font-semibold">{name}</code>)}.</>
             )}
             {!data.redirectUriValid && !data.missing.includes('GOOGLE_REDIRECT_URI') && (
               <> Además, <code className="font-semibold">GOOGLE_REDIRECT_URI</code> no coincide con este
@@ -825,11 +904,20 @@ function GoogleCalendarCard({ toast, onChanged }: { toast: Toast; onChanged: () 
       {data && data.doctors.length > 0 && (
         <ul className="mt-4 space-y-3">
           {data.doctors.map((doctor) => {
+            // Verde «Conectado» solo con conexión guardada + servidor
+            // operando + sincronización registrada; un status suelto del
+            // servidor no basta para afirmarlo.
             const badge = doctor.connected && !data.configured
               ? { tone: 'gold' as const, label: 'Conectada · sin operar en este entorno' }
               : doctor.connected && !doctor.lastSyncAt
                 ? { tone: 'gold' as const, label: 'Conectada · sin sincronizar todavía' }
-                : GOOGLE_DOCTOR_BADGE[doctor.status] ?? GOOGLE_DOCTOR_BADGE.disconnected;
+                : doctor.connected && data.configured && doctor.lastSyncAt
+                  ? GOOGLE_DOCTOR_BADGE.connected
+                  : doctor.status === 'error'
+                    ? GOOGLE_DOCTOR_BADGE.error
+                    : !data.configured
+                      ? GOOGLE_DOCTOR_BADGE.not_configured
+                      : GOOGLE_DOCTOR_BADGE.disconnected;
             const result = results[doctor.doctorId];
             // Sin secretos el estado colapsa a not_configured, pero puede
             // quedar una conexión guardada (bloqueos/sync previos): permitir
@@ -942,7 +1030,8 @@ function IntegrationsTab({ toast }: { toast: Toast }) {
         <p className="a-muted text-sm">
           {configuredCount} de {cards.length} integraciones reportadas como configuradas por el servidor
           (credenciales utilizables, sin verificar en vivo; Google Calendar se reporta en su propia tarjeta).
-          Probar conexión no envía mensajes ni gasta saldo.
+          «Comprobar credenciales» no llama al proveedor, no envía mensajes ni gasta saldo:
+          solo revisa en el servidor si las credenciales pueden operar.
         </p>
         <Button size="sm" variant="outline" onClick={() => void reload()}>
           <RefreshCw className="size-4" /> Actualizar estado
@@ -961,7 +1050,9 @@ function IntegrationsTab({ toast }: { toast: Toast }) {
               </div>
               {i.publicInfo?.pageName && (
                 <p className="a-surface2 mt-3 rounded-xl px-3 py-2 text-xs">
-                  Página: <b>{i.publicInfo.pageName}</b> · page_id {i.publicInfo.pageId} (dato público, no secreto)
+                  Página: <b>{i.publicInfo.pageName}</b>
+                  {/^\d+$/.test(i.publicInfo.pageId ?? '') && <> · page_id {i.publicInfo.pageId}</>}
+                  {' '}(dato público, no secreto)
                 </p>
               )}
               <p className="a-muted mt-3 text-sm leading-relaxed">{integrationDetail(i)}</p>
@@ -974,14 +1065,15 @@ function IntegrationsTab({ toast }: { toast: Toast }) {
               )}
               {result && (
                 <p className="a-accent-bg mt-3 rounded-xl px-3 py-2 text-sm">
-                  <b>{result.ok ? 'Configurado sin verificar en vivo: ' : 'Prueba sin conexión: '}</b>{result.detail}
+                  <b>{result.ok ? 'Configurado sin verificar en vivo: ' : 'Comprobación sin conexión en vivo: '}</b>{result.detail}
                 </p>
               )}
               {i.status === 'unknown'
-                ? <p className="a-muted mt-5 text-sm">Sin datos del servidor: no hay conexión que probar.</p>
+                ? <p className="a-muted mt-5 text-sm">Sin datos del servidor: no hay credenciales que comprobar.</p>
                 : <Button className="mt-5" size="sm" variant="outline" loading={testing === i.provider}
+                    aria-label={`Comprobar credenciales de ${i.name} (sin llamada en vivo)`}
                     onClick={() => void test(i.provider)}>
-                    <FlaskConical className="size-4" /> Probar conexión
+                    <FlaskConical className="size-4" /> Comprobar credenciales (sin llamada en vivo)
                   </Button>}
             </article>
           );

@@ -1,3 +1,7 @@
+/* Tipografía elegante de la casa: Cormorant Garamond (titulares serif
+   femeninos) + Jost (sans geométrica ligera). display=swap y pilas con
+   Georgia/system-ui de respaldo: sin red, la página se ve igual de digna. */
+@import url("https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500;1,600&family=Jost:wght@400;500;600;700&display=swap");
 @import "tailwindcss";
 /* dark: sigue las DOS señales del admin, igual que foco/caret/chevron de
    abajo: .dark en <html> (AdminApp/main.tsx la sincronizan) y
@@ -7,7 +11,7 @@
    utilidades dark: de ui.tsx claras: contraste roto un instante.
    Con ambas señales en sincronía no cambia nada visual. */
 @custom-variant dark (&:where(.dark, .dark *, [data-theme='dark'], [data-theme='dark'] *));
-@theme{--color-rose-dust:#b76e79;--color-blush:#f3e2e0;--color-beige:#f5efe6;--color-gold-soft:#c9a86a;--color-ink:#2b2320;--font-sans:Inter,system-ui,sans-serif;--font-serif:Georgia,"Times New Roman",serif;}
+@theme{--color-rose-dust:#b76e79;--color-blush:#f6e8ea;--color-beige:#f5efe6;--color-gold-soft:#c9a86a;--color-ink:#2b2320;--font-sans:"Jost",Inter,system-ui,sans-serif;--font-serif:"Cormorant Garamond",Georgia,"Times New Roman",serif;}
 
 /* --- Base accesible (docs/PWA.md §3–§4) ---
    En @layer base para que las utilidades de cada componente (ring, etc.)
@@ -25,7 +29,7 @@
        ni el elemento enfocado al tabular (WCAG 2.4.11). */
     scroll-padding-top: calc(5.5rem + env(safe-area-inset-top, 0px));
   }
-  body { background: #fffaf7; color: #2b2320; font-family: Inter, system-ui, sans-serif; }
+  body { background: #fffaf7; color: #2b2320; font-family: "Jost", Inter, system-ui, sans-serif; }
 
   /* Táctil: sin gesto de doble-tap-zoom sobre controles (el pinch-zoom
      sigue disponible; manipulation = pan-x pan-y pinch-zoom, así que el
@@ -282,4 +286,45 @@ a[href="#contenido"]:not(.skip-link) { display: none !important; }
   input:active, select:active, [role="button"]:active { scale: none !important; }
   [class*="hover:-translate"]:hover, [class*="hover:translate"]:hover { translate: none !important; }
   [class*="hover:scale"]:hover { scale: none !important; }
+}
+
+/* --- Pública premium (PublicApp) ---
+   Botones CTA: el Button compartido trae whitespace-nowrap y alto fijo;
+   en 320px una etiqueta larga («Agenda tu chequeo · $1,200») se cortaba.
+   .site-cta-btn permite que el texto envuelva en dos líneas centradas y
+   que el botón crezca: nunca texto cortado ni desborde horizontal.
+   Sin capa a propósito: gana a las utilidades Tailwind (en @layer). */
+.site-cta-btn {
+  white-space: normal;
+  height: auto;
+  min-height: 52px;
+  padding-top: .8rem;
+  padding-bottom: .8rem;
+  line-height: 1.25;
+  text-align: center;
+  overflow-wrap: anywhere;
+  letter-spacing: .02em;
+}
+/* Aparición sutil al hacer scroll (PublicApp añade .is-visible con
+   IntersectionObserver). Sin JS/observador la clase is-visible se pone
+   igual desde el efecto; con reduced-motion se muestra sin animar. */
+.site-reveal {
+  opacity: 0;
+  transform: translateY(18px);
+  transition: opacity .7s ease, transform .7s cubic-bezier(.22, 1, .36, 1);
+}
+.site-reveal.is-visible { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .site-reveal { opacity: 1; transform: none; transition: none; }
+}
+/* Capital elegante en el «Conócela» de la doctora. */
+.site-dropcap::first-letter {
+  font-family: "Cormorant Garamond", Georgia, serif;
+  font-size: 2.6em;
+  font-weight: 600;
+  line-height: .85;
+  float: left;
+  padding-right: .12em;
+  padding-top: .05em;
+  color: var(--site-primary-strong, #8a4b58);
 }

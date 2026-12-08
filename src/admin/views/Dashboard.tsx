@@ -21,6 +21,12 @@
 // - Ocupación NO se muestra: el servidor no envía capacidad/horarios para
 //   calcularla y no se inventa un denominador. La asistencia sí se deriva de
 //   conteos reales, con denominador cero protegido (ver attendancePct).
+// - Auto-refresco discreto cada minuto: solo con la pestaña visible, con
+//   conexión y sin otra carga en curso; al volver a la pestaña (o recuperar
+//   conexión) refresca si el último dato ya venció. No usa aria-live: un
+//   lector de pantalla no debe anunciar el resumen cada minuto. El intervalo
+//   y los listeners se limpian al desmontar.
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarDays, CircleCheck, Clock, MessagesSquare, RefreshCw, Stethoscope, Users, Wallet } from 'lucide-react';
 import { Button } from '../../components';
 import { apiGet, TZ } from '../../lib/api';
@@ -102,9 +108,78 @@ function safeWhen(iso: string): string {
   return iso && !Number.isNaN(Date.parse(iso)) ? fmtWhen(iso) : 'Hora por confirmar';
 }
 
+/** Cadencia del auto-refresco: un minuto basta para un resumen. */
+export const DASHBOARD_AUTO_REFRESH_MS = 60_000;
+
+/**
+ * ¿Toca refrescar solo? Solo con la pestaña visible, con conexión y sin
+ * otra carga en curso (nunca se solapan dos peticiones ni se gasta red en
+ * una pestaña que nadie está viendo).
+ */
+export function shouldAutoRefresh(state: {
+  visibilityState: string; online: boolean; busy: boolean;
+}): boolean {
+  return state.visibilityState === 'visible' && state.online && !state.busy;
+}
+
+/** ¿El último dato recibido ya venció? Sin dato previo, sí (hay que pedirlo). */
+export function isDashboardStale(lastUpdatedAt: number | null, now: number): boolean {
+  return lastUpdatedAt === null || now - lastUpdatedAt >= DASHBOARD_AUTO_REFRESH_MS;
+}
+
+/** Hora (America/Mexico_City) en que se recibió el último dato real. */
+export function updatedAtLabel(ts: number): string {
+  return new Intl.DateTimeFormat('es-MX', {
+    timeZone: TZ, hour: 'numeric', minute: '2-digit', hour12: true,
+  }).format(new Date(ts));
+}
+
 export default function Dashboard({ goAgenda }: { goAgenda: () => void }) {
   const { data, error, loading, refreshing, reload } = useLoad(() => apiGet<DashboardData>('/api/admin/dashboard'));
-  const m = data?.metrics ?? {};
+  // Último dato real recibido (hora de recepción, no inventada): se marca
+  // cuando llega una respuesta nueva del servidor, manual o automática.
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
+  const lastUpdatedRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (!data) return;
+    const now = Date.now();
+    lastUpdatedRef.current = now;
+    setLastUpdatedAt(now);
+  }, [data]);
+
+  // Una sola petición a la vez entre botón, reintento y auto-refresco.
+  const inFlightRef = useRef(false);
+  const refresh = useCallback(async () => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    try { await reload(); } finally { inFlightRef.current = false; }
+  }, [reload]);
+  const busyRef = useRef(false);
+  busyRef.current = loading || refreshing || inFlightRef.current;
+
+  useEffect(() => {
+    const canRefresh = () => shouldAutoRefresh({
+      visibilityState: document.visibilityState,
+      online: navigator.onLine,
+      busy: busyRef.current,
+    });
+    const tick = () => { if (canRefresh()) void refresh(); };
+    // Al volver a la pestaña o recuperar conexión no se espera al siguiente
+    // minuto si el dato ya venció; si sigue fresco, no se pide nada.
+    const catchUp = () => {
+      if (canRefresh() && isDashboardStale(lastUpdatedRef.current, Date.now())) void refresh();
+    };
+    const intervalId = window.setInterval(tick, DASHBOARD_AUTO_REFRESH_MS);
+    document.addEventListener('visibilitychange', catchUp);
+    window.addEventListener('online', catchUp);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', catchUp);
+      window.removeEventListener('online', catchUp);
+    };
+  }, [refresh]);
+
+  const m = (data?.metrics && typeof data.metrics === 'object') ? data.metrics : {};
   const asistencia = attendancePct(m.completedThisMonth, m.noShowThisMonth);
   const cards = [
     {
@@ -142,38 +217,56 @@ export default function Dashboard({ goAgenda }: { goAgenda: () => void }) {
       sub: 'En la página pública',
     },
   ];
-  const last7 = data?.last7Days ?? [];
+  // null = el servidor no devolvió ese bloque (no se disfraza de «vacío»);
+  // [] = sí lo devolvió y de verdad no hay nada.
+  const last7 = Array.isArray(data?.last7Days) ? data.last7Days : [];
+  const last7Total = last7.reduce((sum, d) => sum + (safeNum(d.count) ?? 0), 0);
   const maxBar = Math.max(1, ...last7.map((d) => safeNum(d.count) ?? 0));
-  const byStatus = Object.entries(data?.byStatus ?? {});
-  const byStatusTotal = byStatus.reduce((sum, [, n]) => sum + (safeNum(n) ?? 0), 0);
+  const nextAppointments = Array.isArray(data?.nextAppointments) ? data.nextAppointments : null;
+  const topServices = Array.isArray(data?.topServices) ? data.topServices : null;
+  const byStatus = (data?.byStatus && typeof data.byStatus === 'object')
+    ? Object.entries(data.byStatus) : null;
+  const byStatusTotal = (byStatus ?? []).reduce((sum, [, n]) => sum + (safeNum(n) ?? 0), 0);
   const serverTz = data?.timezone || TZ;
   // La configuración vigente es America/Mexico_City; si el servidor
   // reportara otra zona, el copy la nombra tal cual en vez de seguir
   // diciendo "hora de México" sobre cortes hechos en otra zona.
   const tzLabel = serverTz === TZ ? `hora de México (${TZ})` : `zona del servidor (${serverTz})`;
   return (
-    <div>
+    <div aria-busy={loading || refreshing || undefined}>
       <PageHeader
         title="Resumen del consultorio"
         desc={data
           ? `Hoy es ${dayKeyLabel(data.date, 'long')} en ${tzLabel}. ${data.demo ? 'Datos de ejemplo (demo) guardados en D1.' : 'Métricas reales de la base de datos (D1).'}`
           : 'Métricas de la base de datos (D1), en hora de México (America/Mexico_City).'}
-        actions={<><Button variant="outline" loading={refreshing} onClick={() => void reload()}><RefreshCw className="size-4" /> Actualizar</Button>
-          <Button onClick={goAgenda}><CalendarDays className="size-4" /> Ver agenda</Button></>} />
-      <LoadState loading={loading} error={error} hasData={!!data} onRetry={() => void reload()}>
+        actions={<><Button variant="outline" loading={refreshing} aria-label="Actualizar resumen ahora" onClick={() => void refresh()}><RefreshCw aria-hidden className="size-4" /> Actualizar</Button>
+          <Button onClick={goAgenda}><CalendarDays aria-hidden className="size-4" /> Ver agenda</Button></>} />
+      {/* Sin aria-live a propósito: se actualiza solo y no debe interrumpir
+          a quien usa lector de pantalla cada minuto. */}
+      <p className="a-muted -mt-3 mb-5 text-xs">
+        Se actualiza solo cada minuto mientras esta pestaña está visible.
+        {lastUpdatedAt !== null && <> Última actualización recibida a las{' '}
+          <time dateTime={new Date(lastUpdatedAt).toISOString()}>{updatedAtLabel(lastUpdatedAt)}</time>{' '}
+          ({TZ}).</>}
+      </p>
+      <LoadState loading={loading} error={error} hasData={!!data} onRetry={() => void refresh()}>
         {data && <>
           {data.demo && <p className="a-accent-bg mb-5 rounded-2xl px-4 py-3 text-sm font-medium">Modo demo: los datos son ficticios y editables. Nada de esto es de pacientes reales.</p>}
-          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+          <section aria-labelledby="dashboard-indicadores" className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+            <h2 id="dashboard-indicadores" className="sr-only">Indicadores</h2>
             {cards.map((c) => (
-              <div key={c.label} className="a-surface min-w-0 rounded-3xl p-4 sm:p-5">
-                <c.icon className="a-accent size-6" />
-                <p className="mt-3 break-words font-serif text-2xl leading-none sm:text-3xl">{c.value}</p>
-                <p className="mt-2 text-sm font-semibold">{c.label}</p>
-                <p className="a-muted break-words text-xs">{c.sub}</p>
+              // En el DOM va primero el nombre y luego el valor (un lector
+              // de pantalla oye «Pacientes: 12», no «12 Pacientes»); el
+              // orden visual no cambia (flex order).
+              <div key={c.label} className="a-surface flex min-w-0 flex-col rounded-3xl p-4 sm:p-5">
+                <c.icon aria-hidden className="a-accent size-6" />
+                <h3 className="order-2 mt-2 text-sm font-semibold">{c.label}</h3>
+                <p className="order-1 mt-3 break-words font-serif text-2xl leading-none sm:text-3xl">{c.value}</p>
+                <p className="a-muted order-3 break-words text-xs">{c.sub}</p>
               </div>
             ))}
             <div className="a-surface min-w-0 rounded-3xl p-4 sm:p-5">
-              <p className="text-sm font-semibold">Citas últimos 7 días</p>
+              <h3 className="text-sm font-semibold">Citas últimos 7 días</h3>
               <p className="a-muted text-xs">Sin canceladas · incluye hoy</p>
               {last7.length === 0
                 ? <p className="a-muted mt-4 text-sm">El servidor no devolvió el conteo por día.</p>
@@ -196,17 +289,21 @@ export default function Dashboard({ goAgenda }: { goAgenda: () => void }) {
                       );
                     })}
                   </div>}
+              {last7.length > 0 && last7Total === 0
+                && <p className="a-muted mt-2 text-xs">Sin citas registradas en estos 7 días.</p>}
             </div>
-          </div>
+          </section>
 
           <div className="mt-6 grid gap-4 lg:grid-cols-5">
-            <section className="a-surface min-w-0 rounded-3xl p-4 sm:p-6 lg:col-span-3">
-              <h2 className="font-serif text-xl">Próximas citas</h2>
+            <section aria-labelledby="dashboard-proximas" className="a-surface min-w-0 rounded-3xl p-4 sm:p-6 lg:col-span-3">
+              <h2 id="dashboard-proximas" className="font-serif text-xl">Próximas citas</h2>
               <p className="a-muted text-xs">Hasta 6 siguientes activas (sin completadas ni canceladas), desde ahora; horas en {TZ}.</p>
-              {data.nextAppointments.length === 0
+              {nextAppointments === null
+                ? <p className="a-muted mt-4 text-sm">El servidor no devolvió las próximas citas en esta actualización.</p>
+                : nextAppointments.length === 0
                 ? <p className="a-muted mt-4 text-sm">No hay citas próximas. Cuando alguien reserve en la página, aparecerá aquí.</p>
                 : <ul className="mt-4 divide-y">
-                    {data.nextAppointments.map((a) => (
+                    {nextAppointments.map((a) => (
                       <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
                         <div className="min-w-0">
                           <p className="break-words font-semibold">{a.patientName ?? 'Paciente'}{a.serviceName ? <span className="a-muted font-normal"> · {a.serviceName}</span> : null}</p>
@@ -217,10 +314,12 @@ export default function Dashboard({ goAgenda }: { goAgenda: () => void }) {
                     ))}
                   </ul>}
             </section>
-            <section className="a-surface min-w-0 rounded-3xl p-4 sm:p-6 lg:col-span-2">
-              <h2 className="font-serif text-xl">Citas de este mes por estado</h2>
+            <section aria-labelledby="dashboard-por-estado" className="a-surface min-w-0 rounded-3xl p-4 sm:p-6 lg:col-span-2">
+              <h2 id="dashboard-por-estado" className="font-serif text-xl">Citas de este mes por estado</h2>
               <p className="a-muted text-xs">Mes en curso en {tzLabel}; incluye citas futuras ya agendadas de este mes.</p>
-              {byStatusTotal === 0
+              {byStatus === null
+                ? <p className="a-muted mt-4 text-sm">El servidor no devolvió el conteo por estado en esta actualización.</p>
+                : byStatusTotal === 0
                 ? <p className="a-muted mt-4 text-sm">Todavía no hay citas este mes.</p>
                 : <ul className="mt-4 space-y-2.5">
                     {byStatus.map(([status, n]) => {
@@ -240,10 +339,12 @@ export default function Dashboard({ goAgenda }: { goAgenda: () => void }) {
               </p>
               <h3 className="mt-6 font-serif text-lg">Servicios más pedidos este mes</h3>
               <p className="a-muted text-xs">Hasta 5 · sin canceladas, incluye futuras de este mes.</p>
-              {data.topServices.length === 0
+              {topServices === null
+                ? <p className="a-muted mt-2 text-sm">El servidor no devolvió los servicios más pedidos en esta actualización.</p>
+                : topServices.length === 0
                 ? <p className="a-muted mt-2 text-sm">Sin servicios pedidos este mes todavía.</p>
                 : <ul className="mt-2 space-y-1.5 text-sm">
-                    {data.topServices.map((s, i) => (
+                    {topServices.map((s, i) => (
                       <li key={`${s.name}-${i}`} className="flex items-start justify-between gap-2">
                         <span className="min-w-0 break-words">{s.name || 'Servicio sin nombre'}</span><b className="shrink-0">{count(s.count)}</b>
                       </li>

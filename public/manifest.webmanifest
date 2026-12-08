@@ -21,6 +21,12 @@
     },
     {
       "purpose": "any",
+      "sizes": "180x180",
+      "src": "/icons/apple-touch-icon.png",
+      "type": "image/png"
+    },
+    {
+      "purpose": "any",
       "sizes": "192x192",
       "src": "/icons/icon-192.png",
       "type": "image/png"
@@ -59,6 +65,19 @@
   "scope": "/",
   "short_name": "Gineco Gto demo",
   "shortcuts": [
+    {
+      "description": "Abre la agenda de ejemplo de la demo; no confirma citas reales",
+      "icons": [
+        {
+          "sizes": "192x192",
+          "src": "/icons/icon-192.png",
+          "type": "image/png"
+        }
+      ],
+      "name": "Agenda tu cita (demo)",
+      "short_name": "Agenda demo",
+      "url": "/?reservar=1"
+    },
     {
       "description": "Servicios y chequeos del consultorio",
       "icons": [

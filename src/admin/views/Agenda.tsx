@@ -136,6 +136,71 @@ const transitionOptions = (status: string, isAdmin: boolean) => [
   ...(TERMINAL.has(status) && isAdmin ? ['confirmed'] : []),
 ];
 
+// Auto-refresco conservador: una lectura por minuto como máximo en uso
+// normal, sin lecturas con la pestaña oculta o sin conexión. Al volver a
+// la pestaña puede adelantarse, pero nunca más de una vez cada 30 s. Cada
+// vista decide además si está en un momento seguro (sin modal ni guardado
+// en curso) y devuelve false si debe esperar; en ese caso no se consume el
+// turno y el siguiente intervalo/foco lo reintenta.
+const AUTO_REFRESH_MS = 60_000;
+const AUTO_REFRESH_MIN_GAP_MS = 30_000;
+const META_REFRESH_MS = 5 * 60_000;
+function useSafeAutoRefresh(refresh: () => boolean, enabled = true) {
+  const refreshRef = useRef(refresh);
+  useEffect(() => { refreshRef.current = refresh; }, [refresh]);
+  useEffect(() => {
+    if (!enabled) return;
+    let lastAttemptAt = Date.now();
+    const maybeRefresh = () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      const now = Date.now();
+      if (now - lastAttemptAt < AUTO_REFRESH_MIN_GAP_MS) return;
+      if (refreshRef.current()) lastAttemptAt = now;
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') maybeRefresh();
+    };
+    const interval = window.setInterval(maybeRefresh, AUTO_REFRESH_MS);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('focus', maybeRefresh);
+    window.addEventListener('online', maybeRefresh);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('focus', maybeRefresh);
+      window.removeEventListener('online', maybeRefresh);
+    };
+  }, [enabled]);
+}
+const fmtClock = (date: Date) => new Intl.DateTimeFormat('es-MX', {
+  timeZone: 'America/Mexico_City', hour: 'numeric', minute: '2-digit', hour12: true,
+}).format(date);
+// El estado se nombra siempre; el color es solo un apoyo. Un estado que la
+// API traiga y esta vista no conozca no se disfraza de otro: se anuncia
+// como no reconocido y conserva su valor real para poder reportarlo.
+const statusLabel = (status: string) => STATUS_LABEL[status]
+  ?? (status.trim() ? `Estado no reconocido (${status})` : 'Estado sin especificar');
+const statusKindLabel = (status: string) => ACTIVE_STATUSES.has(status)
+  ? 'Activa · ocupa lugar'
+  : TERMINAL.has(status)
+    ? 'Estado final · no ocupa lugar'
+    : 'Estado no reconocido · ocupación por confirmar con el servidor';
+const statusEventClasses = (status: string) => {
+  switch (status) {
+    case 'waiting':
+    case 'in_consultation':
+      return ['ring-2', 'ring-inset', 'ring-white/80'];
+    case 'completed':
+      return ['opacity-80'];
+    case 'cancelled':
+      return ['opacity-70', 'line-through'];
+    case 'no_show':
+      return ['opacity-70'];
+    default:
+      return [];
+  }
+};
+
 function SlotChips({ date, starts, occupied, selectedTime, onPick, disabled = false }: {
   date: string; starts: string[]; occupied: Set<string>;
   selectedTime: string; onPick: (time: string) => void; disabled?: boolean;
@@ -152,6 +217,7 @@ function SlotChips({ date, starts, occupied, selectedTime, onPick, disabled = fa
           const taken = occupied.has(t);
           return (
             <Button key={t} size="sm" variant={selectedTime === t ? 'primary' : 'outline'} disabled={taken || disabled}
+              className="flex-[1_1_8.5rem] px-3 sm:flex-none sm:px-4"
               aria-pressed={selectedTime === t}
               title={taken ? `${t} se ve ocupado` : `Usar ${t}`}
               onClick={() => onPick(t)}>
@@ -218,32 +284,75 @@ function WaitlistPanel({ toast }: { toast: Toast }) {
   const [error, setError] = useState<string | null>(null);
   const [forbidden, setForbidden] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
   const seqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const busyRef = useRef(false);
+  const filterRef = useRef<WaitlistFilter>('');
+  useEffect(() => { busyRef.current = busyAction !== null; }, [busyAction]);
+  useEffect(() => { filterRef.current = filter; }, [filter]);
 
-  const loadWaitlist = useCallback(async (nextFilter: WaitlistFilter, background = false) => {
+  // background=true conserva lo pintado (sin spinner de pantalla). El
+  // auto-refresco no entra si ya hay una lectura o un cambio de estado en
+  // curso: una respuesta vieja no debe pisar la acción que la persona
+  // acaba de hacer. `force` es solo para releer justo después de que el
+  // servidor ya respondió a ese cambio.
+  const loadWaitlist = useCallback(async (
+    nextFilter: WaitlistFilter,
+    options: { background?: boolean; force?: boolean } = {},
+  ): Promise<boolean> => {
+    const background = options.background === true;
+    if (background && !options.force && (inFlightRef.current || busyRef.current)) return false;
     const seq = ++seqRef.current;
-    if (background) setRefreshing(true); else setLoading(true);
-    setError(null);
+    inFlightRef.current = true;
+    if (background) setRefreshing(true);
+    else { setLoading(true); setRefreshing(false); }
     try {
       const qs = nextFilter ? `?status=${encodeURIComponent(nextFilter)}` : '';
       const data = await apiGet<{ waitlist?: WaitlistEntry[]; items?: WaitlistEntry[]; counts?: Record<string, number> }>(
         `/api/admin/waitlist${qs}`,
       );
-      if (seq !== seqRef.current) return;
+      if (seq !== seqRef.current) return true;
+      // Si la persona empezó a marcar un estado mientras esta lectura
+      // venía en camino, no se aplica: podría traer el estado anterior a
+      // su acción. El releído forzado tras el PATCH deja la lista al día.
+      if (background && !options.force && busyRef.current) return true;
+      const nextEntries = data.items ?? data.waitlist ?? [];
+      if (!Array.isArray(nextEntries)) {
+        throw new Error('La respuesta de la lista de espera no trajo una lista válida; se conserva lo último cargado.');
+      }
+      const nextCounts = data.counts && typeof data.counts === 'object' && !Array.isArray(data.counts)
+        ? Object.fromEntries(Object.entries(data.counts)
+          .filter(([, n]) => typeof n === 'number' && Number.isFinite(n) && n >= 0))
+        : null;
       setForbidden(false);
-      setEntries(data.items ?? data.waitlist ?? []);
-      setCounts(data.counts ?? null);
+      setError(null);
+      setEntries(nextEntries);
+      setCounts(nextCounts);
+      setLastUpdatedAt(new Date());
     } catch (e) {
-      if (seq !== seqRef.current) return;
+      if (seq !== seqRef.current) return true;
       if (e instanceof ApiError && e.status === 403) {
-        setForbidden(true); setEntries([]); setCounts(null);
+        setForbidden(true); setEntries([]); setCounts(null); setLastUpdatedAt(null);
       } else setError(errMsg(e));
     } finally {
-      if (seq === seqRef.current) { setLoading(false); setRefreshing(false); }
+      if (seq === seqRef.current) {
+        inFlightRef.current = false;
+        setLoading(false); setRefreshing(false);
+      }
     }
+    return true;
   }, []);
 
   useEffect(() => { void loadWaitlist(''); }, [loadWaitlist]);
+  const autoRefreshWaitlist = useCallback(() => {
+    if (busyRef.current || inFlightRef.current) return false;
+    void loadWaitlist(filterRef.current, { background: true });
+    return true;
+  }, [loadWaitlist]);
+  // Si el rol no tiene acceso no se insiste cada minuto contra un 403;
+  // queda el botón «Volver a comprobar» por si el rol cambia.
+  useSafeAutoRefresh(autoRefreshWaitlist, !forbidden);
 
   async function changeStatus(entry: WaitlistEntry, status: 'contacted' | 'converted' | 'cancelled' | 'waiting') {
     const name = entry.fullName?.trim() || 'esta persona';
@@ -261,14 +370,14 @@ function WaitlistPanel({ toast }: { toast: Toast }) {
         : status === 'converted' ? `${name} quedó marcada como convertida.`
         : status === 'cancelled' ? `Registro de ${name} cancelado.`
         : `${name} volvió a la cola en espera.`);
-      await loadWaitlist(filter, true);
+      await loadWaitlist(filter, { background: true, force: true });
     } catch (e) {
       if (e instanceof ApiError && e.status === 403) {
-        setForbidden(true); setEntries([]); setCounts(null);
+        setForbidden(true); setEntries([]); setCounts(null); setLastUpdatedAt(null);
         toast('Tu rol no tiene acceso a la lista de espera.', false);
       } else {
         toast(errMsg(e), false);
-        if (e instanceof ApiError && e.status === 409) await loadWaitlist(filter, true);
+        if (e instanceof ApiError && e.status === 409) await loadWaitlist(filter, { background: true, force: true });
       }
     } finally { setBusyAction(null); }
   }
@@ -284,6 +393,7 @@ function WaitlistPanel({ toast }: { toast: Toast }) {
   const actionBtn = (entry: WaitlistEntry, status: 'contacted' | 'converted' | 'cancelled' | 'waiting',
     label: string, variant: 'primary' | 'secondary' | 'outline' | 'ghost', Icon: typeof PhoneCall) => (
     <Button key={status} size="sm" variant={variant}
+      className="flex-[1_1_9rem] px-3 sm:flex-none sm:px-4"
       loading={busyAction === `${entry.id}:${status}`}
       disabled={busyAction?.startsWith(`${entry.id}:`) && busyAction !== `${entry.id}:${status}`}
       onClick={() => void changeStatus(entry, status)}>
@@ -304,10 +414,21 @@ function WaitlistPanel({ toast }: { toast: Toast }) {
             contacta a la persona por el canal que dejó y marca su estado. Marcarla no envía avisos
             automáticos ni crea la cita.
           </p>
+          {!forbidden && (
+            <p className="a-muted mt-1 text-sm" aria-live="polite">
+              {refreshing
+                ? 'Actualizando la lista…'
+                : lastUpdatedAt
+                  ? `Última actualización confirmada: ${fmtClock(lastUpdatedAt)}. Se autoactualiza cada minuto con la pestaña visible y se pausa mientras marcas un estado.`
+                  : 'Esperando la primera carga confirmada; no se muestran datos de ejemplo.'}
+            </p>
+          )}
         </div>
         {!forbidden && (
-          <div className="flex flex-wrap items-center gap-2">
-            <Select aria-label="Filtrar lista de espera por estado" className="!w-auto" value={filter}
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <Select aria-label="Filtrar lista de espera por estado"
+              className="min-w-0 flex-[1_1_12rem] sm:!w-auto sm:flex-none" value={filter}
+              disabled={busyAction !== null}
               onChange={(e) => { const f = e.target.value as WaitlistFilter; setFilter(f); void loadWaitlist(f); }}>
               <option value="">Cola activa{activeCount}</option>
               <option value="all">Todas</option>
@@ -317,8 +438,9 @@ function WaitlistPanel({ toast }: { toast: Toast }) {
               <option value="cancelled">Canceladas{count('cancelled')}</option>
               <option value="expired">Expiradas{count('expired')}</option>
             </Select>
-            <Button variant="outline" loading={refreshing} disabled={loading}
-              onClick={() => void loadWaitlist(filter, true)}>
+            <Button variant="outline" className="flex-[1_1_9rem] sm:flex-none"
+              loading={refreshing} disabled={loading || busyAction !== null}
+              onClick={() => void loadWaitlist(filter, { background: true })}>
               <RefreshCw className="size-4" /> Actualizar
             </Button>
           </div>
@@ -346,8 +468,9 @@ function WaitlistPanel({ toast }: { toast: Toast }) {
             {error && (
               <div className="mb-4"><Alert tone="error">
                 <span className="font-semibold">No se pudo actualizar la lista.</span> {error}
+                {lastUpdatedAt && <> Se conserva lo último cargado a las {fmtClock(lastUpdatedAt)}; puede haber cambios posteriores.</>}
                 <Button size="sm" variant="outline" className="ml-2"
-                  onClick={() => void loadWaitlist(filter, true)}>Reintentar</Button>
+                  onClick={() => void loadWaitlist(filter, { background: true })}>Reintentar</Button>
               </Alert></div>
             )}
             {entries.length >= 200 && (waitlistTotal === null || waitlistTotal > entries.length) && (
@@ -370,7 +493,8 @@ function WaitlistPanel({ toast }: { toast: Toast }) {
                           <div className="flex flex-wrap items-center gap-2">
                             <p className="break-words text-base font-bold">{entry.fullName?.trim() || 'Sin nombre'}</p>
                             <Badge tone={WAITLIST_TONE[entry.status] ?? 'gray'}>
-                              {WAITLIST_LABEL[entry.status] ?? entry.status}
+                              {WAITLIST_LABEL[entry.status]
+                                ?? (entry.status.trim() ? `Estado no reconocido (${entry.status})` : 'Estado sin especificar')}
                             </Badge>
                           </div>
                           {(entry.phone || entry.email || contact) && (
@@ -395,7 +519,7 @@ function WaitlistPanel({ toast }: { toast: Toast }) {
                             </p>
                           )}
                         </div>
-                        <div className="flex shrink-0 flex-wrap gap-2 lg:max-w-sm lg:justify-end">
+                        <div className="flex w-full shrink-0 flex-wrap gap-2 lg:w-auto lg:max-w-sm lg:justify-end">
                           {entry.status === 'waiting' && <>
                             {actionBtn(entry, 'contacted', 'Marcar contactada', 'outline', PhoneCall)}
                             {actionBtn(entry, 'converted', 'Marcar convertida', 'secondary', CheckCircle2)}
@@ -457,7 +581,36 @@ export default function Agenda({ toast }: { toast: Toast }) {
   const [hoursError, setHoursError] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  // Errores de auto-refresco por fuente: que citas responda bien no debe
+  // ocultar que Horarios/espejo no se pudieron actualizar, ni al revés.
+  const [backgroundErrors, setBackgroundErrors] = useState<{
+    appointments?: string; meta?: string; role?: string;
+  }>({});
+  const setBackgroundError = useCallback((
+    key: 'appointments' | 'meta' | 'role', message: string | null,
+  ) => {
+    setBackgroundErrors((prev) => {
+      if ((prev[key] ?? null) === message) return prev;
+      const next = { ...prev };
+      if (message) next[key] = message;
+      else delete next[key];
+      return next;
+    });
+  }, []);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const [isOnline, setIsOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine);
+  const [isVisible, setIsVisible] = useState(
+    () => typeof document === 'undefined' || document.visibilityState === 'visible',
+  );
+  const [isNarrow, setIsNarrow] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(max-width: 639px)').matches,
+  );
   const loadSeq = useRef(0);
+  const loadInFlightRef = useRef(false);
+  const metaInFlightRef = useRef(false);
+  const roleInFlightRef = useRef(false);
+  const lastMetaAttemptRef = useRef(0);
   const [statusFilter, setStatusFilter] = useState('');
   const rangeRef = useRef<{ from: string; to: string } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -474,20 +627,62 @@ export default function Agenda({ toast }: { toast: Toast }) {
     startLocal: '', endLocal: '', reason: '',
     scope: 'doctor' as 'doctor' | 'clinic' | 'tenant', clinicId: '', doctorId: '',
   });
+  // Con un modal abierto la persona está creando/editando sobre una foto
+  // de los datos: el auto-refresco espera a que cierre para no cambiarle
+  // lugares, estados ni el updatedAt de la cita bajo las manos.
+  const interactionOpen = createOpen || blockOpen || selected !== null || selectedBlock !== null;
+  const interactionOpenRef = useRef(false);
+  const busyRef = useRef(false);
+  useEffect(() => { interactionOpenRef.current = interactionOpen; }, [interactionOpen]);
+  useEffect(() => { busyRef.current = busy; }, [busy]);
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    const onVisibilityChange = () => setIsVisible(document.visibilityState === 'visible');
+    const narrowQuery = window.matchMedia('(max-width: 639px)');
+    const onNarrowChange = (e: MediaQueryListEvent) => setIsNarrow(e.matches);
+    setIsOnline(navigator.onLine);
+    setIsVisible(document.visibilityState === 'visible');
+    setIsNarrow(narrowQuery.matches);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    narrowQuery.addEventListener('change', onNarrowChange);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      narrowQuery.removeEventListener('change', onNarrowChange);
+    };
+  }, []);
   // Permisos reales de la API: crear/quitar bloqueos = clinic_admin,
   // doctora o superadmin (recepción recibe 403); reabrir una cita terminal
   // = solo clinic_admin/superadmin. AdminApp no pasa el rol: se lee de la
   // sesión, fail-closed mientras no se conoce.
   const [role, setRole] = useState<Role | null>(null);
   const [roleError, setRoleError] = useState(false);
+  const roleRef = useRef<Role | null>(null);
+  useEffect(() => { roleRef.current = role; }, [role]);
   // Reintentable desde «Actualizar»: si la lectura del rol falla, bloqueos
   // y reapertura quedan ocultos por seguridad, pero con aviso y salida,
-  // no desaparecen en silencio hasta recargar la página.
-  const loadRole = useCallback(() => {
+  // no desaparecen en silencio hasta recargar la página. En auto-refresco
+  // un fallo transitorio no quita permisos ya confirmados: conserva el rol
+  // conocido y avisa que esa comprobación quedó pendiente.
+  const loadRole = useCallback((background = false) => {
+    if (roleInFlightRef.current) return;
+    roleInFlightRef.current = true;
     authApi.me()
-      .then((r) => { setRole(r.user.role); setRoleError(false); })
-      .catch(() => { setRole(null); setRoleError(true); });
-  }, []);
+      .then((r) => {
+        if (background && (interactionOpenRef.current || busyRef.current)) return;
+        setRole(r.user.role); setRoleError(false); setBackgroundError('role', null);
+      })
+      .catch(() => {
+        if (background && roleRef.current !== null) {
+          setBackgroundError('role', 'No se pudo volver a comprobar tu rol; se conservan los permisos ya confirmados en esta vista.');
+        } else { setRole(null); setRoleError(true); }
+      })
+      .finally(() => { roleInFlightRef.current = false; });
+  }, [setBackgroundError]);
   useEffect(() => { loadRole(); }, [loadRole]);
   const isAdmin = role === 'clinic_admin' || role === 'superadmin';
   const canBlock = isAdmin || role === 'doctor';
@@ -535,14 +730,19 @@ export default function Agenda({ toast }: { toast: Toast }) {
 
   const events = useMemo<EventInput[]>(() => {
     const ev: EventInput[] = appts.map((a) => {
-      const inactive = a.status === 'cancelled' || a.status === 'no_show';
+      const patient = a.patientName?.trim() || 'Sin nombre registrado';
+      const service = a.serviceName?.trim();
       return {
         id: a.id,
-        title: `${a.patientName ?? 'Paciente'} · ${a.serviceName ?? ''}${inactive ? ` (${STATUS_LABEL[a.status] ?? a.status})` : ''}`,
+        // Estado primero: en Día/Semana móvil el título se recorta por la
+        // derecha, así que el estado no puede ir al final ni depender
+        // solo del color.
+        title: `[${statusLabel(a.status)}] ${patient}${service ? ` · ${service}` : ''}`,
         start: apptStart(a), end: apptEnd(a),
-        backgroundColor: STATUS_COLOR[a.status] ?? '#b76e79',
+        backgroundColor: STATUS_COLOR[a.status] ?? '#4b5563',
         textColor: '#fff',
-        classNames: inactive ? ['opacity-60'] : [],
+        classNames: statusEventClasses(a.status),
+        extendedProps: { appointmentStatus: a.status },
       };
     });
     for (const b of blockedSlots) {
@@ -565,11 +765,21 @@ export default function Agenda({ toast }: { toast: Toast }) {
     return ev;
   }, [appts, blockedSlots, externalBusy, blockScopeLabel, meta]);
 
-  const load = useCallback(async () => {
+  // Sin background es una carga pedida por la persona o por cambiar de
+  // rango/filtro: puede sustituir a una lectura anterior y muestra el
+  // velo de carga porque lo pintado ya no corresponde a lo pedido. Con
+  // background (auto-refresco) conserva lo pintado, no entra si hay modal,
+  // guardado u otra lectura, y si falla deja los datos anteriores con
+  // aviso de que pueden estar desactualizados.
+  const load = useCallback(async (options: { background?: boolean } = {}): Promise<boolean> => {
     const range = rangeRef.current;
-    if (!range) return;
+    if (!range) return false;
+    const background = options.background === true;
+    if (background && (loadInFlightRef.current || busyRef.current || interactionOpenRef.current)) return false;
     const seq = ++loadSeq.current;
-    setLoading(true);
+    loadInFlightRef.current = true;
+    if (background) setRefreshing(true);
+    else { setLoading(true); setRefreshing(false); }
     try {
       const data = await adminApi.appointments<{
         appointments: AdminAppointment[]; blockedSlots: Blocked[]; truncated?: boolean;
@@ -577,8 +787,20 @@ export default function Agenda({ toast }: { toast: Toast }) {
         externalBusyTruncated?: boolean; externalBusySlotsTruncated?: boolean;
         externalBusySlots?: ExternalBusy[]; externalBusy?: ExternalBusy[];
       }>({ from: range.from, to: range.to, status: statusFilter || undefined });
-      if (seq !== loadSeq.current) return;
+      if (seq !== loadSeq.current) return true;
+      // Carrera modal/auto-refresco: si la persona abrió un formulario o
+      // empezó a guardar mientras la lectura venía en camino, esta
+      // respuesta no se aplica sobre su edición. Al cerrar, el efecto de
+      // reanudación o el siguiente ciclo vuelve a leer.
+      if (background && (interactionOpenRef.current || busyRef.current)) return true;
+      const nextAppts = data.appointments ?? [];
+      const nextBlocked = data.blockedSlots ?? [];
+      const nextExternal = data.externalBusySlots ?? data.externalBusy ?? [];
+      if (!Array.isArray(nextAppts) || !Array.isArray(nextBlocked) || !Array.isArray(nextExternal)) {
+        throw new Error('La respuesta de la agenda no trajo listas válidas; se conserva lo último cargado.');
+      }
       setError(null);
+      setBackgroundError('appointments', null);
       const perList = {
         appointments: data.appointmentsTruncated === true,
         blocked: data.blockedSlotsTruncated === true,
@@ -589,69 +811,156 @@ export default function Agenda({ toast }: { toast: Toast }) {
         // Servidor viejo sin banderas por lista: aviso genérico honesto.
         generic: data.truncated === true && !perList.appointments && !perList.blocked && !perList.external,
       });
-      setAppts(data.appointments ?? []);
-      setBlockedSlots(data.blockedSlots ?? []);
-      setExternalBusy(data.externalBusySlots ?? data.externalBusy ?? []);
-    } catch (e) { if (seq === loadSeq.current) setError(errMsg(e)); }
-    finally { if (seq === loadSeq.current) setLoading(false); }
-  }, [statusFilter]);
+      setAppts(nextAppts);
+      setBlockedSlots(nextBlocked);
+      setExternalBusy(nextExternal);
+      setLastUpdatedAt(new Date());
+    } catch (e) {
+      if (seq === loadSeq.current) {
+        if (background) setBackgroundError('appointments', errMsg(e));
+        else setError(errMsg(e));
+      }
+    } finally {
+      if (seq === loadSeq.current) {
+        loadInFlightRef.current = false;
+        setLoading(false); setRefreshing(false);
+      }
+    }
+    return true;
+  }, [statusFilter, setBackgroundError]);
 
   useEffect(() => { void load(); }, [load]);
-  const loadMeta = useCallback(() => {
+  const metaRef = useRef<Meta | null>(null);
+  const hourBlocksRef = useRef<ScheduleBlock[] | null>(null);
+  useEffect(() => { metaRef.current = meta; }, [meta]);
+  useEffect(() => { hourBlocksRef.current = hourBlocks; }, [hourBlocks]);
+  // Servicios/clínicas/doctoras, Horarios y espejo se releen en segundo
+  // plano cada 5 min (las citas, cada minuto). Si una parte falla en
+  // segundo plano se conserva lo último confirmado de esa parte y se
+  // avisa; no se degrada a «demo» ni a franja de referencia por un fallo
+  // transitorio. En carga pedida por la persona sí manda el aviso
+  // fail-closed de siempre.
+  const loadMeta = useCallback((background = false) => {
+    if (metaInFlightRef.current) return;
+    if (background && (busyRef.current || interactionOpenRef.current)) return;
+    metaInFlightRef.current = true;
+    lastMetaAttemptRef.current = Date.now();
     void (async () => {
-      const [metaR, hoursR, googleR] = await Promise.allSettled([
-        apiGet<Meta>('/api/admin/meta'),
-        adminApi.businessHours<{ businessHours: HourRow[] }>(),
-        googleApi.status(),
-      ]);
-      if (googleR.status === 'fulfilled') {
-        const active = (googleR.value.doctors ?? []).filter((d) => d.isActive);
-        const connectedRows = active.filter((d) => d.connected);
-        const syncTimes = connectedRows
-          .map((d) => d.lastSyncAt)
-          .filter((t): t is string => typeof t === 'string' && !Number.isNaN(Date.parse(t)))
-          .sort();
-        setMirror({
-          connected: connectedRows.length,
-          total: active.length,
-          lastSyncAt: syncTimes[0] ?? null,
-          unsynced: connectedRows.length - syncTimes.length,
-        });
-      } else if (googleR.reason instanceof ApiError && googleR.reason.status === 403) {
-        setMirror('forbidden');
-      } else setMirror(null);
-      if (metaR.status === 'fulfilled') setMeta(metaR.value);
-      else setError(errMsg(metaR.reason));
-      if (hoursR.status === 'fulfilled') {
-        setHoursError(false);
-        // Igual que la disponibilidad del servidor: el horario propio de
-        // una doctora sustituye al de la clínica ese día. La franja única
-        // de esta vista usa los bloques de clínica y, solo en días sin
-        // bloque de clínica, los de doctora (sin mezclar ni duplicar).
-        const rows = (hoursR.value.businessHours ?? [])
-          .filter((h) => (h.isActive ?? h.is_active ?? 1) === 1)
-          .map((h) => ({
-            day: h.dayOfWeek ?? h.day_of_week ?? -1,
-            open: (h.openTime ?? h.open_time ?? '').slice(0, 5),
-            close: (h.closeTime ?? h.close_time ?? '').slice(0, 5),
-            own: (h.doctorId ?? h.doctor_id ?? null) !== null,
-          }))
-          .filter((b) => b.day >= 0 && b.day <= 6 && /^\d{2}:\d{2}$/.test(b.open) && /^\d{2}:\d{2}$/.test(b.close) && b.open < b.close);
-        const clinicDays = new Set(rows.filter((b) => !b.own).map((b) => b.day));
-        const seen = new Set<string>();
-        setHourBlocks(rows
-          .filter((b) => !b.own || !clinicDays.has(b.day))
-          .filter((b) => {
-            const key = `${b.day}|${b.open}|${b.close}`;
-            if (seen.has(key)) return false;
-            seen.add(key);
-            return true;
-          })
-          .map(({ day, open, close }) => ({ day, open, close })));
-      } else setHoursError(true);
+      try {
+        const [metaR, hoursR, googleR] = await Promise.allSettled([
+          apiGet<Meta>('/api/admin/meta'),
+          adminApi.businessHours<{ businessHours: HourRow[] }>(),
+          googleApi.status(),
+        ]);
+        if (background && (interactionOpenRef.current || busyRef.current)) {
+          // No cambiar servicios/Horarios bajo un formulario abierto; se
+          // marca vencido para reintentar al cerrar o en el siguiente ciclo.
+          lastMetaAttemptRef.current = 0;
+          return;
+        }
+        const failedParts: string[] = [];
+
+        if (googleR.status === 'fulfilled' && Array.isArray(googleR.value.doctors ?? [])) {
+          const active = (googleR.value.doctors ?? []).filter((d) => d.isActive);
+          const connectedRows = active.filter((d) => d.connected);
+          const syncTimes = connectedRows
+            .map((d) => d.lastSyncAt)
+            .filter((t): t is string => typeof t === 'string' && !Number.isNaN(Date.parse(t)))
+            .sort();
+          setMirror({
+            connected: connectedRows.length,
+            total: active.length,
+            lastSyncAt: syncTimes[0] ?? null,
+            unsynced: connectedRows.length - syncTimes.length,
+          });
+        } else if (googleR.status === 'rejected'
+          && googleR.reason instanceof ApiError && googleR.reason.status === 403) {
+          setMirror('forbidden');
+        } else if (background) failedParts.push('el estado del espejo de Google');
+        else setMirror(null);
+
+        if (metaR.status === 'fulfilled'
+          && Array.isArray(metaR.value.clinics)
+          && Array.isArray(metaR.value.doctors)
+          && Array.isArray(metaR.value.services)) {
+          setMeta(metaR.value);
+        } else if (background) {
+          failedParts.push(metaRef.current
+            ? 'servicios, clínicas y doctoras (se conserva lo último cargado)'
+            : 'servicios, clínicas y doctoras (todavía no hay una carga confirmada)');
+        } else if (metaR.status === 'rejected') setError(errMsg(metaR.reason));
+        else setError('La respuesta de servicios, clínicas y doctoras no trajo listas válidas.');
+
+        if (hoursR.status === 'fulfilled' && Array.isArray(hoursR.value.businessHours ?? [])) {
+          setHoursError(false);
+          // Igual que la disponibilidad del servidor: el horario propio de
+          // una doctora sustituye al de la clínica ese día. La franja única
+          // de esta vista usa los bloques de clínica y, solo en días sin
+          // bloque de clínica, los de doctora (sin mezclar ni duplicar).
+          const rows = (hoursR.value.businessHours ?? [])
+            .filter((h) => (h.isActive ?? h.is_active ?? 1) === 1)
+            .map((h) => ({
+              day: h.dayOfWeek ?? h.day_of_week ?? -1,
+              open: (h.openTime ?? h.open_time ?? '').slice(0, 5),
+              close: (h.closeTime ?? h.close_time ?? '').slice(0, 5),
+              own: (h.doctorId ?? h.doctor_id ?? null) !== null,
+            }))
+            .filter((b) => b.day >= 0 && b.day <= 6 && /^\d{2}:\d{2}$/.test(b.open) && /^\d{2}:\d{2}$/.test(b.close) && b.open < b.close);
+          const clinicDays = new Set(rows.filter((b) => !b.own).map((b) => b.day));
+          const seen = new Set<string>();
+          setHourBlocks(rows
+            .filter((b) => !b.own || !clinicDays.has(b.day))
+            .filter((b) => {
+              const key = `${b.day}|${b.open}|${b.close}`;
+              if (seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            })
+            .map(({ day, open, close }) => ({ day, open, close })));
+        } else if (background) {
+          failedParts.push(hourBlocksRef.current !== null
+            ? 'Horarios (se conserva la franja ya cargada)'
+            : 'Horarios (todavía no hay una franja confirmada)');
+          if (hourBlocksRef.current === null) setHoursError(true);
+        } else setHoursError(true);
+
+        setBackgroundError('meta', failedParts.length
+          ? `No se pudo actualizar ${failedParts.join(', ')}.`
+          : null);
+      } finally {
+        metaInFlightRef.current = false;
+      }
     })();
-  }, []);
+  }, [setBackgroundError]);
   useEffect(() => { loadMeta(); }, [loadMeta]);
+
+  const refreshAll = useCallback(() => {
+    loadRole();
+    loadMeta();
+    void load();
+  }, [load, loadMeta, loadRole]);
+  const autoRefresh = useCallback(() => {
+    if (loadInFlightRef.current || busyRef.current || interactionOpenRef.current || !rangeRef.current) return false;
+    void load({ background: true });
+    if (Date.now() - lastMetaAttemptRef.current >= META_REFRESH_MS) {
+      loadMeta(true);
+      loadRole(true);
+    }
+    return true;
+  }, [load, loadMeta, loadRole]);
+  useSafeAutoRefresh(autoRefresh);
+  // Si el modal estuvo abierto más de un minuto, al cerrarlo se adelanta
+  // el refresco que quedó pausado en vez de esperar al siguiente ciclo.
+  const wasInteractionOpenRef = useRef(false);
+  useEffect(() => {
+    const wasOpen = wasInteractionOpenRef.current;
+    wasInteractionOpenRef.current = interactionOpen;
+    if (wasOpen && !interactionOpen && !busy
+      && (lastUpdatedAt === null
+        || Date.now() - lastUpdatedAt.getTime() >= AUTO_REFRESH_MS)) {
+      autoRefresh();
+    }
+  }, [interactionOpen, busy, lastUpdatedAt, autoRefresh]);
 
   const activeClinics = useMemo(() => (meta?.clinics ?? []).filter(rowActive), [meta]);
   const activeDoctors = useMemo(() => (meta?.doctors ?? []).filter(rowActive), [meta]);
@@ -827,7 +1136,7 @@ export default function Agenda({ toast }: { toast: Toast }) {
     if (!transitionOptions(selected.status, isAdmin).includes(edit.status)) {
       toast(TERMINAL.has(selected.status) && edit.status === 'confirmed' && !isAdmin
         ? 'Reabrir una cita cerrada solo lo puede hacer administración.'
-        : `De «${STATUS_LABEL[selected.status] ?? selected.status}» no se puede pasar a «${STATUS_LABEL[edit.status] ?? edit.status}».`, false);
+        : `De «${statusLabel(selected.status)}» no se puede pasar a «${statusLabel(edit.status)}».`, false);
       return;
     }
     const reopening = TERMINAL.has(selected.status) && edit.status === 'confirmed';
@@ -847,7 +1156,7 @@ export default function Agenda({ toast }: { toast: Toast }) {
     // estado final, se avisa y no se manda, en vez de fingir reagendado.
     const closing = !TERMINAL.has(selected.status) && TERMINAL.has(edit.status);
     if (closing && startChanged && !confirm(
-      `Al pasar a «${STATUS_LABEL[edit.status] ?? edit.status}» la hora no se mueve: la cita se cierra con su horario original y el nuevo horario se descarta. ¿Guardar así?`,
+      `Al pasar a «${statusLabel(edit.status)}» la hora no se mueve: la cita se cierra con su horario original y el nuevo horario se descarta. ¿Guardar así?`,
     )) return;
     const channelChanged = edit.notifyChannel !== apptNotifyChannel(selected);
     if (channelChanged && edit.notifyChannel !== 'messenger' && !selected.patientEmail?.trim()) {
@@ -1017,17 +1326,53 @@ export default function Agenda({ toast }: { toast: Toast }) {
     return count;
   }, [appts, blockedSlots, externalBusy, slotMin, slotMax]);
 
+  // Conteos solo de lo que la API ya entregó para este rango/filtro. Antes
+  // de la primera carga confirmada no se pintan ceros como si fueran un
+  // dato; con recorte a 500 se nombran parciales.
+  const statusCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const a of appts) counts.set(a.status, (counts.get(a.status) ?? 0) + 1);
+    return counts;
+  }, [appts]);
+  const unknownStatuses = useMemo(
+    () => [...statusCounts.keys()].filter((s) => !STATUS_OPTIONS.includes(s)),
+    [statusCounts],
+  );
+  const backgroundErrorMessages = [
+    backgroundErrors.appointments,
+    backgroundErrors.meta,
+    backgroundErrors.role,
+  ].filter((m): m is string => !!m);
+  const autoRefreshText = interactionOpen
+    ? 'Autoactualización pausada mientras creas o editas; al cerrar se reanuda.'
+    : busy
+      ? 'Autoactualización pausada mientras se guarda.'
+      : !isOnline
+        ? 'Sin conexión según el navegador: la autoactualización espera a que vuelva.'
+        : !isVisible
+          ? 'Autoactualización pausada con la pestaña oculta.'
+          : loading
+            ? 'Cargando la agenda pedida…'
+            : refreshing
+              ? 'Actualizando la agenda en segundo plano…'
+              : lastUpdatedAt
+                ? `Última actualización confirmada: ${fmtClock(lastUpdatedAt)}. Se autoactualiza cada minuto con la pestaña visible.`
+                : 'Esperando la primera carga confirmada; no se muestran citas de ejemplo.';
+
   return (
     <div>
-      <PageHeader title="Agenda" desc="Día, semana, mes o lista. Toca un horario libre para agendar y una cita para editarla, reagendarla o cambiar su estado."
+      <PageHeader title="Agenda" desc="Día, semana, mes o lista. Elige un horario libre para agendar y una cita para editarla, reagendarla o cambiar su estado. Cada cita nombra su estado, no solo su color."
         actions={<>
-          <Select aria-label="Filtrar por estado" className="!w-auto" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+          <Select aria-label="Filtrar por estado"
+            className="min-w-0 flex-[1_1_100%] sm:!w-auto sm:flex-none"
+            value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
             <option value="">Todos los estados</option>
             {STATUS_OPTIONS.map((s) => <option key={s} value={s}>{STATUS_LABEL[s]}</option>)}
           </Select>
-          <Button variant="outline" loading={loading} onClick={() => { loadRole(); loadMeta(); void load(); }}><RefreshCw className="size-4" /> Actualizar</Button>
-          {canBlock && <Button variant="secondary" onClick={openBlock}><Ban className="size-4" /> Bloquear</Button>}
-          <Button onClick={() => {
+          <Button variant="outline" className="flex-[1_1_9rem] px-3 sm:flex-none sm:px-6"
+            loading={loading || refreshing} onClick={refreshAll}><RefreshCw className="size-4" /> Actualizar</Button>
+          {canBlock && <Button variant="secondary" className="flex-[1_1_9rem] px-3 sm:flex-none sm:px-6" onClick={openBlock}><Ban className="size-4" /> Bloquear</Button>}
+          <Button className="flex-[1_1_9rem] px-3 sm:flex-none sm:px-6" onClick={() => {
             setForm((f) => ({
               ...f,
               startLocal: f.startLocal || nextSlotLocal(scheduleBlocks, formDuration,
@@ -1036,7 +1381,18 @@ export default function Agenda({ toast }: { toast: Toast }) {
             setCreateOpen(true);
           }}><CalendarPlus className="size-4" /> Nueva cita</Button>
         </>} />
-      {error && <div className="mb-4"><Alert tone="error">{error} <Button size="sm" variant="outline" className="ml-2" onClick={() => { loadRole(); loadMeta(); void load(); }}>Reintentar</Button></Alert></div>}
+      <p className="a-muted -mt-3 mb-4 text-sm" aria-live="polite">{autoRefreshText}</p>
+      {backgroundErrorMessages.length > 0 && (
+        <div className="mb-4"><Alert tone="error">
+          <span className="font-semibold">No se pudo autoactualizar.</span>{' '}
+          {backgroundErrorMessages.join(' ')}
+          {lastUpdatedAt
+            ? <> Lo visible es lo último confirmado a las {fmtClock(lastUpdatedAt)} y puede haber cambios posteriores.</>
+            : <> Todavía no hay una carga confirmada que conservar.</>}
+          <Button size="sm" variant="outline" className="ml-2" onClick={refreshAll}>Reintentar ahora</Button>
+        </Alert></div>
+      )}
+      {error && <div className="mb-4"><Alert tone="error">{error} <Button size="sm" variant="outline" className="ml-2" onClick={refreshAll}>Reintentar</Button></Alert></div>}
       {roleError && role === null && (
         <div className="mb-4"><Alert tone="info">
           <span className="font-semibold">No se pudo confirmar tu rol.</span> Por seguridad no se ofrecen
@@ -1094,7 +1450,7 @@ export default function Agenda({ toast }: { toast: Toast }) {
       )}
       {statusFilter && (
         <div className="mb-4"><Alert tone="info">
-          Filtro por estado activo («{STATUS_LABEL[statusFilter] ?? statusFilter}»): las citas de otros estados
+          Filtro por estado activo («{statusLabel(statusFilter)}»): las citas de otros estados
           no se ven y los lugares «libres» de los chips pueden estar ocupados por ellas. Quita el filtro para
           ver la ocupación completa; el servidor confirma al guardar.
         </Alert></div>
@@ -1106,11 +1462,11 @@ export default function Agenda({ toast }: { toast: Toast }) {
             ? <>En <strong>Horarios y bloqueos</strong> no hay horario configurado; la franja que se ve (lun–vie 16:40–20:40) es solo referencia y puede que el servidor no acepte citas hasta configurar el horario.</>
             : <>No se pudo leer el horario de <strong>Horarios y bloqueos</strong>{hoursError ? '' : ' todavía'}; la franja que se ve (lun–vie 16:40–20:40) es referencia. Horarios manda: actualiza para ver la franja real.</>}
       </p>
-      <div className="a-surface relative rounded-3xl p-3 sm:p-5 [&_.fc-button]:min-h-11 [&_.fc-button]:min-w-11 [&_.fc-timegrid-slot]:h-11 [&_.fc-list-event_td]:py-3.5 [&_.fc-daygrid-event]:py-2.5" aria-busy={loading}>
-        {loading && <div className="absolute inset-0 z-10 grid place-items-center rounded-3xl bg-[var(--a-surface)]/70"><Spinner label="Cargando agenda…" /></div>}
+      <div className="a-surface relative min-w-0 rounded-2xl p-2 sm:rounded-3xl sm:p-5 [&_.fc-button]:min-h-11 [&_.fc-button]:min-w-11 [&_.fc-toolbar]:items-center [&_.fc-toolbar-chunk]:flex [&_.fc-toolbar-chunk]:flex-wrap [&_.fc-toolbar-chunk]:items-center [&_.fc-toolbar-chunk]:justify-center [&_.fc-toolbar-title]:text-center [&_.fc-timegrid-slot]:h-11 [&_.fc-list-event_td]:py-3.5 [&_.fc-list-event-title]:break-words [&_.fc-daygrid-event]:py-2.5 [&_.fc-daygrid-event_.fc-event-title]:break-words" aria-busy={loading || refreshing}>
+        {loading && <div className="absolute inset-0 z-10 grid place-items-center rounded-2xl bg-[var(--a-surface)]/70 sm:rounded-3xl"><Spinner label="Cargando agenda…" /></div>}
         <FullCalendar
           plugins={[dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin]}
-          initialView={typeof window !== 'undefined' && window.innerWidth < 640 ? 'timeGridDay' : 'timeGridWeek'}
+          initialView={isNarrow ? 'timeGridDay' : 'timeGridWeek'}
           locale={esLocale}
           timeZone="America/Mexico_City"
           headerToolbar={{ left: 'prev,next today', center: 'title', right: 'timeGridDay,timeGridWeek,dayGridMonth,listWeek' }}
@@ -1128,7 +1484,22 @@ export default function Agenda({ toast }: { toast: Toast }) {
           slotLabelFormat={{ hour: 'numeric', minute: '2-digit', meridiem: 'short' }}
           eventTimeFormat={{ hour: 'numeric', minute: '2-digit', meridiem: 'short' }}
           businessHours={scheduleBlocks.map((b) => ({ daysOfWeek: [b.day], startTime: b.open, endTime: b.close }))}
-          dayMaxEvents={8}
+          views={{
+            timeGridDay: { dayHeaderFormat: { weekday: 'long', day: 'numeric', month: 'short' } },
+            timeGridWeek: { dayHeaderFormat: { weekday: isNarrow ? 'narrow' : 'short', day: 'numeric' } },
+            dayGridMonth: { dayMaxEvents: isNarrow ? 3 : 8 },
+            listWeek: {
+              listDayFormat: { weekday: 'long', day: 'numeric', month: 'short' },
+              listDaySideFormat: { weekday: 'short' },
+            },
+          }}
+          eventDidMount={(arg) => {
+            // Si el bloque recorta el texto, el título completo (con el
+            // estado al frente) queda en tooltip y nombre accesible.
+            arg.el.title = arg.event.title;
+            arg.el.setAttribute('aria-label', arg.event.title);
+          }}
+          dayMaxEvents={isNarrow ? 4 : 8}
           moreLinkText={(n) => `+${n} más`}
           nowIndicator
           height="auto"
@@ -1136,21 +1507,60 @@ export default function Agenda({ toast }: { toast: Toast }) {
           noEventsText="Sin citas en este periodo"
         />
       </div>
-      <div className="mt-4 flex flex-wrap gap-2">
-        {STATUS_OPTIONS.map((s) => (
-          <span key={s} className="inline-flex items-center gap-1.5 text-xs font-medium">
-            <span className="size-2.5 rounded-full" style={{ background: STATUS_COLOR[s] }} />{STATUS_LABEL[s]}
-          </span>
-        ))}
-        <span className="inline-flex items-center gap-1.5 text-xs font-medium">
-          <span className="size-2.5 rounded-full" style={{ background: '#3f3f46' }} />Bloqueo
-        </span>
-        {externalBusy.length > 0 && (
-          <span className="inline-flex items-center gap-1.5 text-xs font-medium">
-            <span className="size-2.5 rounded-full" style={{ background: '#6d28d9' }} />Ocupado en Google
-          </span>
+      <section aria-label="Resumen por estado de la agenda cargada" className="mt-4">
+        <p className="a-muted text-sm">
+          <strong>Estados en el rango visible:</strong>{' '}
+          {lastUpdatedAt
+            ? <>
+                {loading
+                  ? 'conteos de la carga anterior mientras termina de cargar el rango pedido'
+                  : `conteos de lo último cargado${statusFilter ? ' con el filtro activo' : ''}`}
+                {truncated.appointments || truncated.generic ? ' (parciales: la lista se recortó a 500)' : ''}.
+                Las activas ocupan lugar; las finales no.
+              </>
+            : 'todavía sin carga confirmada, por eso no se muestran conteos.'}
+        </p>
+        <div className="mt-2 grid gap-3 sm:grid-cols-2">
+          {[
+            { title: 'Activas · ocupan lugar', statuses: STATUS_OPTIONS.filter((s) => ACTIVE_STATUSES.has(s)) },
+            { title: 'Finales · no ocupan lugar', statuses: STATUS_OPTIONS.filter((s) => TERMINAL.has(s)) },
+          ].map((group) => (
+            <div key={group.title} className="a-surface rounded-2xl p-3">
+              <p className="text-sm font-bold">{group.title}</p>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {group.statuses.map((s) => (
+                  <span key={s} className="a-surface2 inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold">
+                    <span className="size-2.5 shrink-0 rounded-full" style={{ background: STATUS_COLOR[s] }} aria-hidden />
+                    {STATUS_LABEL[s]}{lastUpdatedAt ? ` · ${statusCounts.get(s) ?? 0}` : ''}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+        {(unknownStatuses.length > 0 || blockedSlots.length > 0 || externalBusy.length > 0) && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {unknownStatuses.map((s) => (
+              <span key={s} className="a-surface2 inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold">
+                <span className="size-2.5 shrink-0 rounded-full" style={{ background: '#4b5563' }} aria-hidden />
+                {statusLabel(s)} · {statusCounts.get(s) ?? 0}
+              </span>
+            ))}
+            {blockedSlots.length > 0 && (
+              <span className="a-surface2 inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold">
+                <span className="size-2.5 shrink-0 rounded-full" style={{ background: '#3f3f46' }} aria-hidden />
+                Bloqueos · {blockedSlots.length}{truncated.blocked || truncated.generic ? ' (parcial)' : ''}
+              </span>
+            )}
+            {externalBusy.length > 0 && (
+              <span className="a-surface2 inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold">
+                <span className="size-2.5 shrink-0 rounded-full" style={{ background: '#6d28d9' }} aria-hidden />
+                Ocupados en Google · {externalBusy.length}{truncated.external || truncated.generic ? ' (parcial)' : ''}
+              </span>
+            )}
+          </div>
         )}
-      </div>
+      </section>
 
       <WaitlistPanel toast={toast} />
 
@@ -1215,36 +1625,54 @@ export default function Agenda({ toast }: { toast: Toast }) {
           <div className="sm:col-span-2"><Label htmlFor="ag-notes">Notas internas (sin datos clínicos)</Label>
             <Textarea id="ag-notes" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Ej. prefiere que le confirmen por Messenger" /></div>
         </div>
-        <div className="mt-6 flex justify-end gap-2">
-          <Button variant="ghost" disabled={busy} onClick={() => setCreateOpen(false)}>Cancelar</Button>
-          <Button loading={busy} disabled={activeServices.length === 0 || !form.clinicId || !form.doctorId || formComboBroken} onClick={() => void create()}>Agendar cita</Button>
+        <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <Button variant="ghost" className="w-full sm:w-auto" disabled={busy} onClick={() => setCreateOpen(false)}>Cancelar</Button>
+          <Button className="w-full sm:w-auto" loading={busy} disabled={activeServices.length === 0 || !form.clinicId || !form.doctorId || formComboBroken} onClick={() => void create()}>Agendar cita</Button>
         </div>
       </Modal>
 
-      <Modal open={!!selected} onClose={() => { if (!busy) setSelected(null); }} title={selected ? `Cita ${selected.code ?? ''}` : ''} wide>
+      <Modal open={!!selected} onClose={() => { if (!busy) setSelected(null); }}
+        title={selected ? (selected.code ? `Cita ${selected.code}` : 'Cita sin folio en el registro') : ''} wide>
         {selected && <>
           <div className="a-surface2 rounded-2xl p-4 text-sm">
-            <p className="text-base font-bold">{selected.patientName ?? 'Paciente'}</p>
-            <p className="a-muted">{selected.serviceName} · {fmtWhen(apptStart(selected))}</p>
-            <p className="a-muted">{selected.doctorName ?? ''}{selected.clinicName ? ` · ${selected.clinicName}` : ''}</p>
-            {(selected.patientPhone || selected.patientEmail) && <p className="a-muted">{[selected.patientPhone, selected.patientEmail].filter(Boolean).join(' · ')}</p>}
-            <div className="mt-2"><StatusBadge status={selected.status} /></div>
+            <p className="break-words text-base font-bold">{selected.patientName?.trim() || 'Sin nombre registrado'}</p>
+            <p className="a-muted break-words">{selected.serviceName?.trim() || 'Servicio sin especificar en el registro'} · {fmtWhen(apptStart(selected))}</p>
+            <p className="a-muted break-words">
+              {selected.doctorName?.trim() || 'Doctora sin especificar en el registro'}
+              {' · '}
+              {selected.clinicName?.trim() || 'Clínica sin especificar en el registro'}
+            </p>
+            {(selected.patientPhone || selected.patientEmail) && <p className="a-muted break-all">{[selected.patientPhone, selected.patientEmail].filter(Boolean).join(' · ')}</p>}
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {STATUS_LABEL[selected.status]
+                ? <StatusBadge status={selected.status} />
+                : <Badge tone="gray">{statusLabel(selected.status)}</Badge>}
+              <span className="a-muted text-sm font-medium">{statusKindLabel(selected.status)}</span>
+            </div>
+            {!STATUS_LABEL[selected.status] && (
+              <p className="a-muted mt-2">
+                Esta vista no reconoce ese estado, así que no ofrece cambios de estado inventados.
+                Actualiza la agenda; si sigue igual, repórtalo con el valor mostrado.
+              </p>
+            )}
           </div>
           <div className="mt-5 grid gap-4 sm:grid-cols-2">
             <div><Label htmlFor="ag-edit-status">Estado</Label>
               <Select id="ag-edit-status" value={edit.status} onChange={(e) => setEdit({ ...edit, status: e.target.value })}>
                 {transitionOptions(selected.status, isAdmin).map((s) => (
                   <option key={s} value={s}>
-                    {STATUS_LABEL[s] ?? s}{s === selected.status ? ' (actual)' : TERMINAL.has(selected.status) && s === 'confirmed' ? ' (reabrir)' : ''}
+                    {statusLabel(s)}{s === selected.status ? ' (actual)' : TERMINAL.has(selected.status) && s === 'confirmed' ? ' (reabrir)' : ''}
                   </option>
                 ))}
               </Select>
               <p className="a-muted mt-1 text-sm">
-                {TERMINAL.has(selected.status)
-                  ? isAdmin
-                    ? 'Estado final: solo se puede reabrir a Confirmada, con inicio futuro y lugar libre.'
-                    : 'Estado final: reabrirla a Confirmada solo lo puede hacer administración; aquí sí puedes corregir notas.'
-                  : `Desde «${STATUS_LABEL[selected.status] ?? selected.status}» solo se ofrece el siguiente paso válido, no cualquier estado.`}
+                {!STATUS_LABEL[selected.status]
+                  ? 'Sin un estado reconocido no se ofrece ningún cambio de estado.'
+                  : TERMINAL.has(selected.status)
+                    ? isAdmin
+                      ? 'Estado final: solo se puede reabrir a Confirmada, con inicio futuro y lugar libre.'
+                      : 'Estado final: reabrirla a Confirmada solo lo puede hacer administración; aquí sí puedes corregir notas.'
+                    : `Desde «${statusLabel(selected.status)}» solo se ofrece el siguiente paso válido, no cualquier estado.`}
               </p></div>
             <div><Label htmlFor="ag-edit-start">Reagendar a (hora de México)</Label>
               <Input id="ag-edit-start" type="datetime-local" value={edit.startLocal} disabled={editDateLocked}
@@ -1273,13 +1701,13 @@ export default function Agenda({ toast }: { toast: Toast }) {
             <div className="sm:col-span-2"><Label htmlFor="ag-edit-notes">Notas internas</Label>
               <Textarea id="ag-edit-notes" value={edit.notes} onChange={(e) => setEdit({ ...edit, notes: e.target.value })} /></div>
           </div>
-          <div className="mt-6 flex flex-wrap justify-between gap-2">
+          <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-between">
             {CANCELLABLE.has(selected.status)
-              ? <Button variant="danger" loading={busy} onClick={() => void cancelSelected()}>Cancelar cita</Button>
+              ? <Button variant="danger" className="w-full sm:w-auto" loading={busy} onClick={() => void cancelSelected()}>Cancelar cita</Button>
               : <span className="a-muted self-center text-sm">Esta cita ya no se puede cancelar desde aquí.</span>}
-            <div className="flex gap-2">
-              <Button variant="ghost" disabled={busy} onClick={() => setSelected(null)}>Cerrar</Button>
-              <Button loading={busy} onClick={() => void saveEdit()}>Guardar cambios</Button>
+            <div className="flex flex-col-reverse gap-2 sm:flex-row">
+              <Button variant="ghost" className="w-full sm:w-auto" disabled={busy} onClick={() => setSelected(null)}>Cerrar</Button>
+              <Button className="w-full sm:w-auto" loading={busy} onClick={() => void saveEdit()}>Guardar cambios</Button>
             </div>
           </div>
         </>}
@@ -1317,9 +1745,9 @@ export default function Agenda({ toast }: { toast: Toast }) {
           )}
           <div><Label htmlFor="ag-block-reason">Motivo</Label><Input id="ag-block-reason" maxLength={200} value={block.reason} onChange={(e) => setBlock({ ...block, reason: e.target.value })} placeholder="Ej. vacaciones" /></div>
         </div>
-        <div className="mt-6 flex justify-end gap-2">
-          <Button variant="ghost" disabled={busy} onClick={() => setBlockOpen(false)}>Cancelar</Button>
-          <Button loading={busy} onClick={() => void createBlock()}>Bloquear {blockScopeText}</Button>
+        <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <Button variant="ghost" className="w-full shrink-0 sm:w-auto" disabled={busy} onClick={() => setBlockOpen(false)}>Cancelar</Button>
+          <Button className="w-full min-w-0 whitespace-normal text-center sm:w-auto" loading={busy} onClick={() => void createBlock()}>Bloquear {blockScopeText}</Button>
         </div>
       </Modal>
 
@@ -1335,11 +1763,11 @@ export default function Agenda({ toast }: { toast: Toast }) {
             {selectedBlock.reason && <p className="a-muted">Motivo: {selectedBlock.reason}</p>}
             <p className="a-muted mt-2">En ese rango no se puede reservar con ese alcance. Quitarlo vuelve a liberar el horario; no avisa a nadie por sí solo.</p>
           </div>
-          <div className="mt-6 flex flex-wrap items-center justify-between gap-2">
+          <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
             {canBlock
-              ? <Button variant="danger" loading={busy} onClick={() => void deleteBlock()}>Quitar bloqueo</Button>
+              ? <Button variant="danger" className="w-full sm:w-auto" loading={busy} onClick={() => void deleteBlock()}>Quitar bloqueo</Button>
               : <span className="a-muted text-sm">Quitar bloqueos lo hace administración o la doctora.</span>}
-            <Button variant="ghost" disabled={busy} onClick={() => setSelectedBlock(null)}>Cerrar</Button>
+            <Button variant="ghost" className="w-full sm:w-auto" disabled={busy} onClick={() => setSelectedBlock(null)}>Cerrar</Button>
           </div>
         </>}
       </Modal>

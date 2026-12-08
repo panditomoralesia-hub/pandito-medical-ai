@@ -4,6 +4,9 @@
   <meta charset="UTF-8" />
   <!-- Sin maximum-scale/user-scalable: el zoom debe seguir disponible (a11y). -->
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <!-- Los teléfonos ya son enlaces tel: explícitos; sin autodetección,
+       iOS no convierte fechas, precios ni horarios en enlaces falsos. -->
+  <meta name="format-detection" content="telephone=no" />
   <title>Ginecología Integral Gto · Dra. Blanca Carranza — Demo</title>
   <meta name="description" content="Chequeo ginecológico completo con la Dra. Blanca Carranza en Ginecología Integral Gto: precio permanente de $1,200 MXN, sin fecha de término. Demo: disponibilidad de ejemplo, no real." />
   <!--
@@ -12,6 +15,11 @@
     disponibilidad reales. No afecta manifest, OG/Twitter ni JSON-LD.
   -->
   <meta name="robots" content="noindex,nofollow" />
+  <!-- Un solo theme-color a propósito, sin variantes por media: la
+       pública siempre es clara (rosa palo) y en /admin el script de
+       abajo (y luego main.tsx/AdminApp) reescribe ESTE meta según el
+       tema del panel. Una variante media="dark" pelearía con eso y
+       dejaría la barra del navegador con el color equivocado. -->
   <meta name="theme-color" content="#b76e79" />
   <meta name="color-scheme" content="light" />
   <!--
@@ -70,6 +78,9 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Gineco Gto demo" />
   <meta name="application-name" content="Gineco Gto demo" />
+  <meta name="msapplication-TileColor" content="#b76e79" />
+  <!-- Sin browserconfig.xml: que el navegador no lo pida (404 evitable). -->
+  <meta name="msapplication-config" content="none" />
   <!--
     Preload de la foto del hero solo en escritorio (lg+, donde va junto al
     titular, sobre el pliegue): en móvil va apilada tras el texto y
@@ -102,15 +113,18 @@
     (sin código postal, que no está confirmado). Sin url ni sameAs: aún
     no hay URL pública confirmada. La oferta no lleva fecha de término
     (precio permanente) ni disponibilidad (la de la demo es de ejemplo).
+    El nombre lleva «(demo)» como el manifest: que ningún lector de
+    datos estructurados lo tome por el consultorio real en operación;
+    retirarlo solo junto con el robots, en producción validada.
   -->
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "MedicalClinic",
-    "name": "Ginecología Integral Gto",
+    "name": "Ginecología Integral Gto (demo)",
     "description": "Chequeo ginecológico completo por $1,200 MXN, precio permanente sin fecha de término, con la Dra. Blanca Carranza. Demo: la disponibilidad mostrada es de ejemplo y no es real.",
     "image": "/images/dra-blanca-carranza-900x1100.jpg",
-    "telephone": "+52 956 509 1964",
+    "telephone": "+1 956 509 1964",
     "email": "ginecologiaintegralgto@gmail.com",
     "medicalSpecialty": "Gynecologic",
     "address": {
@@ -131,7 +145,7 @@
       "name": "Dra. Blanca Carranza",
       "medicalSpecialty": "Gynecologic",
       "image": "/images/dra-blanca-carranza-900x1100.jpg",
-      "telephone": "+52 956 509 1964"
+      "telephone": "+1 956 509 1964"
     },
     "makesOffer": {
       "@type": "Offer",
@@ -147,22 +161,222 @@
   </script>
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <!-- Respaldo PNG para navegadores sin favicon SVG (mismo icono del
+       manifest, ya precacheado por el SW como parte de la allowlist). -->
+  <link rel="icon" href="/icons/icon-192.png" type="image/png" sizes="192x192" />
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" sizes="180x180" />
   <link rel="mask-icon" href="/icons/icon-monochrome.svg" color="#b76e79" />
+  <!--
+    Guía de instalación (script data-install-guide al final del body):
+    estilos aquí para no depender del CSS de la SPA ni tocar src/*.
+    Tarjeta fija abajo a la derecha; en móvil sube por encima del CTA
+    fijo de la pública (z-40, ~80px + safe-area) y queda bajo el modal
+    de reserva (z-80), que además la oculta vía el script. Sin
+    animación: nada que apagar con prefers-reduced-motion. Hoy no hay
+    CSP; si se añade una, este <style> y el script de la guía necesitan
+    su hash en style-src/script-src (sin 'unsafe-inline' global),
+    recalculados sobre el dist/index.html servido.
+  -->
+  <style data-install-guide>
+    .pandito-install-guide {
+      position: fixed;
+      z-index: 60;
+      right: max(16px, env(safe-area-inset-right));
+      bottom: calc(16px + env(safe-area-inset-bottom));
+      width: min(380px, calc(100vw - 32px - env(safe-area-inset-left) - env(safe-area-inset-right)));
+      background: #fffaf7;
+      color: #2b2320;
+      border: 1px solid #e3c8c2;
+      border-radius: 16px;
+      box-shadow: 0 16px 40px rgb(43 35 32 / .22);
+      padding: 16px;
+      font: 14px/1.5 system-ui, sans-serif;
+    }
+    .pandito-install-guide[hidden] { display: none; }
+    .pandito-install-guide p { margin: 0; }
+    .pandito-install-guide strong { display: block; font-size: 15px; margin-bottom: 4px; }
+    .pandito-install-guide .acciones {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px;
+    }
+    .pandito-install-guide button {
+      min-height: 44px; border: 0; font: inherit; cursor: pointer; touch-action: manipulation;
+    }
+    .pandito-install-guide .primario {
+      padding: 10px 18px; border-radius: 999px; background: #8a4b58; color: #fff; font-weight: 600;
+    }
+    .pandito-install-guide .secundario {
+      padding: 10px 8px; background: transparent; color: #8a4b58; text-decoration: underline;
+    }
+    .pandito-install-guide button:focus-visible {
+      outline: 3px solid #8a4b58; outline-offset: 2px;
+    }
+    @media (max-width: 639px) {
+      .pandito-install-guide {
+        left: max(12px, env(safe-area-inset-left));
+        right: max(12px, env(safe-area-inset-right));
+        width: auto;
+        bottom: calc(92px + env(safe-area-inset-bottom));
+      }
+    }
+    /* Ya instalada (standalone/minimal-ui/fullscreen): nunca se muestra,
+       aunque el script la hubiera creado antes de cambiar de modo. */
+    @media (display-mode: standalone), (display-mode: minimal-ui), (display-mode: fullscreen) {
+      .pandito-install-guide { display: none; }
+    }
+  </style>
 </head>
 <body>
   <div id="root"></div>
   <noscript>
     <div style="font-family:system-ui,sans-serif;padding:2rem;text-align:center;line-height:1.6">
-      <p><strong>Ginecología Integral Gto · Dra. Blanca Carranza</strong></p>
+      <p><strong>Ginecología Integral Gto · Dra. Blanca Carranza — Demo</strong></p>
       <p>Para ver esta demostración necesitas activar JavaScript en tu navegador. La disponibilidad mostrada es de ejemplo y no es real.</p>
       <p>Chequeo ginecológico completo: precio permanente de $1,200 MXN, sin fecha de término.<br />
       Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.<br />
       Consulta de lunes a viernes, 4:40 p.m. a 8:40 p.m.<br />
-      Teléfono y WhatsApp: <a href="tel:+529565091964">956 509 1964</a> ·
+      Teléfono y WhatsApp: <a href="tel:+19565091964">956 509 1964</a> ·
       Correo: <a href="mailto:ginecologiaintegralgto@gmail.com">ginecologiaintegralgto@gmail.com</a></p>
     </div>
   </noscript>
+  <!--
+    Guía de instalación de la PWA, sin tocar la SPA: vive fuera de
+    #root (React no la ve) y solo en la pública exacta «/» — nunca en
+    /admin ni en /manage/<token>. Dos caminos reales, sin botón muerto:
+    si el navegador ofrece instalar (beforeinstallprompt), botón que
+    abre su diálogo nativo; en Safari de iOS/iPadOS, pasos de
+    Compartir → «Añadir a pantalla de inicio». En cualquier otro
+    navegador no se muestra nada. No promete instalación donde no la
+    hay y se etiqueta como demo. Se oculta si ya está instalada
+    (display-mode standalone/minimal-ui/fullscreen o navigator.standalone),
+    si la persona pulsa «Ahora no» (queda guardado), mientras haya un
+    diálogo modal abierto (reserva/privacidad, incluido el enlace
+    directo ?reservar=1) o el aviso de actualización de main.tsx, para
+    no tapar ni interrumpir. No hace red, no lee query/hash y solo
+    guarda la clave de descarte. Hoy no hay CSP; si se añade una, este
+    script necesita su hash en script-src, recalculado sobre el
+    dist/index.html servido (igual que el de tema del admin).
+  -->
+  <script data-install-guide>
+    (() => {
+      if (location.pathname !== '/') return;
+      const CLAVE_DESCARTE = 'pandito-install-guide-dismissed';
+      const yaInstalada = () =>
+        window.matchMedia?.('(display-mode: standalone)').matches ||
+        window.matchMedia?.('(display-mode: minimal-ui)').matches ||
+        window.matchMedia?.('(display-mode: fullscreen)').matches ||
+        navigator.standalone === true;
+      if (yaInstalada()) return;
+      try {
+        if (localStorage.getItem(CLAVE_DESCARTE) === '1') return;
+      } catch { /* sin storage: se muestra, el descarte durará la visita */ }
+      const ua = navigator.userAgent || '';
+      const esIOS = /iPad|iPhone|iPod/.test(ua) ||
+        (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+      // Solo Safari: otros navegadores de iOS no siguen estos pasos tal cual.
+      const esSafariIOS = esIOS && /Safari/.test(ua) &&
+        !/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
+      let eventoInstalacion = null;
+      let aviso = null;
+      let observador = null;
+      let descartada = false;
+      const recordarDescarte = () => {
+        try { localStorage.setItem(CLAVE_DESCARTE, '1'); } catch { /* sin storage */ }
+      };
+      const retirar = (recordar) => {
+        // Con descarte guardado no resucita en esta visita aunque el
+        // navegador vuelva a disparar beforeinstallprompt después.
+        if (recordar) { descartada = true; recordarDescarte(); }
+        observador?.disconnect();
+        observador = null;
+        window.removeEventListener('resize', sincronizar);
+        aviso?.remove();
+        aviso = null;
+      };
+      // Mismo criterio que el aviso de actualización de main.tsx: diálogo
+      // realmente renderizado (un drawer display:none no cuenta).
+      const hayDialogoModal = () =>
+        [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')]
+          .some((dialogo) => dialogo.getClientRects().length > 0 &&
+            getComputedStyle(dialogo).visibility !== 'hidden');
+      function sincronizar() {
+        if (!aviso) return;
+        aviso.hidden = hayDialogoModal() ||
+          Boolean(document.getElementById('aviso-actualizacion-pwa'));
+      }
+      const mostrar = () => {
+        if (aviso || descartada || yaInstalada()) return;
+        if (!eventoInstalacion && !esSafariIOS) return;
+        aviso = document.createElement('div');
+        aviso.className = 'pandito-install-guide';
+        aviso.setAttribute('role', 'region');
+        aviso.setAttribute('aria-label', 'Instalar la demo en tu dispositivo');
+        const texto = document.createElement('p');
+        const titulo = document.createElement('strong');
+        titulo.textContent = 'Instala la demo «Gineco Gto demo»';
+        texto.append(titulo, eventoInstalacion
+          ? 'Tenla a la mano como app en tu dispositivo. Es una demostración: la disponibilidad es de ejemplo y no confirma citas reales.'
+          : 'En Safari toca Compartir y luego «Añadir a pantalla de inicio». Es una demostración: la disponibilidad es de ejemplo y no confirma citas reales.');
+        const acciones = document.createElement('div');
+        acciones.className = 'acciones';
+        if (eventoInstalacion) {
+          const btnInstalar = document.createElement('button');
+          btnInstalar.type = 'button';
+          btnInstalar.className = 'primario';
+          btnInstalar.textContent = 'Instalar demo';
+          let instalando = false;
+          btnInstalar.addEventListener('click', async () => {
+            if (instalando) return;
+            instalando = true;
+            const evento = eventoInstalacion;
+            eventoInstalacion = null;
+            if (!evento) { retirar(false); return; }
+            // aria-disabled y no disabled: no tirar el foco a <body>
+            // mientras el diálogo nativo decide (patrón de main.tsx).
+            btnInstalar.setAttribute('aria-disabled', 'true');
+            try {
+              await evento.prompt();
+              const eleccion = await evento.userChoice;
+              // Aceptada: no volver a ofrecer. Rechazada en el diálogo
+              // nativo: se retira esta vez sin guardar descarte, por si
+              // el navegador vuelve a ofrecerla en otra visita.
+              retirar(eleccion?.outcome === 'accepted');
+            } catch { retirar(false); }
+          });
+          acciones.append(btnInstalar);
+        }
+        const btnAhoraNo = document.createElement('button');
+        btnAhoraNo.type = 'button';
+        btnAhoraNo.className = 'secundario';
+        btnAhoraNo.textContent = 'Ahora no';
+        btnAhoraNo.setAttribute('aria-label', 'Ahora no, no volver a mostrar la guía de instalación');
+        btnAhoraNo.addEventListener('click', () => retirar(true));
+        acciones.append(btnAhoraNo);
+        aviso.append(texto, acciones);
+        document.body.append(aviso);
+        sincronizar();
+        if (typeof MutationObserver === 'function') {
+          observador = new MutationObserver(sincronizar);
+          observador.observe(document.body, { childList: true, subtree: true });
+        }
+        window.addEventListener('resize', sincronizar);
+      };
+      const alCargar = (fn) => {
+        if (document.readyState === 'complete') fn();
+        else window.addEventListener('load', fn, { once: true });
+      };
+      window.addEventListener('beforeinstallprompt', (evento) => {
+        // Se guarda para abrirlo desde nuestro botón; sin esto el
+        // navegador muestra su propio aviso y la guía duplicaría.
+        evento.preventDefault();
+        eventoInstalacion = evento;
+        alCargar(mostrar);
+      });
+      window.addEventListener('appinstalled', () => retirar(true));
+      // En iOS no hay evento que esperar: tras cargar, con un respiro
+      // para no tapar el primer vistazo de la página.
+      if (esSafariIOS) alCargar(() => window.setTimeout(mostrar, 1500));
+    })();
+  </script>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

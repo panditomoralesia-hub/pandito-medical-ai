@@ -23,6 +23,15 @@ import { fmtDay, fmtWhen, LoadState, PageHeader, useLoad, type Toast } from '../
 // sent/delivery: 'sent' solo con confirmación del proveedor; en demo o sin
 // configurar devuelve queued_test y si el canal falla, failed. La UI nunca
 // marca enviado sin ese sent=true del servidor.
+// Auto-refresco SEGURO del panel (cada 30 s): solo con la pestaña visible
+// y con conexión, sin solapar peticiones, sin correr mientras se envía una
+// respuesta o se pausa/reactiva la IA, con espera creciente si falla y
+// pausa manual. Solo relee lo guardado en la plataforma: NO conecta
+// Messenger, no garantiza mensajes nuevos de la página y no convierte un
+// token presente en «conectado». El hilo abierto solo se recarga solo si
+// se está viendo y la persona va siguiendo el final; si está leyendo
+// historial más arriba, no se le mueve el scroll ni se marcan leídos
+// mensajes que aún no ve (el badge sin leer lo avisa).
 
 interface Conversation {
   id: string;
@@ -62,18 +71,42 @@ interface Integration {
   detail?: string;
 }
 
-type Filter = 'all' | 'messenger' | 'email' | 'ai' | 'human' | 'unread';
-type Attention = 'ai' | 'paused' | 'disabled';
+type Filter = 'all' | 'pending' | 'messenger' | 'email' | 'ai' | 'human' | 'unread';
+// 'unknown': el servidor no mandó ai_enabled (no debería: es NOT NULL 0/1).
+// Sin dato NO se afirma «IA activa» ni «desactivada»: se nombra sin dato y
+// cuenta como que lo debe revisar una persona.
+type Attention = 'ai' | 'paused' | 'disabled' | 'unknown';
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const MAX_REPLY = 2000; // límite real de POST /conversations/:id/reply
+const AUTO_REFRESH_MS = 30_000;
+// Estado de canales/motor (endpoints solo-admin): se reconfirma cada 4
+// ciclos (~2 min), no en cada auto-refresco, para no martillarlos (y para
+// roles sin acceso admin, que reciben 403, no repetirlo cada 30 s).
+const CONFIG_REFRESH_EVERY = 4;
+// Tope de la espera creciente tras fallos del auto-refresco: 30 s ×4.
+const AUTO_REFRESH_MAX_MULTIPLIER = 4;
 
 const flag = (v: number | boolean | undefined): boolean | null =>
   v === undefined || v === null ? null : v === true || v === 1;
 const isPaused = (c: Conversation) => flag(c.aiPaused ?? c.ai_paused) === true;
-const aiEnabled = (c: Conversation) => flag(c.aiEnabled ?? c.ai_enabled) !== false;
+// Misma semántica que el servidor (webhook: ai_enabled === 1): solo un 1
+// confirmado es IA activada en el hilo; ausencia de dato no lo es.
+const aiEnabled = (c: Conversation) => flag(c.aiEnabled ?? c.ai_enabled) === true;
+const aiFlagKnown = (c: Conversation) => flag(c.aiEnabled ?? c.ai_enabled) !== null;
 const attentionOf = (c: Conversation): Attention =>
-  isPaused(c) ? 'paused' : aiEnabled(c) ? 'ai' : 'disabled';
+  isPaused(c) ? 'paused' : aiEnabled(c) ? 'ai' : aiFlagKnown(c) ? 'disabled' : 'unknown';
+const isClosedConv = (c: Conversation) => c.status === 'closed';
+const isPendingConv = (c: Conversation) => c.status === 'pending';
+// Quién atiende DE VERDAD según el servidor: una cerrada no la atiende
+// nadie; una pendiente espera persona aunque la IA no esté pausada en el
+// hilo (escalada o pausada: status='pending'); IA solo si el hilo la
+// permite, no está pausada, no está pendiente ni cerrada. El motor global
+// (clave/encendido) es otra capa y se nombra aparte, nunca se mezcla.
+const aiHandling = (c: Conversation) =>
+  attentionOf(c) === 'ai' && !isPendingConv(c) && !isClosedConv(c);
+const needsHuman = (c: Conversation) =>
+  !isClosedConv(c) && (isPendingConv(c) || attentionOf(c) !== 'ai');
 const unreadOf = (c: Conversation) => c.unreadCount ?? c.unread_count ?? 0;
 const nameOf = (c: Conversation) => c.patientName ?? c.patient_name ?? 'Contacto';
 const lastAtOf = (c: Conversation) => c.lastMessageAt ?? c.last_message_at ?? '';
@@ -83,11 +116,20 @@ const ATTENTION_LABEL: Record<Attention, string> = {
   ai: 'IA activa',
   paused: 'Humano · IA pausada',
   disabled: 'Humano · IA desactivada',
+  unknown: 'Atención sin dato · IA sin confirmar',
 };
 const attentionLabel = (c: Conversation): string =>
-  isPaused(c) && !aiEnabled(c)
-    ? 'Humano · IA pausada y desactivada'
-    : ATTENTION_LABEL[attentionOf(c)];
+  isClosedConv(c)
+    ? 'Cerrada · nadie atiende aquí'
+    : isPendingConv(c) && attentionOf(c) === 'ai'
+      // Pendiente pero IA no pausada en el hilo: el webhook solo mira
+      // ai_paused, así que la IA aún podría responder encima. Se avisa.
+      ? 'Pendiente de persona · IA aún no pausada en este hilo'
+      : isPaused(c) && !aiEnabled(c)
+        ? aiFlagKnown(c)
+          ? 'Humano · IA pausada y desactivada'
+          : 'Humano · IA pausada (activación sin dato)'
+        : ATTENTION_LABEL[attentionOf(c)];
 const STATUS_LABEL: Record<string, string> = {
   open: 'Abierta',
   pending: 'Pendiente de persona',
@@ -243,35 +285,92 @@ export default function Conversations({ toast }: { toast: Toast }) {
   // está apagada en Sistema. null = sin dato (rol sin acceso admin).
   const [aiMotor, setAiMotor] = useState<{ configured: boolean; enabled: boolean; mode: string; model: string } | null>(null);
   const [lastNotice, setLastNotice] = useState<{ conversationId: string; delivery?: string; sent?: boolean; detail: string } | null>(null);
+  // Auto-refresco: encendido por defecto, pausable a mano. lastUpdatedAt
+  // es cuándo el PANEL leyó bien la lista por última vez (no una conexión
+  // con Messenger). autoError guarda el último fallo sin toast repetido.
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [autoRefreshing, setAutoRefreshing] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
+  const [autoError, setAutoError] = useState<string | null>(null);
+  const [autoFailures, setAutoFailures] = useState(0);
+  // Estado de canales/motor de una lectura anterior que no se pudo
+  // reconfirmar: se muestra como tal, no como dato fresco.
+  const [configStale, setConfigStale] = useState(false);
+  // ¿La persona va siguiendo el final del hilo? Si está leyendo historial
+  // más arriba, el auto-refresco no recarga el hilo (no le mueve el
+  // scroll ni marca leído lo que no ha visto).
+  const [followingThread, setFollowingThread] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const threadReq = useRef(0);
   const sendingRef = useRef(false);
+  const refreshInFlightRef = useRef(false);
+  const lastAutoAttemptRef = useRef(0);
+  const autoRefreshRef = useRef(true);
+  const failuresRef = useRef(0);
+  const cycleRef = useRef(0);
+  const lastUpdatedRef = useRef<number | null>(null);
+  const followingRef = useRef(true);
+  const mobileThreadRef = useRef(false);
+  const busyRef = useRef(false); // enviando, pausando/reactivando o refresco manual
+  const messagesRef = useRef<Message[]>([]);
+  // Sube cuando una acción local (enviar, pausar/reactivar) ya parcheó la
+  // lista: si un auto-refresco que salió antes vuelve después, su lista
+  // vieja se descarta en vez de pisar el parche.
+  const mutationSeqRef = useRef(0);
+  const configKnownRef = useRef(false);
+  const didAutoSelectRef = useRef(false);
+  const setFollowing = (v: boolean) => { followingRef.current = v; setFollowingThread(v); };
+  const stampUpdated = () => {
+    const t = Date.now();
+    lastUpdatedRef.current = t;
+    setLastUpdatedAt(t);
+    setNow(t);
+  };
   // Hilo abierto AHORA: si la persona cambia de conversación mientras un
   // envío está en vuelo, la respuesta no debe pegarse en el hilo nuevo ni
   // borrar el borrador que ya esté escribiendo ahí.
   const selectedIdRef = useRef<string | null>(null);
   useEffect(() => { selectedIdRef.current = selectedId; }, [selectedId]);
+  useEffect(() => { mobileThreadRef.current = mobileThread; }, [mobileThread]);
+  useEffect(() => { autoRefreshRef.current = autoRefresh; }, [autoRefresh]);
+  useEffect(() => { busyRef.current = sending || toggling || refreshing; }, [sending, toggling, refreshing]);
+  useEffect(() => { messagesRef.current = messages; }, [messages]);
+  // Primera carga buena de la lista: desde ahí corre el «última
+  // actualización». Los parches locales posteriores no lo mueven.
+  useEffect(() => {
+    if (data && lastUpdatedRef.current === null) stampUpdated();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data]);
 
   const conversations = useMemo(() => data?.conversations ?? [], [data]);
   const selected = conversations.find((c) => c.id === selectedId) ?? null;
 
+  // Conteos honestos sobre los hilos CARGADOS (tope 200 de la API): las
+  // cerradas no cuentan como IA ni como humano (nadie atiende ahí), una
+  // pendiente cuenta como humano aunque la IA no esté pausada, y «IA en
+  // hilo» es solo el permiso del hilo: si el motor global no responde, el
+  // rótulo de abajo lo dice y hoy atiende una persona igual.
   const counts = useMemo(() => ({
     all: conversations.length,
+    pending: conversations.filter(isPendingConv).length,
     messenger: conversations.filter((c) => !isEmail(c)).length,
     email: conversations.filter(isEmail).length,
-    ai: conversations.filter((c) => attentionOf(c) === 'ai').length,
-    human: conversations.filter((c) => attentionOf(c) !== 'ai').length,
+    ai: conversations.filter(aiHandling).length,
+    human: conversations.filter(needsHuman).length,
     unread: conversations.filter((c) => unreadOf(c) > 0).length,
+    unreadTotal: conversations.reduce((n, c) => n + unreadOf(c), 0),
+    closed: conversations.filter(isClosedConv).length,
   }), [conversations]);
 
   const filtered = useMemo(() => {
     const q = normalize(query.trim());
     return conversations.filter((c) => {
+      if (filter === 'pending' && !isPendingConv(c)) return false;
       if (filter === 'messenger' && isEmail(c)) return false;
       if (filter === 'email' && !isEmail(c)) return false;
-      if (filter === 'ai' && attentionOf(c) !== 'ai') return false;
-      if (filter === 'human' && attentionOf(c) === 'ai') return false;
+      if (filter === 'ai' && !aiHandling(c)) return false;
+      if (filter === 'human' && !needsHuman(c)) return false;
       if (filter === 'unread' && unreadOf(c) === 0) return false;
       if (!q) return true;
       const haystack = normalize([
@@ -333,6 +432,11 @@ export default function Conversations({ toast }: { toast: Toast }) {
   }, []);
 
   async function loadChannelConfig() {
+    // Si una reconfirmación falla DESPUÉS de haber leído bien una vez, el
+    // estado anterior se conserva pero marcado como sin reconfirmar
+    // (configStale): mostrarlo como fresco prometería de más. Si nunca se
+    // pudo leer (rol sin acceso admin), sigue «sin dato», sin stale.
+    let ok = true;
     try {
       const list = await adminApi.integrations<Integration[]>();
       if (Array.isArray(list)) {
@@ -345,8 +449,9 @@ export default function Conversations({ toast }: { toast: Toast }) {
           messengerDetail: find('messenger')?.detail ?? null,
           emailDetail: find('resend')?.detail ?? null,
         });
-      }
-    } catch { /* sin permiso o sin dato: se deja null y manda queued_test */ }
+        configKnownRef.current = true;
+      } else ok = false;
+    } catch { ok = false; /* sin permiso o sin dato: se deja null y manda queued_test */ }
     try {
       const r = await adminApi.aiSettings<{
         configured: boolean; mode: string; settings: { enabled?: boolean; model?: string };
@@ -357,7 +462,9 @@ export default function Conversations({ toast }: { toast: Toast }) {
         mode: r.mode ?? '',
         model: r.settings?.model || 'deepseek-flash',
       });
-    } catch { /* sin permiso admin: el badge del hilo se queda como dato del hilo */ }
+      configKnownRef.current = true;
+    } catch { ok = false; /* sin permiso admin: el badge del hilo se queda como dato del hilo */ }
+    setConfigStale(!ok && configKnownRef.current);
   }
   useEffect(() => { void loadChannelConfig(); }, []);
 
@@ -367,24 +474,46 @@ export default function Conversations({ toast }: { toast: Toast }) {
       : prev);
   }
 
-  async function loadThread(id: string, silent = false) {
+  // background=true es el auto-refresco: si ya hay mensajes en pantalla y
+  // la recarga falla, no se pinta error de hilo ni se bloquea responder
+  // (la ventana ya se conocía); el fallo se reporta en el aviso de
+  // auto-refresco. Sin mensajes cargados sí es error de hilo normal.
+  async function loadThread(id: string, silent = false, background = false): Promise<boolean> {
     const req = ++threadReq.current;
-    if (!silent) { setMessages([]); setThreadTruncated(false); setThreadLoading(true); }
+    if (!silent) { setMessages([]); messagesRef.current = []; setThreadTruncated(false); setThreadLoading(true); setFollowing(true); }
     setThreadError(null);
     try {
       const r = await adminApi.conversationMessages<{
         conversation?: Conversation; messages: Message[];
         messagesTruncated?: boolean; truncated?: boolean;
       }>(id);
-      if (threadReq.current !== req) return; // llegó tarde: ya hay otro hilo abierto
-      setMessages(r.messages ?? []);
-      setThreadTruncated(r.messagesTruncated ?? r.truncated ?? (r.messages?.length ?? 0) >= 500);
+      if (threadReq.current !== req) return false; // llegó tarde: ya hay otro hilo abierto
+      const fresh = r.messages ?? [];
+      if (silent) {
+        // Carrera envío/auto-refresco: un saliente recién registrado en
+        // pantalla puede no venir aún en esta respuesta si el GET salió
+        // antes de que el POST lo guardara. Se conserva solo ese saliente
+        // reciente; el resto manda el servidor (incluido el recorte 500).
+        const freshIds = new Set(fresh.map((m) => m.id));
+        const recentLocal = messagesRef.current.filter((m) =>
+          !freshIds.has(m.id) && m.direction === 'outbound'
+          && (parseTime(m.createdAt ?? m.created_at) ?? 0) > Date.now() - 120_000);
+        setMessages(recentLocal.length ? [...fresh, ...recentLocal] : fresh);
+      } else {
+        setMessages(fresh);
+      }
+      setThreadTruncated(r.messagesTruncated ?? r.truncated ?? fresh.length >= 500);
       if (r.conversation) {
         const { patientName: _pn, lastMessage: _lm, ...rest } = r.conversation;
         patchConversation(id, rest);
       }
+      return true;
     } catch (e) {
-      if (threadReq.current === req) setThreadError(errMsg(e));
+      if (threadReq.current === req) {
+        if (background && messagesRef.current.length > 0) setAutoError(errMsg(e));
+        else setThreadError(errMsg(e));
+      }
+      return false;
     } finally {
       if (threadReq.current === req) setThreadLoading(false);
     }
@@ -397,12 +526,20 @@ export default function Conversations({ toast }: { toast: Toast }) {
     // que nadie ha visto todavía (GET messages lo limpia al abrirlo).
     // Al seleccionar, el efecto de selectedId carga el hilo (GET messages)
     // y ese GET es el que limpia el badge en servidor y en la UI.
+    // SOLO la primera vez: con auto-refresco, si el hilo abierto sale de
+    // los 200 cargados, abrir otro solo marcaría leído un hilo que nadie
+    // eligió. En ese caso se avisa y la persona elige.
+    if (didAutoSelectRef.current) return;
     if (!window.matchMedia('(min-width: 1024px)').matches) return;
+    didAutoSelectRef.current = true;
     setSelectedId(conversations[0].id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversations, selectedId]);
   useEffect(() => { if (selectedId) void loadThread(selectedId); }, [selectedId]);
   useEffect(() => {
+    // Solo se baja al final si la persona va siguiendo el hilo: si está
+    // leyendo historial, un mensaje nuevo no le mueve el scroll.
+    if (!followingRef.current) return;
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, mobileThread]);
@@ -416,12 +553,22 @@ export default function Conversations({ toast }: { toast: Toast }) {
     // volver de la lista en móvil tras un Actualizar), el efecto no se
     // repite: se recarga el hilo aquí para que el GET limpie el badge.
     if (id === selectedId) void loadThread(id, true);
+    setFollowing(true);
     setSelectedId(id);
     setMobileThread(true);
     setLastNotice((n) => (n?.conversationId === id ? n : null));
   }
 
   async function refreshAll() {
+    // Manual sí corre con la pestaña visible o el auto-refresco pausado
+    // (es gesto explícito), pero nunca encima de un envío/pausa en vuelo
+    // ni de otro refresco: dos lecturas en carrera podrían pisar parches.
+    if (sendingRef.current || toggling) {
+      toast('Espera a que termine el envío o el cambio de IA y vuelve a actualizar.', 'info');
+      return;
+    }
+    if (refreshInFlightRef.current) return; // ya se está actualizando
+    refreshInFlightRef.current = true;
     setRefreshing(true);
     try {
       const [r] = await Promise.all([
@@ -429,15 +576,111 @@ export default function Conversations({ toast }: { toast: Toast }) {
         loadChannelConfig(),
       ]);
       setData(r);
+      stampUpdated();
+      failuresRef.current = 0;
+      setAutoFailures(0);
+      setAutoError(null);
       // Recargar el hilo lo marca leído en servidor: solo si se está
       // viendo (escritorio o hilo abierto en móvil), no desde la lista.
-      if (selectedId && (mobileThread || window.matchMedia('(min-width: 1024px)').matches)) {
-        await loadThread(selectedId, true);
+      // Se revalida el hilo abierto tras el await: si la persona cambió
+      // de conversación mientras tanto, no se recarga el anterior.
+      const openId = selectedIdRef.current;
+      if (openId && (mobileThreadRef.current || window.matchMedia('(min-width: 1024px)').matches)) {
+        setFollowing(true);
+        await loadThread(openId, true);
       }
-      setNow(Date.now());
     } catch (e) { toast(errMsg(e), false); }
-    finally { setRefreshing(false); }
+    finally { refreshInFlightRef.current = false; setRefreshing(false); }
   }
+
+  // Un ciclo de auto-refresco. Devuelve sin hacer nada (y sin contar como
+  // fallo) si no es seguro correr: pausado a mano, pestaña oculta, sin
+  // conexión, otro refresco en vuelo, o envío/pausa de IA en curso. El
+  // borrador de respuesta y la búsqueda nunca se tocan.
+  async function runAutoRefresh() {
+    if (!autoRefreshRef.current || refreshInFlightRef.current) return;
+    if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+    if (busyRef.current || sendingRef.current) return;
+    // El regreso a la pestaña y el temporizador pueden coincidir: un solo
+    // intento cada pocos segundos basta.
+    if (Date.now() - lastAutoAttemptRef.current < 5_000) return;
+    lastAutoAttemptRef.current = Date.now();
+    refreshInFlightRef.current = true;
+    setAutoRefreshing(true);
+    const mutationAtStart = mutationSeqRef.current;
+    try {
+      const r = await adminApi.conversations<{ conversations: Conversation[] }>();
+      // Si mientras leía la persona envió o pausó/reactivó la IA, esta
+      // lista es anterior a ese parche: se descarta y el siguiente ciclo
+      // trae la fresca. No se cuenta como fallo ni se mueve el sello.
+      if (mutationSeqRef.current !== mutationAtStart) return;
+      setData(r);
+      stampUpdated();
+      failuresRef.current = 0;
+      setAutoFailures(0);
+      setAutoError(null);
+      cycleRef.current += 1;
+      if (cycleRef.current % CONFIG_REFRESH_EVERY === 0) await loadChannelConfig();
+      // Hilo abierto: solo si se está viendo Y siguiendo el final. Si la
+      // persona lee historial más arriba, no se recarga: el badge sin
+      // leer avisa y nada se marca leído sin verse. La comprobación y la
+      // llamada van juntas (sin await en medio) para no recargar un hilo
+      // que se acaba de dejar.
+      const openId = selectedIdRef.current;
+      const viewing = mobileThreadRef.current
+        || window.matchMedia('(min-width: 1024px)').matches;
+      if (openId && viewing && followingRef.current && !sendingRef.current) {
+        await loadThread(openId, true, true);
+      }
+    } catch (e) {
+      // Sin toast: el aviso fijo de auto-refresco lo dice una vez y la
+      // espera crece (30 s, 60 s, 90 s, 120 s) para no martillar.
+      failuresRef.current = Math.min(failuresRef.current + 1, AUTO_REFRESH_MAX_MULTIPLIER);
+      setAutoFailures(failuresRef.current);
+      setAutoError(errMsg(e));
+    } finally {
+      refreshInFlightRef.current = false;
+      setAutoRefreshing(false);
+    }
+  }
+  const runAutoRefreshRef = useRef(runAutoRefresh);
+  runAutoRefreshRef.current = runAutoRefresh;
+
+  useEffect(() => {
+    if (!autoRefresh) return;
+    let cancelled = false;
+    let timer: number | undefined;
+    const schedule = () => {
+      if (cancelled) return;
+      const mult = Math.min(Math.max(failuresRef.current, 1), AUTO_REFRESH_MAX_MULTIPLIER);
+      timer = window.setTimeout(() => {
+        void runAutoRefreshRef.current().finally(schedule);
+      }, AUTO_REFRESH_MS * mult);
+    };
+    schedule();
+    // Al volver a la pestaña o recuperar conexión, si el dato ya pasó del
+    // intervalo se refresca de una vez en vez de esperar el temporizador
+    // (que con la pestaña oculta no corre el ciclo).
+    const catchUp = () => {
+      if (document.visibilityState !== 'visible' || !navigator.onLine) return;
+      const last = lastUpdatedRef.current;
+      if (last === null || Date.now() - last >= AUTO_REFRESH_MS) {
+        void runAutoRefreshRef.current();
+      }
+    };
+    document.addEventListener('visibilitychange', catchUp);
+    window.addEventListener('online', catchUp);
+    // Al reanudar a mano tras una pausa, si el dato ya es viejo se
+    // refresca de una vez. En el primer montaje no: la carga inicial de
+    // useLoad ya va en vuelo y duplicarla no aporta.
+    if (lastUpdatedRef.current !== null) catchUp();
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', catchUp);
+      window.removeEventListener('online', catchUp);
+    };
+  }, [autoRefresh]);
 
   async function toggleAi() {
     if (!selected || toggling) return;
@@ -453,6 +696,7 @@ export default function Conversations({ toast }: { toast: Toast }) {
       const r = paused
         ? await adminApi.resumeAi<{ detail?: string; conversation?: Conversation }>(selected.id)
         : await adminApi.pauseAi<{ detail?: string; conversation?: Conversation }>(selected.id);
+      mutationSeqRef.current += 1;
       if (r.conversation) {
         const { patientName: _pn, lastMessage: _lm, ...rest } = r.conversation;
         patchConversation(selected.id, rest);
@@ -462,8 +706,10 @@ export default function Conversations({ toast }: { toast: Toast }) {
       // El servidor dice «IA reactivada» aunque ai_enabled siga apagado o
       // el motor global no pueda responder (sin clave/no utilizable/demo/
       // apagado en Sistema): en esos casos manda el texto honesto de aquí.
-      toast(paused && !aiEnabled(selected)
-        ? 'Pausa quitada, pero la IA sigue desactivada en este hilo: atiende una persona.'
+      toast(paused && !aiFlagKnown(selected)
+        ? 'Pausa quitada, pero no se pudo confirmar si la IA está activada en este hilo: verifica antes de dejarla sola.'
+        : paused && !aiEnabled(selected)
+          ? 'Pausa quitada, pero la IA sigue desactivada en este hilo: atiende una persona.'
         : paused && aiMotorOff
           ? `IA reactivada en este hilo, pero el motor sigue sin responder (${aiMotorOffLabel}): hoy atiende una persona.`
           : paused && aiMotor === null
@@ -517,9 +763,11 @@ export default function Conversations({ toast }: { toast: Toast }) {
       if (stillOpen && (sent || r.delivery === 'queued_test')) {
         setReply((prev) => (prev.trim() === body ? '' : prev));
       }
+      mutationSeqRef.current += 1;
       if (r.message?.id) {
         const msg: Message = { ...r.message, delivery: r.delivery };
         if (stillOpen) {
+          setFollowing(true);
           setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
         }
         patchConversation(selected.id, {
@@ -538,21 +786,24 @@ export default function Conversations({ toast }: { toast: Toast }) {
   // motor apagado/sin clave, o sin dato del motor, el badge va en oro y
   // nombra el motivo real según el mode del servidor: no miente.
   const aiBadgeTone = (c: Conversation): 'green' | 'gold' | 'gray' =>
-    attentionOf(c) === 'ai' ? (aiMotorOff || aiMotor === null ? 'gold' : 'green')
-      : attentionOf(c) === 'paused' ? 'gold' : 'gray';
+    isClosedConv(c) ? 'gray'
+      : isPendingConv(c) ? 'gold'
+        : attentionOf(c) === 'ai' ? (aiMotorOff || aiMotor === null ? 'gold' : 'green')
+          : attentionOf(c) === 'paused' || attentionOf(c) === 'unknown' ? 'gold' : 'gray';
   const aiBadgeLabel = (c: Conversation): string =>
-    attentionOf(c) !== 'ai' ? attentionLabel(c)
+    !aiHandling(c) ? attentionLabel(c)
       : aiMotorOff ? `IA en hilo · ${aiMotorOffLabel}`
         : aiMotor === null ? 'IA en hilo · motor sin dato'
-          : attentionLabel(c);
+          : 'IA en hilo · motor encendido sin verificar en vivo';
 
   const FILTERS: { id: Filter; label: string; count: number }[] = [
     { id: 'all', label: 'Todas', count: counts.all },
+    { id: 'pending', label: 'Pendientes de persona', count: counts.pending },
+    { id: 'unread', label: 'Sin leer', count: counts.unread },
+    { id: 'human', label: 'Atiende humano', count: counts.human },
+    { id: 'ai', label: 'IA en hilo', count: counts.ai },
     { id: 'messenger', label: 'Messenger', count: counts.messenger },
     { id: 'email', label: 'Correo', count: counts.email },
-    { id: 'ai', label: 'IA en hilo', count: counts.ai },
-    { id: 'human', label: 'Atiende humano', count: counts.human },
-    { id: 'unread', label: 'Sin leer', count: counts.unread },
   ];
 
   // «Enviar» solo cuando el canal puede confirmar; sin credenciales (o con
@@ -575,9 +826,19 @@ export default function Conversations({ toast }: { toast: Toast }) {
           title="Conversaciones"
           desc="Bandeja de Messenger y correo en un solo lugar. La automatización es solo Messenger; el teléfono/WhatsApp 956 509 1964 es contacto humano visible, sin automatización. Pausa la IA para atender como persona y revisa la ventana de 24 h antes de responder."
           actions={
-            <Button variant="outline" loading={refreshing} onClick={() => void refreshAll()}>
-              <RefreshCw className="size-4" /> Actualizar
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline" aria-pressed={!autoRefresh}
+                onClick={() => setAutoRefresh((v) => !v)}
+              >
+                {autoRefresh
+                  ? <><Pause className="size-4" /> Pausar auto-refresco</>
+                  : <><Play className="size-4" /> Reanudar auto-refresco</>}
+              </Button>
+              <Button variant="outline" loading={refreshing} onClick={() => void refreshAll()}>
+                <RefreshCw className="size-4" /> Actualizar
+              </Button>
+            </div>
           }
         />
 
@@ -613,6 +874,12 @@ export default function Conversations({ toast }: { toast: Toast }) {
                         ? `clave presente sin verificar en vivo · apagada en Sistema · modelo ${aiMotor.model}`
                         : `clave presente sin verificar en vivo · encendida · modelo ${aiMotor.model}`}
           </Badge>
+          {configStale && (
+            <Badge tone="gold">
+              <TriangleExclamationPoint className="size-3.5" />
+              Canales/motor: última lectura, sin reconfirmar (falló la reconfirmación)
+            </Badge>
+          )}
           <span className="a-muted inline-flex items-center gap-1 text-xs">
             <Clock className="size-3.5" /> Messenger solo permite responder dentro de las 24 h del último mensaje de la paciente.
           </span>
@@ -636,6 +903,92 @@ export default function Conversations({ toast }: { toast: Toast }) {
             Nada se marca como enviado sin envío real.
           </Alert>
         )}
+
+        {/* Resumen de atención sobre los hilos cargados (tope 200): tocar
+            un indicador filtra la lista. «IA en hilo» es el permiso del
+            hilo; con el motor apagado/sin dato hoy atiende una persona. */}
+        <div className="mb-3 flex flex-wrap items-center gap-2" role="group" aria-label="Resumen de atención">
+          <button
+            type="button" aria-pressed={filter === 'pending'} onClick={() => setFilter('pending')}
+            className="min-h-11 cursor-pointer rounded-full px-3.5 text-sm font-semibold transition hover:opacity-85"
+            style={counts.pending > 0
+              ? { background: '#b91c1c', color: '#fff' }
+              : { background: 'var(--a-surface-2)', color: 'var(--a-text)' }}
+          >
+            {counts.pending > 0
+              ? `Pendientes de persona: ${counts.pending}`
+              : 'Sin pendientes de persona'}
+          </button>
+          <button
+            type="button" aria-pressed={filter === 'human'} onClick={() => setFilter('human')}
+            className="min-h-11 cursor-pointer rounded-full px-3.5 text-sm font-semibold transition hover:opacity-85"
+            style={{ background: 'rgba(201,168,106,.28)', color: 'var(--a-text)' }}
+          >
+            <UserRound className="mr-1 inline size-4 align-[-2px]" />
+            Atiende humano: {counts.human}{counts.pending > 0 ? ' (incluye pendientes)' : ''}
+          </button>
+          <button
+            type="button" aria-pressed={filter === 'ai'} onClick={() => setFilter('ai')}
+            className="min-h-11 cursor-pointer rounded-full px-3.5 text-sm font-semibold transition hover:opacity-85"
+            style={aiMotorOff || aiMotor === null
+              ? { background: 'rgba(201,168,106,.28)', color: 'var(--a-text)' }
+              : { background: 'rgba(46,125,91,.18)', color: 'var(--a-text)' }}
+          >
+            <Bot className="mr-1 inline size-4 align-[-2px]" />
+            IA en hilo: {counts.ai}
+            {aiMotorOff
+              ? ` (motor sin responder: hoy atiende una persona)`
+              : aiMotor === null
+                ? ' (motor sin dato aquí)'
+                : ' (motor encendido, sin verificar en vivo)'}
+          </button>
+          <button
+            type="button" aria-pressed={filter === 'unread'} onClick={() => setFilter('unread')}
+            className="min-h-11 cursor-pointer rounded-full px-3.5 text-sm font-semibold transition hover:opacity-85"
+            style={counts.unreadTotal > 0
+              ? { background: '#8a4b58', color: '#fff' }
+              : { background: 'var(--a-surface-2)', color: 'var(--a-text)' }}
+          >
+            Sin leer: {counts.unreadTotal} mensaje(s) en {counts.unread} hilo(s)
+          </button>
+          {counts.closed > 0 && (
+            <span className="a-muted text-xs">Cerradas (nadie atiende): {counts.closed}</span>
+          )}
+          {conversations.length >= 200 && (
+            <span className="a-muted text-xs">
+              Conteos solo de los 200 hilos cargados; puede haber más antiguos fuera.
+            </span>
+          )}
+        </div>
+
+        {/* Estado del auto-refresco: es lectura del panel, no conexión
+            con Messenger. Sin aria-live: no se anuncia cada 30 s. */}
+        <p className="a-muted mb-4 text-xs leading-relaxed" role="status">
+          {autoRefresh
+            ? <>Auto-refresco del panel cada {AUTO_REFRESH_MS / 1000} s con la pestaña visible
+              (se salta si está oculta, sin conexión, mientras envías o cambias la IA, y no
+              toca tu borrador).{autoRefreshing ? ' Actualizando…' : ''}</>
+            : <>Auto-refresco pausado por ti: los datos no se mueven solos.</>}{' '}
+          Última actualización del panel:{' '}
+          {lastUpdatedAt
+            ? `${relTime(new Date(lastUpdatedAt).toISOString(), now)} · ${fmtWhen(new Date(lastUpdatedAt).toISOString())}`
+            : 'aún sin primera lectura confirmada'}.{' '}
+          Esto solo relee lo guardado en la plataforma: no conecta Messenger ni garantiza
+          mensajes nuevos de la página
+          {channelConfig.messenger === false
+            ? ', y Messenger sigue sin poder enviar de verdad (ver aviso de arriba)'
+            : channelConfig.messenger === true
+              ? '; el token presente sigue sin verificar en vivo'
+              : '; el estado de Messenger sigue sin dato aquí'}.
+          {autoError && (
+            <span className="font-semibold" style={{ color: '#b91c1c' }}>
+              {' '}No se pudo auto-actualizar por completo: {autoError} Se muestran los datos
+              de la última lectura buena de cada parte; el reintento automático espera ~
+              {(AUTO_REFRESH_MS * Math.min(Math.max(autoFailures, 1), AUTO_REFRESH_MAX_MULTIPLIER)) / 1000} s
+              (espera creciente) o pulsa «Actualizar» para reintentarlo ya.
+            </span>
+          )}
+        </p>
       </div>
 
       <LoadState
@@ -718,7 +1071,9 @@ export default function Conversations({ toast }: { toast: Toast }) {
                           className="w-full cursor-pointer px-4 py-4 text-left transition hover:opacity-85 sm:px-5"
                           style={c.id === selectedId
                             ? { background: 'var(--a-accent-soft)', boxShadow: 'inset 4px 0 0 var(--a-accent)' }
-                            : undefined}
+                            : isPendingConv(c)
+                              ? { boxShadow: 'inset 4px 0 0 #b91c1c' }
+                              : undefined}
                         >
                           <span className="flex items-center justify-between gap-2">
                             <b className="min-w-0 truncate">{nameOf(c)}</b>
@@ -735,11 +1090,11 @@ export default function Conversations({ toast }: { toast: Toast }) {
                           </span>
                           <span className="mt-2 flex flex-wrap items-center gap-1.5">
                             <Badge tone={aiBadgeTone(c)}>
-                              {att === 'ai' ? <Bot className="size-3" /> : <UserRound className="size-3" />}
+                              {aiHandling(c) ? <Bot className="size-3" /> : att === 'unknown' && !isClosedConv(c) ? <Info className="size-3" /> : <UserRound className="size-3" />}
                               {aiBadgeLabel(c)}
                             </Badge>
                             {c.status && c.status !== 'open' && (
-                              <Badge tone={c.status === 'closed' ? 'gray' : 'gold'}>
+                              <Badge tone={c.status === 'closed' ? 'gray' : 'red'}>
                                 {STATUS_LABEL[c.status] ?? c.status}
                               </Badge>
                             )}
@@ -782,11 +1137,11 @@ export default function Conversations({ toast }: { toast: Toast }) {
                             {isEmail(selected) ? 'Correo' : 'Facebook Messenger'}
                           </Badge>
                           <Badge tone={aiBadgeTone(selected)}>
-                            {attentionOf(selected) === 'ai' ? <Bot className="size-3" /> : <UserRound className="size-3" />}
+                            {aiHandling(selected) ? <Bot className="size-3" /> : attentionOf(selected) === 'unknown' && !isClosed ? <Info className="size-3" /> : <UserRound className="size-3" />}
                             {aiBadgeLabel(selected)}
                           </Badge>
                           {selected.status && (
-                            <Badge tone={selected.status === 'closed' ? 'gray' : selected.status === 'pending' ? 'gold' : 'beige'}>
+                            <Badge tone={selected.status === 'closed' ? 'gray' : selected.status === 'pending' ? 'red' : 'beige'}>
                               {STATUS_LABEL[selected.status] ?? selected.status}
                             </Badge>
                           )}
@@ -812,16 +1167,22 @@ export default function Conversations({ toast }: { toast: Toast }) {
                         {isPaused(selected)
                           ? aiEnabled(selected)
                             ? <><Play className="size-4" /> {aiMotorOff ? 'Reactivar IA en hilo (motor sin responder)' : 'Reactivar IA'}</>
-                            : <><Play className="size-4" /> Quitar pausa (IA sigue desactivada)</>
+                            : aiFlagKnown(selected)
+                              ? <><Play className="size-4" /> Quitar pausa (IA sigue desactivada)</>
+                              : <><Play className="size-4" /> Quitar pausa (IA sin confirmar)</>
                           : <><Pause className="size-4" /> Pausar IA y atender yo</>}
                       </Button>
                     )}
                   </div>
 
                   <p className="a-surface2 mt-3 flex items-start gap-2 rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed">
-                    {attentionOf(selected) === 'ai' ? <Bot className="a-accent mt-0.5 size-4 shrink-0" /> : <UserRound className="a-accent mt-0.5 size-4 shrink-0" />}
+                    {aiHandling(selected) ? <Bot className="a-accent mt-0.5 size-4 shrink-0" /> : attentionOf(selected) === 'unknown' && !isClosed ? <Info className="a-accent mt-0.5 size-4 shrink-0" /> : <UserRound className="a-accent mt-0.5 size-4 shrink-0" />}
                     <span>
-                      {attentionOf(selected) === 'ai' && (aiMotorOff
+                      {isClosed && 'Conversación cerrada: nadie atiende aquí, ni la IA ni una persona, hasta que la paciente escriba de nuevo.'}
+                      {!isClosed && isPendingConv(selected) && attentionOf(selected) === 'ai' && (
+                        'Pendiente de persona, pero la IA aún no está pausada en este hilo: podría responder encima de ti. Páusala con el botón de arriba si vas a atender tú. '
+                      )}
+                      {!isClosed && attentionOf(selected) === 'ai' && (aiMotorOff
                         ? (aiMotorReason === 'sin_clave'
                           ? `Este hilo permite IA, pero el motor está apagado: la cuenta de DeepSeek tiene saldo y aún no tiene clave cargada en la plataforma (modelo ${aiMotor!.model}), así que hoy atiende una persona.`
                           : aiMotorReason === 'no_utilizable'
@@ -834,10 +1195,13 @@ export default function Conversations({ toast }: { toast: Toast }) {
                         : aiMotor === null
                           ? 'Este hilo permite IA, pero aquí no se pudo consultar el estado del motor (solo administración lo ve): si el motor está apagado o sin clave, atiende una persona. Si vas a atender tú, paúsala igual.'
                           : 'La IA puede responder en este hilo. Si vas a atender tú, paúsala para que no responda encima de ti.')}
-                      {attentionOf(selected) === 'paused' && (aiEnabled(selected)
+                      {!isClosed && attentionOf(selected) === 'paused' && (aiEnabled(selected)
                         ? 'Atiende una persona: la IA está pausada solo en esta conversación. Reactívala cuando quieras que vuelva a responder.'
-                        : 'Atiende una persona: la IA está pausada y además desactivada para este hilo. Quitar la pausa no la enciende.')}
-                      {attentionOf(selected) === 'disabled' && 'Atiende una persona: la IA está desactivada para este hilo, así que aquí no se puede reactivar.'}
+                        : aiFlagKnown(selected)
+                          ? 'Atiende una persona: la IA está pausada y además desactivada para este hilo. Quitar la pausa no la enciende.'
+                          : 'Atiende una persona: la IA está pausada y no se pudo confirmar si está activada para este hilo.')}
+                      {!isClosed && attentionOf(selected) === 'disabled' && 'Atiende una persona: la IA está desactivada para este hilo, así que aquí no se puede reactivar.'}
+                      {!isClosed && attentionOf(selected) === 'unknown' && 'No se pudo confirmar si la IA está activada en este hilo (el servidor no mandó ese dato): trátalo como que atiende una persona y páusala si vas a responder tú.'}
                     </span>
                   </p>
 
@@ -942,7 +1306,14 @@ export default function Conversations({ toast }: { toast: Toast }) {
                   )}
                 </header>
 
-                <div ref={scrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5">
+                <div
+                  ref={scrollRef}
+                  className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5"
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 120);
+                  }}
+                >
                   {threadLoading && <p className="a-muted text-sm" role="status">Cargando mensajes…</p>}
                   {threadError && (
                     <Alert tone="error">
@@ -1003,6 +1374,20 @@ export default function Conversations({ toast }: { toast: Toast }) {
                   })}
                 </div>
 
+                {!followingThread && unreadOf(selected) > 0 && (
+                  <div className="a-border flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-sm sm:px-5" role="status">
+                    <span>
+                      Hay {unreadOf(selected)} mensaje(s) sin leer en este hilo. No se cargaron
+                      solos porque estás leyendo historial y no se marcan leídos sin verse.
+                    </span>
+                    <Button
+                      size="sm" variant="secondary"
+                      onClick={() => { setFollowing(true); void loadThread(selected.id, true); }}
+                    >
+                      Ver mensajes nuevos
+                    </Button>
+                  </div>
+                )}
                 <footer className="a-border shrink-0 border-t px-4 py-4 sm:px-5">
                   {lastNotice?.conversationId === selected.id && (
                     <Alert tone={lastNotice.sent ? 'success' : lastNotice.delivery === 'queued_test' ? 'info' : 'error'} className="mb-3">
@@ -1077,7 +1462,11 @@ export default function Conversations({ toast }: { toast: Toast }) {
                 </footer>
               </>
             ) : (
-              <p className="a-muted p-6 text-sm">Elige una conversación de la lista.</p>
+              <p className="a-muted p-6 text-sm">
+                {selectedId
+                  ? 'La conversación que tenías abierta ya no está entre los hilos cargados (puede haber salido de los 200 más recientes). No se abrió otra sola para no marcar leído un hilo que no elegiste: elige una de la lista.'
+                  : 'Elige una conversación de la lista.'}
+              </p>
             )}
           </section>
         </div>

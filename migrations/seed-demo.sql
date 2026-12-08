@@ -18,7 +18,7 @@
 -- confirmación ni recordatorio por correo; la constancia de la cita
 -- se muestra en pantalla). Teléfono/WhatsApp confirmado y publicable
 -- de la Dra. Blanca Carranza (2026-12-07): 956 509 1964
--- (tel:+529565091964 · https://wa.me/529565091964), editable en
+-- (tel:+19565091964 · https://wa.me/19565091964), editable en
 -- clinics.phone / settings.site / KB, SOLO como contacto visible para
 -- atención humana. POR CONFIRMAR: cédula y formas de pago
 -- (NULL / vacíos, nunca inventados).
@@ -231,9 +231,9 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
   },
   "colors": {"primary": "#b76e79", "accent": "#9b7ebd", "soft": "#f6e8ea", "note": "rosa palo / lila del flyer"},
   "phone": "956 509 1964",
-  "phoneUrl": "tel:+529565091964",
+  "phoneUrl": "tel:+19565091964",
   "whatsapp": "956 509 1964",
-  "whatsappUrl": "https://wa.me/529565091964",
+  "whatsappUrl": "https://wa.me/19565091964",
   "contactNote": "Teléfono y WhatsApp de la Dra. Blanca Carranza, solo como contacto visible para atención humana; la automatización es solo por Messenger, sin WhatsApp Cloud API ni notificaciones por WhatsApp. El correo es solo de contacto: en modo prueba, sin clave ni dominio verificado de Resend, no se promete confirmación ni recordatorio por correo; la constancia de la cita se muestra en pantalla.",
   "email": "ginecologiaintegralgto@gmail.com",
   "address": "Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro",
@@ -253,7 +253,7 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
   {"question": "¿Cómo cancelo o reagendo?", "answer": "Usa el enlace personal de gestión que se te mostró en pantalla al reservar, o escribe por Messenger. El cambio o la cancelación quedan hechos cuando el sistema los registra y te muestra la constancia en pantalla."},
   {"question": "¿Qué formas de pago aceptan?", "answer": "Las formas de pago y si se requiere anticipo están por confirmar. Pregunta por Messenger antes de agendar para recibir el dato correcto."},
   {"question": "¿Qué hago si es una emergencia?", "answer": "Llama al 911 o acude de inmediato al servicio de urgencias más cercano. El Messenger del consultorio no atiende emergencias."},
-  {"question": "¿Cuál es el teléfono o WhatsApp del consultorio?", "answer": "Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al 956 509 1964 (tel:+529565091964 · https://wa.me/529565091964). Es contacto visible para atención humana; la automatización de citas es solo por Messenger. Correo de contacto: ginecologiaintegralgto@gmail.com."},
+  {"question": "¿Cuál es el teléfono o WhatsApp del consultorio?", "answer": "Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964). Es contacto visible para atención humana; la automatización de citas es solo por Messenger. Correo de contacto: ginecologiaintegralgto@gmail.com."},
   {"question": "¿Me llegará confirmación o recordatorio por correo?", "answer": "Por ahora no: el correo automático está en modo prueba, sin clave ni dominio verificado, así que no prometemos confirmación ni recordatorio por correo. Al reservar, guarda la constancia que se muestra en pantalla, con tu folio y tu enlace personal de gestión."}
 ]', 1),
 ('tenant-demo', 'privacy', '{
@@ -294,9 +294,9 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
     ],
     "address": "Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.",
     "phone": "956 509 1964",
-    "phoneUrl": "tel:+529565091964",
+    "phoneUrl": "tel:+19565091964",
     "whatsapp": "956 509 1964",
-    "whatsappUrl": "https://wa.me/529565091964",
+    "whatsappUrl": "https://wa.me/19565091964",
     "emailContact": "ginecologiaintegralgto@gmail.com",
     "emailAutomation": "cuenta Resend abierta, pero modo prueba sin clave cargada ni dominio verificado: no prometer confirmación ni recordatorio por correo; constancia en pantalla",
     "durationMinutes": 40,
@@ -324,7 +324,7 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
       "entrega de resultados"
     ]
   },
-  "rules": "Oferta principal PRIMERO: ante preguntas de servicios, precio, promoción o agenda sin otro servicio específico, ofrece primero el chequeo ginecológico completo de $1,200 MXN con la Dra. Blanca Carranza, con sus inclusiones exactas (consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico). Es el servicio que más se llena y el que más pide la gente. El precio es permanente: nunca afirmes vigencia, escasez, cuenta regresiva, últimos lugares ni descuentos. Dirección: Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto. Horario confirmado: lunes a viernes, chequeo de 40 minutos, inicios 4:40, 5:20, 6:00, 6:40, 7:20 y 8:00 p. m. (6 lugares por día; la última termina 8:40 p. m.). Mientras el espejo de Google Calendar no esté conectado y verificado, la disponibilidad demo es solo un ejemplo: no la presentes como libre ni apartable y escala la confirmación al consultorio. La disponibilidad real depende del sistema de citas: consulta el sistema antes de ofrecer un horario concreto y un horario no está apartado hasta que el sistema confirme la cita y muestre en pantalla la constancia con folio y enlace personal de gestión: pide guardarla y nunca prometas confirmación ni recordatorio por correo, porque la cuenta de Resend está abierta pero sigue en modo prueba, sin clave cargada ni dominio verificado. Correo de contacto confirmado: ginecologiaintegralgto@gmail.com (compártelo si preguntan por correo; es solo de contacto, no es remitente de correos automáticos y no prometas envío alguno por correo en modo prueba). Teléfono/WhatsApp confirmado y publicable de la Dra. Blanca Carranza: 956 509 1964 (tel:+529565091964 · https://wa.me/529565091964), solo como contacto visible para atención humana; compártelo si piden teléfono o WhatsApp, sin afirmar que la automatización atiende por WhatsApp. NO inventes cédula profesional, formas de pago, anticipo, facturación, preparación previa, entrega de resultados, otros servicios o precios ni políticas de cancelación: si preguntan, di que está por confirmar y escala a una persona del consultorio. Nunca pidas datos de tarjeta, expediente, diagnósticos, resultados, fotografías médicas ni CURP por Messenger; solo los datos administrativos mínimos del flujo de reserva. Sin diagnósticos, interpretación de síntomas o resultados ni tratamientos: escala esos casos. Emergencia primero: indica llamar al 911 o acudir a urgencias, pausa la automatización y escala. Canal de automatización: solo Messenger. Sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp; el WhatsApp publicado es solo contacto humano visible. Correo solo de contacto, sin envíos automáticos prometidos en modo prueba."
+  "rules": "Oferta principal PRIMERO: ante preguntas de servicios, precio, promoción o agenda sin otro servicio específico, ofrece primero el chequeo ginecológico completo de $1,200 MXN con la Dra. Blanca Carranza, con sus inclusiones exactas (consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico). Es el servicio que más se llena y el que más pide la gente. El precio es permanente: nunca afirmes vigencia, escasez, cuenta regresiva, últimos lugares ni descuentos. Dirección: Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto. Horario confirmado: lunes a viernes, chequeo de 40 minutos, inicios 4:40, 5:20, 6:00, 6:40, 7:20 y 8:00 p. m. (6 lugares por día; la última termina 8:40 p. m.). Mientras el espejo de Google Calendar no esté conectado y verificado, la disponibilidad demo es solo un ejemplo: no la presentes como libre ni apartable y escala la confirmación al consultorio. La disponibilidad real depende del sistema de citas: consulta el sistema antes de ofrecer un horario concreto y un horario no está apartado hasta que el sistema confirme la cita y muestre en pantalla la constancia con folio y enlace personal de gestión: pide guardarla y nunca prometas confirmación ni recordatorio por correo, porque la cuenta de Resend está abierta pero sigue en modo prueba, sin clave cargada ni dominio verificado. Correo de contacto confirmado: ginecologiaintegralgto@gmail.com (compártelo si preguntan por correo; es solo de contacto, no es remitente de correos automáticos y no prometas envío alguno por correo en modo prueba). Teléfono/WhatsApp confirmado y publicable de la Dra. Blanca Carranza: 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964), solo como contacto visible para atención humana; compártelo si piden teléfono o WhatsApp, sin afirmar que la automatización atiende por WhatsApp. NO inventes cédula profesional, formas de pago, anticipo, facturación, preparación previa, entrega de resultados, otros servicios o precios ni políticas de cancelación: si preguntan, di que está por confirmar y escala a una persona del consultorio. Nunca pidas datos de tarjeta, expediente, diagnósticos, resultados, fotografías médicas ni CURP por Messenger; solo los datos administrativos mínimos del flujo de reserva. Sin diagnósticos, interpretación de síntomas o resultados ni tratamientos: escala esos casos. Emergencia primero: indica llamar al 911 o acudir a urgencias, pausa la automatización y escala. Canal de automatización: solo Messenger. Sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp; el WhatsApp publicado es solo contacto humano visible. Correo solo de contacto, sin envíos automáticos prometidos en modo prueba."
 }', 0)
 ON CONFLICT (tenant_id, key) DO UPDATE
   SET value = excluded.value, is_public = excluded.is_public
@@ -360,49 +360,59 @@ INSERT OR IGNORE INTO settings (tenant_id, key, value, is_public) VALUES
 -- solo contacto humano visible. Automatización solo por Messenger,
 -- con constancia en pantalla al reservar.
 -- Copy honesto alineado con worker/integrations/templates.ts
--- (DEFAULT_TEMPLATES, REVIEW-NOTIFICATIONS N-05): el enlace personal de
--- gestión no se persiste, así que confirmación/recordatorio/reagendado
--- NO prometen gestionar la cita con el enlace genérico; derivan al
--- enlace seguro recibido al reservar o al consultorio con el folio (el
--- recordatorio incluye folio). {{booking_url}} es solo la página
--- pública para agendar OTRA cita; no cancela ni reagenda esta.
--- Mismo cuerpo base en correo y Messenger (subject solo en correo);
--- el borrador de correo añade "correo en modo prueba, sin envío
--- real" para no prometer un correo que hoy no sale.
+-- (DEFAULT_TEMPLATES, REVIEW-NOTIFICATIONS N-05): confirmación/
+-- recordatorio/reagendado NO prometen gestionar la cita con el enlace
+-- genérico ni un enlace en este aviso. En correo real, notifications
+-- puede agregar al final su enlace seguro de cancelar/reagendar, que
+-- sustituye al del comprobante (esa línea agregada lo dice y al
+-- activarse el del comprobante deja de valer); si no lo agrega (demo,
+-- sin envío real, cita no cancelable o Messenger), prometerlo sería
+-- falso. Por eso el texto neutro es «tu enlace seguro más reciente»:
+-- con enlace agregado es ese, sin él es el último que la paciente
+-- tenga, y si no lo tiene a la mano deriva al consultorio con su
+-- folio. {{booking_url}} es solo la página pública para agendar OTRA
+-- cita; no cancela ni reagenda esta.
+-- Correo: subject/body cálidos EXACTOS de DEFAULT_TEMPLATES (mismas
+-- variables administrativas que el procesador siempre provee) más el
+-- sufijo "(Mensaje demo; correo en modo prueba, sin envío real)" para
+-- no prometer un correo que hoy no sale. Messenger conserva su copy
+-- corto honesto con "(Mensaje demo)" y la misma frase neutra. En DBs
+-- ya sembradas, los parches del final actualizan solo filas intactas
+-- del seed anterior; una plantilla editada por el admin no se pisa.
 INSERT OR IGNORE INTO notification_templates
   (id, tenant_id, key, channel, name, subject, body, variables_json)
 VALUES
   ('tpl-demo-confirm-email', 'tenant-demo', 'appointment_confirmation', 'email',
    'Confirmación de cita (correo demo, modo prueba sin envío)',
-   'Tu cita quedó reservada · {{code}}',
-   'Hola {{patient_name}}, tu cita de {{service_name}} con {{doctor_name}} quedó reservada para el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Guarda el enlace seguro que recibiste al reservar: con él puedes cancelar o reagendar. Si lo pierdes, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)',
+   '¡Listo! Tu cita quedó reservada · {{code}}',
+   'Hola {{patient_name}}, ¡qué gusto saludarte! Tu cita de {{service_name}} con {{doctor_name}} quedó reservada para el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Te esperamos con gusto. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)',
    '["patient_name","service_name","doctor_name","date","time","clinic_name","code","booking_url"]'),
   ('tpl-demo-reminder-email', 'tenant-demo', 'appointment_reminder', 'email',
    'Recordatorio de cita (correo demo, modo prueba sin envío)',
-   'Recordatorio: tu cita es pronto · {{code}}',
-   'Hola {{patient_name}}, te recordamos tu cita de {{service_name}} el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Si necesitas cancelar o reagendar, usa el enlace seguro que recibiste al reservar; si lo perdiste, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)',
-   '["patient_name","service_name","date","time","clinic_name","code","booking_url"]'),
+   'Recordatorio amable de tu cita · {{code}}',
+   'Hola {{patient_name}}, esperamos que estés muy bien. Te recordamos con gusto tu cita de {{service_name}} con {{doctor_name}} el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)',
+   '["patient_name","service_name","doctor_name","date","time","clinic_name","code","booking_url"]'),
   ('tpl-demo-cancel-email', 'tenant-demo', 'appointment_cancelled', 'email',
    'Cita cancelada (correo demo, modo prueba sin envío)',
    'Tu cita fue cancelada · {{code}}',
-   'Hola {{patient_name}}, tu cita del {{date}} a las {{time}} (folio {{code}}) fue cancelada. Puedes agendar de nuevo aquí: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)',
-   '["patient_name","date","time","code","booking_url"]'),
+   'Hola {{patient_name}}, lamentamos avisarte que tu cita del {{date}} a las {{time}} en {{clinic_name}} (folio {{code}}) fue cancelada. Esperamos verte pronto; cuando quieras, puedes agendar de nuevo aquí: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)',
+   '["patient_name","date","time","clinic_name","code","booking_url"]'),
   ('tpl-demo-confirm-messenger', 'tenant-demo', 'appointment_confirmation', 'messenger',
    'Confirmación de cita (Messenger demo)', NULL,
-   'Hola {{patient_name}}, tu cita de {{service_name}} con {{doctor_name}} quedó reservada para el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Guarda el enlace seguro que recibiste al reservar: con él puedes cancelar o reagendar. Si lo pierdes, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo)',
+   'Hola {{patient_name}}, tu cita de {{service_name}} con {{doctor_name}} quedó reservada para el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente. Si no lo tienes a la mano, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo)',
    '["patient_name","service_name","doctor_name","date","time","clinic_name","code","booking_url"]'),
   ('tpl-demo-reminder-messenger', 'tenant-demo', 'appointment_reminder', 'messenger',
    'Recordatorio de cita (Messenger demo)', NULL,
-   'Hola {{patient_name}}, te recordamos tu cita de {{service_name}} el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Si necesitas cancelar o reagendar, usa el enlace seguro que recibiste al reservar; si lo perdiste, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo)',
+   'Hola {{patient_name}}, te recordamos tu cita de {{service_name}} el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo)',
    '["patient_name","service_name","date","time","clinic_name","code","booking_url"]'),
   ('tpl-demo-rescheduled-email', 'tenant-demo', 'appointment_rescheduled', 'email',
    'Cita reagendada (correo demo, modo prueba sin envío)',
-   'Tu cita cambió de horario · {{code}}',
-   'Hola {{patient_name}}, tu cita de {{service_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Guarda el enlace seguro que recibiste al reservar: con él puedes cancelar o reagendar. Si lo pierdes, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)',
-   '["patient_name","service_name","date","time","clinic_name","code","booking_url"]'),
+   'Tu cita tiene un nuevo horario · {{code}}',
+   'Hola {{patient_name}}, gracias por tu paciencia. Tu cita de {{service_name}} con {{doctor_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)',
+   '["patient_name","service_name","doctor_name","date","time","clinic_name","code","booking_url"]'),
   ('tpl-demo-rescheduled-messenger', 'tenant-demo', 'appointment_rescheduled', 'messenger',
    'Cita reagendada (Messenger demo)', NULL,
-   'Hola {{patient_name}}, tu cita de {{service_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Guarda el enlace seguro que recibiste al reservar: con él puedes cancelar o reagendar. Si lo pierdes, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo)',
+   'Hola {{patient_name}}, tu cita de {{service_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente. Si no lo tienes a la mano, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo)',
    '["patient_name","service_name","date","time","clinic_name","code","booking_url"]');
 
 -- Base de conocimiento / FAQ para la IA (docs/KB-FAQ.md, 2026-12-07) --------
@@ -449,17 +459,17 @@ VALUES
   ('kb-demo-horario', 'tenant-demo', 'Horarios', 'Horario de consulta y duración del chequeo',
    '¿Cuál es el horario y cuánto dura el chequeo?',
    'La Dra. Blanca Carranza consulta de lunes a viernes. El chequeo dura 40 minutos y los horarios de inicio son 4:40 p. m., 5:20 p. m., 6:00 p. m., 6:40 p. m., 7:20 p. m. y 8:00 p. m. La última cita termina a las 8:40 p. m. ¿Qué día te gustaría revisar?',
-   'Hay máximo 6 lugares por día en la parrilla general (lunes a viernes, 16:40 a 20:00, última cita a las 20:00), pero eso no es disponibilidad: el calendario real de la doctora ya tiene ocupación y la disponibilidad real depende de las citas existentes y bloqueos. Consultar el sistema antes de ofrecer un horario concreto; nunca ofrecer uno solo porque aparece en la parrilla o en la demo. Mientras el espejo de Google Calendar no esté conectado por OAuth y verificado, la disponibilidad demo es solo un ejemplo, no real: no presentarla como libre ni apartable, no mencionar demo, OAuth ni calendario interno a la paciente y escalar para que el consultorio confirme por Messenger, por ginecologiaintegralgto@gmail.com o por el contacto humano 956 509 1964 (teléfono/WhatsApp), sin automatizar WhatsApp (el 956 509 1964, tel:+529565091964 · https://wa.me/529565091964, es solo contacto humano visible). Al conectar el espejo, las citas existentes de 30 minutos con 10 minutos de separación (30 + 10) bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación. Si un horario no está disponible, decir solo eso, sin nombres de pacientes ni motivos de ocupación. Ante preguntas de horario para agendar sin otro servicio específico, ofrecer primero el chequeo ginecológico completo de $1,200 MXN, precio permanente, sin escasez, vigencia ni presión por cupos.',
+   'Hay máximo 6 lugares por día en la parrilla general (lunes a viernes, 16:40 a 20:00, última cita a las 20:00), pero eso no es disponibilidad: el calendario real de la doctora ya tiene ocupación y la disponibilidad real depende de las citas existentes y bloqueos. Consultar el sistema antes de ofrecer un horario concreto; nunca ofrecer uno solo porque aparece en la parrilla o en la demo. Mientras el espejo de Google Calendar no esté conectado por OAuth y verificado, la disponibilidad demo es solo un ejemplo, no real: no presentarla como libre ni apartable, no mencionar demo, OAuth ni calendario interno a la paciente y escalar para que el consultorio confirme por Messenger, por ginecologiaintegralgto@gmail.com o por el contacto humano 956 509 1964 (teléfono/WhatsApp), sin automatizar WhatsApp (el 956 509 1964, tel:+19565091964 · https://wa.me/19565091964, es solo contacto humano visible). Al conectar el espejo, las citas existentes de 30 minutos con 10 minutos de separación (30 + 10) bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación. Si un horario no está disponible, decir solo eso, sin nombres de pacientes ni motivos de ocupación. Ante preguntas de horario para agendar sin otro servicio específico, ofrecer primero el chequeo ginecológico completo de $1,200 MXN, precio permanente, sin escasez, vigencia ni presión por cupos.',
    '["horario","horarios","duracion","lunes","viernes","hora"]', 1, 20),
   ('kb-demo-agendar', 'tenant-demo', 'Citas', 'Cómo agendar una cita',
    '¿Cómo puedo agendar mi chequeo?',
    '¡Claro! Puedes agendar tu chequeo ginecológico completo desde el enlace de reservas o decirme por aquí qué día prefieres y revisamos los horarios disponibles. La cita queda apartada cuando el sistema te muestra en pantalla la constancia con tu folio y tu enlace personal de gestión; guárdala, porque por ahora no se promete confirmación por correo. ¿Qué día te queda mejor?',
-   'Ofrecer primero el chequeo ginecológico completo de $1,200 MXN (precio permanente, sin escasez ni vigencia) si no pidieron otro servicio específico. Pedir solo los datos administrativos mínimos del flujo. No pedir síntomas, antecedentes, resultados ni documentos por Messenger. No decir “ya quedó” hasta recibir confirmación del sistema y no ofrecer un horario concreto sin consultarlo en ese momento: la parrilla lunes a viernes 16:40–20:00 no garantiza lugares libres porque el calendario real de la doctora ya tiene ocupación. Mientras el espejo de Google Calendar no esté conectado por OAuth y verificado, la disponibilidad demo es solo ejemplo, no real: no usarla con una paciente real, no presentarla como libre ni apartable, no mencionar demo, OAuth ni calendario interno, y pedir su día preferido para escalar la confirmación al consultorio por Messenger, por ginecologiaintegralgto@gmail.com o por el contacto humano 956 509 1964 (teléfono/WhatsApp), sin automatizar WhatsApp (el 956 509 1964, tel:+529565091964 · https://wa.me/529565091964, es solo contacto humano visible). Al conectar el espejo, las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación; no encimar ni comprimir; sin nombres de pacientes ni motivos de ocupación, nunca revelarlos.',
+   'Ofrecer primero el chequeo ginecológico completo de $1,200 MXN (precio permanente, sin escasez ni vigencia) si no pidieron otro servicio específico. Pedir solo los datos administrativos mínimos del flujo. No pedir síntomas, antecedentes, resultados ni documentos por Messenger. No decir “ya quedó” hasta recibir confirmación del sistema y no ofrecer un horario concreto sin consultarlo en ese momento: la parrilla lunes a viernes 16:40–20:00 no garantiza lugares libres porque el calendario real de la doctora ya tiene ocupación. Mientras el espejo de Google Calendar no esté conectado por OAuth y verificado, la disponibilidad demo es solo ejemplo, no real: no usarla con una paciente real, no presentarla como libre ni apartable, no mencionar demo, OAuth ni calendario interno, y pedir su día preferido para escalar la confirmación al consultorio por Messenger, por ginecologiaintegralgto@gmail.com o por el contacto humano 956 509 1964 (teléfono/WhatsApp), sin automatizar WhatsApp (el 956 509 1964, tel:+19565091964 · https://wa.me/19565091964, es solo contacto humano visible). Al conectar el espejo, las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación; no encimar ni comprimir; sin nombres de pacientes ni motivos de ocupación, nunca revelarlos.',
    '["agendar","cita","reservar","apartar","disponibilidad"]', 1, 30),
   ('kb-disponibilidad', 'tenant-demo', 'Citas', 'Disponibilidad de horarios',
    '¿Tienen disponibilidad en este horario?',
    'Con gusto lo reviso. La disponibilidad cambia conforme se confirman las citas, así que primero consulto el sistema para no ofrecerte un horario que ya esté ocupado. ¿Qué día y hora prefieres?',
-   'Nunca ofrecer un horario concreto sin consultar el sistema en ese momento. El calendario real de la doctora ya tiene ocupación, así que la parrilla lunes a viernes 16:40–20:00 (última cita 20:00) no garantiza lugares libres. Mientras el espejo de Google Calendar no esté conectado por OAuth y verificado, la disponibilidad de la demo es ejemplo, no real: no presentarla como libre ni apartable, no mencionar demo, OAuth ni calendario interno a la paciente y escalar para que el consultorio confirme por Messenger, por ginecologiaintegralgto@gmail.com o por el contacto humano 956 509 1964 (teléfono/WhatsApp), sin automatizar WhatsApp (el 956 509 1964, tel:+529565091964 · https://wa.me/529565091964, es solo contacto humano visible). Al conectar el espejo, las citas existentes —frecuentemente de 30 minutos con 10 minutos de separación (30 + 10)— bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación, ni mover citas existentes para hacer lugar. Si el horario pedido está ocupado, decir solo que no está disponible, sin nombres de pacientes ni motivos, y ofrecer únicamente alternativas reales devueltas por el sistema. Si no hay lugares, preguntar si quiere revisar otro día o quedar en lista de espera, solo si esa función está activa para el consultorio. Ante disponibilidad sin otro servicio específico, ofrecer primero el chequeo ginecológico completo de $1,200 MXN, precio permanente, sin escasez ni presión por cupos.',
+   'Nunca ofrecer un horario concreto sin consultar el sistema en ese momento. El calendario real de la doctora ya tiene ocupación, así que la parrilla lunes a viernes 16:40–20:00 (última cita 20:00) no garantiza lugares libres. Mientras el espejo de Google Calendar no esté conectado por OAuth y verificado, la disponibilidad de la demo es ejemplo, no real: no presentarla como libre ni apartable, no mencionar demo, OAuth ni calendario interno a la paciente y escalar para que el consultorio confirme por Messenger, por ginecologiaintegralgto@gmail.com o por el contacto humano 956 509 1964 (teléfono/WhatsApp), sin automatizar WhatsApp (el 956 509 1964, tel:+19565091964 · https://wa.me/19565091964, es solo contacto humano visible). Al conectar el espejo, las citas existentes —frecuentemente de 30 minutos con 10 minutos de separación (30 + 10)— bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación, ni mover citas existentes para hacer lugar. Si el horario pedido está ocupado, decir solo que no está disponible, sin nombres de pacientes ni motivos, y ofrecer únicamente alternativas reales devueltas por el sistema. Si no hay lugares, preguntar si quiere revisar otro día o quedar en lista de espera, solo si esa función está activa para el consultorio. Ante disponibilidad sin otro servicio específico, ofrecer primero el chequeo ginecológico completo de $1,200 MXN, precio permanente, sin escasez ni presión por cupos.',
    '["disponibilidad","libre","ocupado","horario","lugar"]', 1, 31),
   ('kb-confirmacion', 'tenant-demo', 'Citas', 'Confirmación de la cita',
    '¿Mi cita ya quedó confirmada?',
@@ -479,7 +489,7 @@ VALUES
   ('kb-reagendar', 'tenant-demo', 'Citas', 'Cómo reagendar una cita',
    '¿Cómo cambio la fecha u hora de mi cita?',
    '¡Claro! Puedes reagendar desde el enlace personal de gestión que se te mostró en pantalla al reservar o decirme por aquí qué nuevo día prefieres y revisamos la disponibilidad. El cambio queda hecho cuando el sistema registra la nueva fecha y hora y te muestra la constancia en pantalla; por ahora no prometemos aviso por correo.',
-   'No cancelar la cita anterior ni prometer la nueva hasta que el sistema confirme el cambio. Tampoco ofrecer un horario concreto de reagenda sin consultar el sistema en ese momento, ni usar disponibilidad demo (ejemplo, no real) mientras el espejo de Google Calendar no esté conectado por OAuth y verificado: en ese estado pedir el día preferido y escalar para que el consultorio confirme por Messenger, por ginecologiaintegralgto@gmail.com o por el contacto humano 956 509 1964 (teléfono/WhatsApp), sin automatizar WhatsApp (el 956 509 1964, tel:+529565091964 · https://wa.me/529565091964, es solo contacto humano visible) y sin mencionar demo, OAuth ni calendario interno a la paciente. El calendario real ya tiene ocupación; al conectar el espejo, las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar ni comprimir. No inventar límites de reagenda ni cargos, sin nombres de pacientes ni motivos de ocupación (nunca revelarlos) y no presionar con escasez: el chequeo cuesta $1,200 MXN, precio permanente.',
+   'No cancelar la cita anterior ni prometer la nueva hasta que el sistema confirme el cambio. Tampoco ofrecer un horario concreto de reagenda sin consultar el sistema en ese momento, ni usar disponibilidad demo (ejemplo, no real) mientras el espejo de Google Calendar no esté conectado por OAuth y verificado: en ese estado pedir el día preferido y escalar para que el consultorio confirme por Messenger, por ginecologiaintegralgto@gmail.com o por el contacto humano 956 509 1964 (teléfono/WhatsApp), sin automatizar WhatsApp (el 956 509 1964, tel:+19565091964 · https://wa.me/19565091964, es solo contacto humano visible) y sin mencionar demo, OAuth ni calendario interno a la paciente. El calendario real ya tiene ocupación; al conectar el espejo, las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar ni comprimir. No inventar límites de reagenda ni cargos, sin nombres de pacientes ni motivos de ocupación (nunca revelarlos) y no presionar con escasez: el chequeo cuesta $1,200 MXN, precio permanente.',
    '["reagendar","cambiar","mover","otra fecha","otro horario"]', 1, 41),
   ('kb-demo-pagos', 'tenant-demo', 'Pagos', 'Formas de pago — por confirmar',
    '¿Qué formas de pago aceptan? ¿Necesito anticipo?',
@@ -493,7 +503,7 @@ VALUES
    '["cedula","profesional","doctora","blanca carranza"]', 1, 70),
   ('kb-telefono-correo', 'tenant-demo', 'Contacto', 'Teléfono, WhatsApp y correo de contacto confirmados',
    '¿Cuál es su teléfono, WhatsApp o correo?',
-   'Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al 956 509 1964 (tel:+529565091964 · https://wa.me/529565091964). Nuestro correo de contacto es ginecologiaintegralgto@gmail.com y por Messenger también te podemos atender. ¿En qué te puedo ayudar?',
+   'Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964). Nuestro correo de contacto es ginecologiaintegralgto@gmail.com y por Messenger también te podemos atender. ¿En qué te puedo ayudar?',
    'Teléfono/WhatsApp confirmado y publicable por Pandito (2026-12-07): 956 509 1964, editable en settings.site/clinics.phone y en esta KB; compartirlo si piden teléfono o WhatsApp. Es solo contacto visible para atención humana: la automatización sigue solo por Messenger, sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp, y no afirmar que un robot atiende ese WhatsApp. Correo de contacto confirmado: compartirlo si preguntan por correo; es solo contacto, no remitente automático. Resend en modo prueba sin clave ni dominio verificado: no prometer confirmación ni recordatorio por correo; constancia en pantalla. No usar teléfonos de páginas con nombres parecidos.',
    '["telefono","whatsapp","correo","contacto","llamar","email"]', 1, 71),
   ('kb-preparacion-resultados', 'tenant-demo', 'Servicios', 'Preparación y entrega de resultados — por confirmar',
@@ -513,7 +523,7 @@ VALUES
    '["sintomas","dolor","sangrado","resultados","diagnostico","tratamiento"]', 1, 90),
   ('kb-hablar-con-persona', 'tenant-demo', 'Contacto', 'Atención de una persona',
    'Quiero hablar con una persona.',
-   '¡Claro! Paso tu conversación con una persona del consultorio. Gracias por tu paciencia; en cuanto revisen tu mensaje te responden por aquí. También puedes llamar o escribir por WhatsApp al 956 509 1964 (tel:+529565091964 · https://wa.me/529565091964).',
+   '¡Claro! Paso tu conversación con una persona del consultorio. Gracias por tu paciencia; en cuanto revisen tu mensaje te responden por aquí. También puedes llamar o escribir por WhatsApp al 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964).',
    'Pausar la IA en la conversación y escalar. No prometer un tiempo exacto de respuesta si no está confirmado, tampoco por teléfono/WhatsApp (solo contacto humano visible; automatización solo Messenger).',
    '["persona","humano","recepcion","asesor"]', 1, 91),
   ('kb-fuera-de-horario', 'tenant-demo', 'Contacto', 'Mensajes fuera de horario',
@@ -922,7 +932,7 @@ UPDATE notification_templates
 -- anterior (antes de reemplazar la frase de agendar que sirve de marca).
 UPDATE settings
    SET value = json_insert(value,
-     '$[#]', json('{"question": "¿Cuál es el teléfono o WhatsApp del consultorio?", "answer": "Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al 956 509 1964 (tel:+529565091964 · https://wa.me/529565091964). Es contacto visible para atención humana; la automatización de citas es solo por Messenger. Correo de contacto: ginecologiaintegralgto@gmail.com."}'),
+     '$[#]', json('{"question": "¿Cuál es el teléfono o WhatsApp del consultorio?", "answer": "Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964). Es contacto visible para atención humana; la automatización de citas es solo por Messenger. Correo de contacto: ginecologiaintegralgto@gmail.com."}'),
      '$[#]', json('{"question": "¿Me llegará confirmación o recordatorio por correo?", "answer": "Por ahora no: el correo automático está en modo prueba, sin clave ni dominio verificado, así que no prometemos confirmación ni recordatorio por correo. Al reservar, guarda la constancia que se muestra en pantalla, con tu folio y tu enlace personal de gestión."}'))
  WHERE tenant_id = 'tenant-demo' AND key = 'faq'
    -- CASE: si el admin dejó un faq que no es JSON válido, json_type
@@ -974,7 +984,7 @@ UPDATE settings
 -- pendiente anterior y phone vacío (marca del seed sin editar).
 UPDATE settings
    SET value = replace(value, '"phone": ""',
-     '"phone": "956 509 1964", "phoneUrl": "tel:+529565091964", "whatsapp": "956 509 1964", "whatsappUrl": "https://wa.me/529565091964", "contactNote": "Teléfono y WhatsApp de la Dra. Blanca Carranza, solo como contacto visible para atención humana; la automatización es solo por Messenger, sin WhatsApp Cloud API ni notificaciones por WhatsApp. El correo es solo de contacto: en modo prueba, sin clave ni dominio verificado de Resend, no se promete confirmación ni recordatorio por correo; la constancia de la cita se muestra en pantalla."')
+     '"phone": "956 509 1964", "phoneUrl": "tel:+19565091964", "whatsapp": "956 509 1964", "whatsappUrl": "https://wa.me/19565091964", "contactNote": "Teléfono y WhatsApp de la Dra. Blanca Carranza, solo como contacto visible para atención humana; la automatización es solo por Messenger, sin WhatsApp Cloud API ni notificaciones por WhatsApp. El correo es solo de contacto: en modo prueba, sin clave ni dominio verificado de Resend, no se promete confirmación ni recordatorio por correo; la constancia de la cita se muestra en pantalla."')
  WHERE tenant_id = 'tenant-demo' AND key = 'site'
    AND instr(value, '"telé' || 'fono"') > 0
    AND instr(value, '"phone": ""') > 0
@@ -1009,7 +1019,7 @@ UPDATE settings
 UPDATE settings
    SET value = replace(value,
      '"address": "Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.",',
-     '"address": "Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.", "phone": "956 509 1964", "phoneUrl": "tel:+529565091964", "whatsapp": "956 509 1964", "whatsappUrl": "https://wa.me/529565091964", "emailContact": "ginecologiaintegralgto@gmail.com", "emailAutomation": "modo prueba sin clave ni dominio verificado de Resend: no prometer confirmación ni recordatorio por correo; constancia en pantalla",')
+     '"address": "Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.", "phone": "956 509 1964", "phoneUrl": "tel:+19565091964", "whatsapp": "956 509 1964", "whatsappUrl": "https://wa.me/19565091964", "emailContact": "ginecologiaintegralgto@gmail.com", "emailAutomation": "modo prueba sin clave ni dominio verificado de Resend: no prometer confirmación ni recordatorio por correo; constancia en pantalla",')
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
    AND instr(value, '"telé' || 'fono"') > 0
    AND instr(value, '"phoneUrl"') = 0
@@ -1036,7 +1046,7 @@ UPDATE settings
 UPDATE settings
    SET value = replace(value,
      'Correo de contacto confirmado: ginecologiaintegralgto@gmail.com (compártelo si preguntan por correo; es solo de contacto, no afirmes que es el remitente' || ' de correos automáticos).',
-     'Correo de contacto confirmado: ginecologiaintegralgto@gmail.com (compártelo si preguntan por correo; es solo de contacto, no es remitente de correos automáticos y no prometas envío alguno por correo en modo prueba). Teléfono/WhatsApp confirmado y publicable de la Dra. Blanca Carranza: 956 509 1964 (tel:+529565091964 · https://wa.me/529565091964), solo como contacto visible para atención humana; compártelo si piden teléfono o WhatsApp, sin afirmar que la automatización atiende por WhatsApp.')
+     'Correo de contacto confirmado: ginecologiaintegralgto@gmail.com (compártelo si preguntan por correo; es solo de contacto, no es remitente de correos automáticos y no prometas envío alguno por correo en modo prueba). Teléfono/WhatsApp confirmado y publicable de la Dra. Blanca Carranza: 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964), solo como contacto visible para atención humana; compártelo si piden teléfono o WhatsApp, sin afirmar que la automatización atiende por WhatsApp.')
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
    AND instr(value, 'no afirmes que es el remitente' || ' de correos automáticos') > 0;
 UPDATE settings
@@ -1070,7 +1080,7 @@ UPDATE knowledge_base
 UPDATE knowledge_base
    SET content = replace(content,
      'sin ofrecer ' || 'WhatsApp',
-     'sin automatizar WhatsApp (el 956 509 1964, tel:+529565091964 · https://wa.me/529565091964, es solo contacto humano visible)')
+     'sin automatizar WhatsApp (el 956 509 1964, tel:+19565091964 · https://wa.me/19565091964, es solo contacto humano visible)')
  WHERE tenant_id = 'tenant-demo'
    AND id IN ('kb-demo-horario', 'kb-demo-agendar', 'kb-disponibilidad', 'kb-reagendar')
    AND instr(content, 'sin ofrecer ' || 'WhatsApp') > 0;
@@ -1115,7 +1125,7 @@ UPDATE knowledge_base
  WHERE id = 'kb-telefono-correo' AND tenant_id = 'tenant-demo'
    AND question = '¿Cuál es su correo o telé' || 'fono?';
 UPDATE knowledge_base
-   SET answer = 'Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al 956 509 1964 (tel:+529565091964 · https://wa.me/529565091964). Nuestro correo de contacto es ginecologiaintegralgto@gmail.com y por Messenger también te podemos atender. ¿En qué te puedo ayudar?'
+   SET answer = 'Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964). Nuestro correo de contacto es ginecologiaintegralgto@gmail.com y por Messenger también te podemos atender. ¿En qué te puedo ayudar?'
  WHERE id = 'kb-telefono-correo' AND tenant_id = 'tenant-demo'
    AND answer = 'Nuestro correo de contacto es ginecologiaintegralgto@gmail.com. Por Messenger también te podemos atender. Todavía no tengo confirmado un telé' || 'fono oficial para compartirte, y no quiero darte un dato incorrecto. ¿En qué te puedo ayudar?';
 UPDATE knowledge_base
@@ -1127,7 +1137,7 @@ UPDATE knowledge_base
  WHERE id = 'kb-telefono-correo' AND tenant_id = 'tenant-demo'
    AND tags_json = '["telefono","correo","contacto","llamar","email"]';
 UPDATE knowledge_base
-   SET answer = '¡Claro! Paso tu conversación con una persona del consultorio. Gracias por tu paciencia; en cuanto revisen tu mensaje te responden por aquí. También puedes llamar o escribir por WhatsApp al 956 509 1964 (tel:+529565091964 · https://wa.me/529565091964).'
+   SET answer = '¡Claro! Paso tu conversación con una persona del consultorio. Gracias por tu paciencia; en cuanto revisen tu mensaje te responden por aquí. También puedes llamar o escribir por WhatsApp al 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964).'
  WHERE id = 'kb-hablar-con-persona' AND tenant_id = 'tenant-demo'
    AND answer = '¡Claro! Paso tu conversación con una persona del consultorio. Gracias por tu paciencia; en cuanto revisen tu mensaje te responden por aquí.';
 UPDATE knowledge_base
@@ -1268,3 +1278,125 @@ UPDATE settings
    AND (CASE WHEN json_valid(value) = 1 THEN json_type(value) END) = 'object'
    AND json_type(value, '$.doctorPhotoUrl') IS NULL
    AND json_type(value, '$.doctor_photo_url') IS NULL;
+
+-- ============================================================================
+-- Parche contacto McAllen +1 (upgrade guardado, 2026-12-07)
+-- ----------------------------------------------------------------------------
+-- El 956 509 1964 es de McAllen, EE.UU. (confirmado por Pandito): su
+-- internacional es +1 (tel:+19565091964 · https://wa.me/19565091964),
+-- nunca +52. DBs ya sembradas con la forma +52 errónea (literal viejo
+-- fragmentado con || para los escaneos QA) se corrigen aquí solo en
+-- tenant-demo; el display 956 509 1964 no cambia. En DB nueva y en
+-- re-siembra es no-op. La API pública además corrige al publicar
+-- (worker/routes/public.ts), así que este parche es para que el dato
+-- guardado (FAQ/reglas/KB que lee la IA) también quede correcto.
+-- ============================================================================
+UPDATE settings
+   SET value = replace(value, '52' || '9565091964', '19565091964')
+ WHERE tenant_id = 'tenant-demo'
+   AND instr(value, '52' || '9565091964') > 0;
+UPDATE knowledge_base
+   SET answer = replace(answer, '52' || '9565091964', '19565091964'),
+       content = replace(content, '52' || '9565091964', '19565091964')
+ WHERE tenant_id = 'tenant-demo'
+   AND (instr(answer, '52' || '9565091964') > 0
+        OR instr(coalesce(content, ''), '52' || '9565091964') > 0);
+UPDATE notification_templates
+   SET body = replace(body, '52' || '9565091964', '19565091964')
+ WHERE tenant_id = 'tenant-demo'
+   AND instr(body, '52' || '9565091964') > 0;
+
+-- ============================================================================
+-- Parche plantillas de correo cálidas (upgrade guardado, idempotente)
+-- ----------------------------------------------------------------------------
+-- Alinea las 4 plantillas de correo sembradas con el copy cálido de
+-- worker/integrations/templates.ts (DEFAULT_TEMPLATES): subject/body
+-- exactos más el sufijo "(Mensaje demo; correo en modo prueba, sin
+-- envío real)" y variables_json con los placeholders del body nuevo
+-- (recordatorio/reagendado suman {{doctor_name}}; cancelación suma
+-- {{clinic_name}}). Guardas EXACTAS de subject+body del seed anterior
+-- (estado tras el parche de cierre, así que una DB viejísima encadena
+-- copy honesto -> sufijo modo prueba -> cálido en una sola corrida):
+-- solo actualiza filas intactas del seed; si el admin editó una
+-- plantilla, no se pisa. En DB nueva (el INSERT ya trae el copy
+-- cálido) y en re-siembra es no-op. Messenger no cambia. Sigue sin
+-- envío real: automations.email.enabled = false hasta clave y dominio
+-- verificado de Resend.
+-- ============================================================================
+UPDATE notification_templates
+   SET subject = '¡Listo! Tu cita quedó reservada · {{code}}',
+       body = 'Hola {{patient_name}}, ¡qué gusto saludarte! Tu cita de {{service_name}} con {{doctor_name}} quedó reservada para el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Te esperamos con gusto. Guarda el enlace seguro que recibiste al reservar: con él puedes cancelar o reagendar si lo necesitas. Si lo pierdes, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)',
+       variables_json = '["patient_name","service_name","doctor_name","date","time","clinic_name","code","booking_url"]'
+ WHERE id = 'tpl-demo-confirm-email' AND tenant_id = 'tenant-demo' AND channel = 'email'
+   AND subject = 'Tu cita quedó reservada · {{code}}'
+   AND body = 'Hola {{patient_name}}, tu cita de {{service_name}} con {{doctor_name}} quedó reservada para el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Guarda el enlace seguro que recibiste al reservar: con él puedes cancelar o reagendar. Si lo pierdes, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)';
+UPDATE notification_templates
+   SET subject = 'Recordatorio amable de tu cita · {{code}}',
+       body = 'Hola {{patient_name}}, esperamos que estés muy bien. Te recordamos con gusto tu cita de {{service_name}} con {{doctor_name}} el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Si necesitas cancelar o reagendar, usa el enlace seguro que recibiste al reservar; si lo perdiste, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)',
+       variables_json = '["patient_name","service_name","doctor_name","date","time","clinic_name","code","booking_url"]'
+ WHERE id = 'tpl-demo-reminder-email' AND tenant_id = 'tenant-demo' AND channel = 'email'
+   AND subject = 'Recordatorio: tu cita es pronto · {{code}}'
+   AND body = 'Hola {{patient_name}}, te recordamos tu cita de {{service_name}} el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Si necesitas cancelar o reagendar, usa el enlace seguro que recibiste al reservar; si lo perdiste, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)';
+UPDATE notification_templates
+   SET subject = 'Tu cita fue cancelada · {{code}}',
+       body = 'Hola {{patient_name}}, lamentamos avisarte que tu cita del {{date}} a las {{time}} en {{clinic_name}} (folio {{code}}) fue cancelada. Esperamos verte pronto; cuando quieras, puedes agendar de nuevo aquí: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)',
+       variables_json = '["patient_name","date","time","clinic_name","code","booking_url"]'
+ WHERE id = 'tpl-demo-cancel-email' AND tenant_id = 'tenant-demo' AND channel = 'email'
+   AND subject = 'Tu cita fue cancelada · {{code}}'
+   AND body = 'Hola {{patient_name}}, tu cita del {{date}} a las {{time}} (folio {{code}}) fue cancelada. Puedes agendar de nuevo aquí: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)';
+UPDATE notification_templates
+   SET subject = 'Tu cita tiene un nuevo horario · {{code}}',
+       body = 'Hola {{patient_name}}, gracias por tu paciencia. Tu cita de {{service_name}} con {{doctor_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Guarda el enlace seguro que recibiste al reservar: con él puedes cancelar o reagendar si lo necesitas. Si lo pierdes, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)',
+       variables_json = '["patient_name","service_name","doctor_name","date","time","clinic_name","code","booking_url"]'
+ WHERE id = 'tpl-demo-rescheduled-email' AND tenant_id = 'tenant-demo' AND channel = 'email'
+   AND subject = 'Tu cita cambió de horario · {{code}}'
+   AND body = 'Hola {{patient_name}}, tu cita de {{service_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Guarda el enlace seguro que recibiste al reservar: con él puedes cancelar o reagendar. Si lo pierdes, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)';
+
+-- ============================================================================
+-- Parche enlace seguro más reciente (upgrade guardado, idempotente)
+-- ----------------------------------------------------------------------------
+-- notifications puede agregar al correo (confirmación/recordatorio/
+-- reagendado, solo con envío real y cita futura cancelable) su enlace
+-- seguro de cancelar/reagendar, que sustituye al del comprobante; si
+-- no lo agrega, el aviso no debe prometerlo ni derivar al enlace del
+-- comprobante como si siguiera vigente. Este parche pasa las filas
+-- intactas del seed anterior a la frase neutra «tu enlace seguro más
+-- reciente» (verdadera con y sin enlace agregado), conservando el
+-- sufijo demo de cada canal. Guardas EXACTAS de subject+body (literal
+-- descartado fragmentado con || para los escaneos QA): si el admin
+-- editó una plantilla, no se pisa. Encadena en una sola corrida tras
+-- los parches anteriores (una DB viejísima llega aquí ya en el copy
+-- cálido/corto anterior). En DB nueva (el INSERT ya trae la frase
+-- neutra) y en re-siembra es no-op: el body nuevo ya no cumple la
+-- guarda del body anterior.
+-- ============================================================================
+UPDATE notification_templates
+   SET body = 'Hola {{patient_name}}, ¡qué gusto saludarte! Tu cita de {{service_name}} con {{doctor_name}} quedó reservada para el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Te esperamos con gusto. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)'
+ WHERE id = 'tpl-demo-confirm-email' AND tenant_id = 'tenant-demo' AND channel = 'email'
+   AND subject = '¡Listo! Tu cita quedó reservada · {{code}}'
+   AND body = 'Hola {{patient_name}}, ¡qué gusto saludarte! Tu cita de {{service_name}} con {{doctor_name}} quedó reservada para el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Te esperamos con gusto. Guarda el enlace seguro que recibiste al ' || 'reservar: con él puedes cancelar o reagendar si lo necesitas. Si lo pierdes, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)';
+UPDATE notification_templates
+   SET body = 'Hola {{patient_name}}, esperamos que estés muy bien. Te recordamos con gusto tu cita de {{service_name}} con {{doctor_name}} el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)'
+ WHERE id = 'tpl-demo-reminder-email' AND tenant_id = 'tenant-demo' AND channel = 'email'
+   AND subject = 'Recordatorio amable de tu cita · {{code}}'
+   AND body = 'Hola {{patient_name}}, esperamos que estés muy bien. Te recordamos con gusto tu cita de {{service_name}} con {{doctor_name}} el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Si necesitas cancelar o reagendar, usa el enlace seguro que recibiste al ' || 'reservar; si lo perdiste, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)';
+UPDATE notification_templates
+   SET body = 'Hola {{patient_name}}, gracias por tu paciencia. Tu cita de {{service_name}} con {{doctor_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)'
+ WHERE id = 'tpl-demo-rescheduled-email' AND tenant_id = 'tenant-demo' AND channel = 'email'
+   AND subject = 'Tu cita tiene un nuevo horario · {{code}}'
+   AND body = 'Hola {{patient_name}}, gracias por tu paciencia. Tu cita de {{service_name}} con {{doctor_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Guarda el enlace seguro que recibiste al ' || 'reservar: con él puedes cancelar o reagendar si lo necesitas. Si lo pierdes, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo; correo en modo prueba, sin envío real)';
+UPDATE notification_templates
+   SET body = 'Hola {{patient_name}}, tu cita de {{service_name}} con {{doctor_name}} quedó reservada para el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente. Si no lo tienes a la mano, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo)'
+ WHERE id = 'tpl-demo-confirm-messenger' AND tenant_id = 'tenant-demo' AND channel = 'messenger'
+   AND subject IS NULL
+   AND body = 'Hola {{patient_name}}, tu cita de {{service_name}} con {{doctor_name}} quedó reservada para el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Guarda el enlace seguro que recibiste al ' || 'reservar: con él puedes cancelar o reagendar. Si lo pierdes, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo)';
+UPDATE notification_templates
+   SET body = 'Hola {{patient_name}}, te recordamos tu cita de {{service_name}} el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo)'
+ WHERE id = 'tpl-demo-reminder-messenger' AND tenant_id = 'tenant-demo' AND channel = 'messenger'
+   AND subject IS NULL
+   AND body = 'Hola {{patient_name}}, te recordamos tu cita de {{service_name}} el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Si necesitas cancelar o reagendar, usa el enlace seguro que recibiste al ' || 'reservar; si lo perdiste, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo)';
+UPDATE notification_templates
+   SET body = 'Hola {{patient_name}}, tu cita de {{service_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente. Si no lo tienes a la mano, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo)'
+ WHERE id = 'tpl-demo-rescheduled-messenger' AND tenant_id = 'tenant-demo' AND channel = 'messenger'
+   AND subject IS NULL
+   AND body = 'Hola {{patient_name}}, tu cita de {{service_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Guarda el enlace seguro que recibiste al ' || 'reservar: con él puedes cancelar o reagendar. Si lo pierdes, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo)';

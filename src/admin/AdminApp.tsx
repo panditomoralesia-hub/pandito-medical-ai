@@ -3,7 +3,7 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import {
   CalendarDays, Clock, Globe, HeartPulse, LayoutDashboard, LogOut, Menu, MessagesSquare,
-  Moon, Stethoscope, Sun, Users, Wallet, X, Bot,
+  Moon, RefreshCw, Stethoscope, Sun, Users, Wallet, WifiOff, X, Bot,
 } from 'lucide-react';
 import { Alert, Badge, Button, Input, Label, Spinner } from '../components';
 import { apiGet, ApiError, authApi, errMsg, type AuthUser } from '../lib/api';
@@ -93,6 +93,57 @@ const NAV: { id: View; label: string; icon: typeof LayoutDashboard; adminOnly?: 
 const ROLE_LABEL: Record<string, string> = {
   superadmin: 'Superadmin', clinic_admin: 'Administración', doctor: 'Doctora', receptionist: 'Recepción',
 };
+
+// ---------- Cambios sin guardar (global, heurístico y honesto) ----------
+// Las vistas no exponen su estado «dirty» al shell, así que se detecta
+// desde el DOM: al enfocar un campo editable se guarda su valor base y
+// hay cambios sin guardar mientras algún valor difiera de su base (si la
+// persona revierte el texto, el aviso se apaga solo). No cuentan los
+// buscadores/filtros ni los selectores de clínica (cambiar de clínica ya
+// lo confirman Horarios/Editor con su propio aviso) ni el tenant del
+// superadmin. Un toast de éxito de guardado re-basa los valores: lo que
+// quedó en pantalla tras guardar es el nuevo punto de partida. Es una
+// red de seguridad, no la fuente de verdad de cada vista: ante la duda
+// pregunta, nunca bloquea en silencio.
+const CAMPO_EXCLUIDO_RE = /filter|filtro|buscar|search/i;
+const IDS_EXCLUIDOS = new Set(['superadmin-tenant-id', 'hr-clinic', 'site-clinic']);
+const SELECTORES_CLINICA = new Set(['hr-clinic', 'site-clinic']);
+type CampoEditable = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLElement;
+function esCampoEditable(el: EventTarget | null): el is CampoEditable {
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return true;
+  if (el instanceof HTMLInputElement) {
+    return !['search', 'hidden', 'button', 'submit', 'reset', 'image'].includes(el.type);
+  }
+  return el instanceof HTMLElement && el.isContentEditable;
+}
+function esCampoExcluido(el: CampoEditable): boolean {
+  if (IDS_EXCLUIDOS.has(el.id)) return true;
+  const pista = `${el.id} ${el.getAttribute('name') ?? ''} ${el.getAttribute('aria-label') ?? ''} ${el.getAttribute('placeholder') ?? ''}`;
+  return CAMPO_EXCLUIDO_RE.test(pista);
+}
+function valorCampo(el: CampoEditable): string {
+  if (el instanceof HTMLInputElement) {
+    if (el.type === 'checkbox' || el.type === 'radio') return String(el.checked);
+    if (el.type === 'file') return el.files?.[0] ? `${el.files[0].name}:${el.files[0].size}` : '';
+    return el.value;
+  }
+  if (el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) return el.value;
+  return el.textContent ?? '';
+}
+// Solo los toasts «…guardado(s)» de los editores en línea (Horarios,
+// Editor de página, Sistema) re-basan el detector: esos campos siguen
+// montados tras guardar. Un éxito de modal («Cita creada», «Ingreso
+// registrado») NO re-basa: podría haber otro formulario sin guardar en
+// la misma vista (p. ej. datos de la paciente junto al cobro) y
+// limpiarlo sería perder la protección; sus campos se podan solos al
+// desmontarse el modal. Error o «info» (queued_test) nunca limpia.
+const EXITO_GUARDADO_RE = /guardad|sin cambios que guardar/i;
+// Mutaciones sin campo editable (agregar/quitar bloque, inclusión o
+// foto): no hay valor que comparar, así que marcan sucio hasta el
+// próximo guardado confirmado o hasta salir de la sección.
+const MUTACION_BOTON_RE = /agregar (bloque|inclusi|pregunta)|quitar (bloque|inclusi|foto)|^agregar$/i;
+/** Ausencia mínima para avisar que los datos pueden estar viejos. */
+const AUSENCIA_DATOS_VIEJOS_MS = 3 * 60_000;
 
 export default function AdminApp() {
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -201,11 +252,200 @@ export default function AdminApp() {
   // correo con autoFocus). La limpieza del efecto del drawer lo lee.
   const cierreDrawerRef = useRef<'menu' | 'main' | 'ninguno'>('menu');
 
+  // --- Cambios sin guardar + refresco seguro de la sección ---
+  const [sucio, setSucio] = useState(false);
+  const sucioRef = useRef(false);
+  const basesRef = useRef(new Map<CampoEditable, string>());
+  const sucioExtraRef = useRef(false);
+  // Salida ya confirmada por la persona (enlace público, cambio de
+  // tenant, recarga por cambio de sesión): beforeunload no pregunta dos
+  // veces. Se consume en el primer beforeunload; si la persona cancela
+  // la salida en el diálogo del navegador, la bandera ya se reseteó.
+  const permitirSalidaRef = useRef(false);
+  const viewRef = useRef<View>(view);
+  const [viewEpoch, setViewEpoch] = useState(0);
+  const [actualizando, setActualizando] = useState(false);
+  const actualizandoRef = useRef(false);
+  const [datosViejos, setDatosViejos] = useState(false);
+  const [enLinea, setEnLinea] = useState(() => navigator.onLine);
+  const [recargadaA, setRecargadaA] = useState<string | null>(null);
+  const viewWrapRef = useRef<HTMLDivElement>(null);
+
+  const recalcularSucio = useCallback(() => {
+    let hay = sucioExtraRef.current;
+    for (const [el, base] of basesRef.current) {
+      if (!el.isConnected) { basesRef.current.delete(el); continue; }
+      if (valorCampo(el) !== base) hay = true;
+    }
+    sucioRef.current = hay;
+    setSucio(hay);
+  }, []);
+  const limpiarSucio = useCallback((rebasar = false) => {
+    if (rebasar) {
+      for (const el of basesRef.current.keys()) {
+        if (el.isConnected) basesRef.current.set(el, valorCampo(el));
+        else basesRef.current.delete(el);
+      }
+    } else {
+      basesRef.current.clear();
+    }
+    sucioExtraRef.current = false;
+    sucioRef.current = false;
+    setSucio(false);
+  }, []);
+  // Pregunta antes de perder cambios. No limpia por sí solo: quien
+  // navega de verdad limpia tras confirmar (si la acción luego falla,
+  // p. ej. el logout, el aviso sigue vivo).
+  const confirmarPerdida = useCallback((accion = 'salir de esta sección') => {
+    if (!sucioRef.current) return true;
+    return window.confirm(
+      `Tienes cambios sin guardar en esta sección. Si decides ${accion}, se pierden. ¿Continuar de todos modos?`);
+  }, []);
+  // Toast que reciben las vistas: un éxito de guardado re-basa el
+  // detector (ver EXITO_GUARDADO_RE); el resto pasa tal cual.
+  const toastVista: Toast = useCallback((msg, ok = true) => {
+    if (ok === true && EXITO_GUARDADO_RE.test(msg)) limpiarSucio(true);
+    // Éxito de modal: tras cerrarse, podar sus campos para que el aviso
+    // no quede pegado con el formulario ya desmontado.
+    else if (ok === true) window.setTimeout(recalcularSucio, 350);
+    toast(msg, ok);
+  }, [toast, limpiarSucio, recalcularSucio]);
+
+  // Detector global: solo dentro del contenido principal y con sesión
+  // (el login y el sidebar no cuentan). Captura para ver el valor antes
+  // de que la vista reaccione; nunca preventDefault ni frena la edición.
+  useEffect(() => {
+    if (!user) return;
+    const dentroDelPanel = (el: EventTarget | null): el is CampoEditable =>
+      esCampoEditable(el) && !!mainRef.current?.contains(el) && !esCampoExcluido(el);
+    const onFocusIn = (e: FocusEvent) => {
+      if (!dentroDelPanel(e.target)) return;
+      recalcularSucio(); // poda campos de modales ya cerrados
+      if (!basesRef.current.has(e.target)) basesRef.current.set(e.target, valorCampo(e.target));
+    };
+    const onEdit = (e: Event) => {
+      const el = e.target;
+      // Cambiar de clínica recarga los campos con valores de otra
+      // clínica: las bases viejas darían un falso «sin guardar». La
+      // vista ya confirmó su propio dirty antes de cambiar.
+      if (el instanceof HTMLElement && SELECTORES_CLINICA.has(el.id)) { limpiarSucio(); return; }
+      if (!dentroDelPanel(el)) return;
+      // Sin base (campo que cambió sin pasar por foco): se marca sucio
+      // con una base imposible; revertir no lo apaga, guardar sí.
+      if (!basesRef.current.has(el)) basesRef.current.set(el, '\u0000sin-base');
+      recalcularSucio();
+    };
+    const onClick = (e: MouseEvent) => {
+      const btn = e.target instanceof HTMLElement ? e.target.closest('button') : null;
+      if (!btn || !mainRef.current?.contains(btn)) return;
+      // Un click puede cerrar un modal (Cancelar, guardar): recalcular
+      // un instante después poda sus campos desmontados.
+      window.setTimeout(recalcularSucio, 350);
+      if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
+      const etiqueta = `${btn.getAttribute('aria-label') ?? ''} ${btn.textContent ?? ''}`.trim();
+      if (MUTACION_BOTON_RE.test(etiqueta)) { sucioExtraRef.current = true; recalcularSucio(); }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') window.setTimeout(recalcularSucio, 350);
+    };
+    document.addEventListener('focusin', onFocusIn, true);
+    document.addEventListener('input', onEdit, true);
+    document.addEventListener('change', onEdit, true);
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('focusin', onFocusIn, true);
+      document.removeEventListener('input', onEdit, true);
+      document.removeEventListener('change', onEdit, true);
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [user, recalcularSucio, limpiarSucio]);
+
+  // Recargar/cerrar la pestaña con cambios sin guardar: el navegador
+  // muestra su diálogo genérico (el texto propio ya no se respeta).
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (permitirSalidaRef.current) { permitirSalidaRef.current = false; return; }
+      if (!sucioRef.current) return;
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
+
+  // Refresco de la sección = remontarla (vuelve a pedir sus datos). No
+  // se hace solo en vistas con estado propio (agenda, conversaciones,
+  // formularios): remontar perdería selección, fecha o borradores. El
+  // Resumen ya se auto-actualiza cada minuto dentro de su vista; para
+  // el resto, al volver tras una ausencia o recuperar conexión se
+  // avisa que los datos pueden estar viejos y la persona decide.
+  const refrescarSeccion = useCallback(() => {
+    if (actualizandoRef.current) return;
+    actualizandoRef.current = true;
+    setActualizando(true);
+    setDatosViejos(false);
+    setViewEpoch((n) => n + 1);
+  }, []);
+  const refrescarManual = useCallback(() => {
+    if (!confirmarPerdida('actualizar la sección')) return;
+    limpiarSucio();
+    refrescarSeccion();
+  }, [confirmarPerdida, limpiarSucio, refrescarSeccion]);
+  // «Actualizando» se apaga cuando la vista remontada deja de anunciar
+  // carga (aria-busy o spinner «Cargando/Actualizando»), no con un
+  // temporizador a ciegas; el tope de 20 s solo evita un botón pegado
+  // si una vista deja un spinner huérfano (su error se ve en pantalla).
+  useEffect(() => {
+    if (!actualizando) return;
+    let terminado = false;
+    const terminar = () => {
+      if (terminado) return;
+      terminado = true;
+      actualizandoRef.current = false;
+      setActualizando(false);
+      setRecargadaA(new Date().toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' }));
+    };
+    const revisar = () => {
+      const wrap = viewWrapRef.current;
+      if (!wrap) return;
+      const ocupado = !!wrap.querySelector('[aria-busy="true"]')
+        || [...wrap.querySelectorAll('[role="status"]')]
+          .some((el) => /cargando|actualizando/i.test(el.textContent ?? ''));
+      if (!ocupado) terminar();
+    };
+    const observer = new MutationObserver(revisar);
+    if (viewWrapRef.current) {
+      observer.observe(viewWrapRef.current, { subtree: true, childList: true, attributes: true, characterData: true });
+    }
+    const intervalo = window.setInterval(revisar, 500);
+    const tope = window.setTimeout(terminar, 20_000);
+    revisar();
+    return () => { observer.disconnect(); window.clearInterval(intervalo); window.clearTimeout(tope); };
+  }, [actualizando, viewEpoch]);
+
+  // Al cambiar de sección, la vista monta fresca: no hereda el aviso de
+  // datos viejos ni la hora de recarga de la anterior.
+  useEffect(() => {
+    viewRef.current = view;
+    setDatosViejos(false);
+    setRecargadaA(null);
+  }, [view]);
+
   // Atrás/adelante del navegador y enlaces #vista mantienen la vista al día.
   useEffect(() => {
     const onHash = () => {
       const h = location.hash.replace('#', '') as View;
-      if (!NAV.some((n) => n.id === h)) return;
+      if (!NAV.some((n) => n.id === h) || h === viewRef.current) return;
+      // Atrás/adelante con cambios sin guardar: se pregunta y, si la
+      // persona se queda, el hash vuelve a la vista actual con
+      // replaceState (no dispara otro hashchange: sin loops).
+      if (!confirmarPerdida('cambiar de sección')) {
+        history.replaceState(null, '', `#${viewRef.current}`);
+        return;
+      }
+      limpiarSucio();
       // Atrás/adelante con el drawer abierto: la vista cambia detrás del
       // aria-modal; se cierra el drawer y el foco va al contenido nuevo
       // en vez de quedar atrapado en un menú de otra vista.
@@ -214,7 +454,7 @@ export default function AdminApp() {
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
-  }, [menuOpen]);
+  }, [menuOpen, confirmarPerdida, limpiarSucio]);
 
   const drawerRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
@@ -284,21 +524,81 @@ export default function AdminApp() {
       })
       .finally(() => setChecking(false));
   }, []);
+  // Estado demo re-verificable (máx. cada 30 s): un despliegue o el
+  // regreso de la conexión pueden cambiarlo con el panel abierto. Si
+  // /health falla se conserva el último estado conocido en vez de
+  // afirmar «no es demo» sin dato; al inicio, sin dato, no se muestra
+  // el badge ni el acceso demo.
+  const ultimaSaludRef = useRef(0);
+  const verificarSalud = useCallback(() => {
+    if (Date.now() - ultimaSaludRef.current < 30_000) return;
+    ultimaSaludRef.current = Date.now();
+    apiGet<{ demo: boolean }>('/api/health')
+      .then((h) => setDemo(!!h.demo))
+      .catch(() => { /* sin dato nuevo: se conserva el último conocido */ });
+  }, []);
   useEffect(() => {
-    apiGet<{ demo: boolean }>('/api/health').then((h) => setDemo(!!h.demo)).catch(() => setDemo(false));
+    verificarSalud();
     checkSession();
-  }, [checkSession]);
+  }, [checkSession, verificarSalud]);
+
+  // Conexión y ausencia: sin conexión se dice tal cual (lo visible
+  // puede estar viejo y guardar puede fallar); al volver tras una
+  // ausencia larga o recuperar conexión, las secciones que no se
+  // auto-actualizan avisan que sus datos pueden estar viejos en vez de
+  // remontarse solas perdiendo estado. El Resumen se refresca solo.
+  useEffect(() => {
+    if (!user) return;
+    let ocultoDesde: number | null = null;
+    let sinConexionDesde: number | null = navigator.onLine ? null : Date.now();
+    const avisarSiViejo = (desde: number | null, minimoMs: number) => {
+      if (desde !== null && Date.now() - desde >= minimoMs && viewRef.current !== 'dashboard') {
+        setDatosViejos(true);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') { ocultoDesde = Date.now(); return; }
+      avisarSiViejo(ocultoDesde, AUSENCIA_DATOS_VIEJOS_MS);
+      ocultoDesde = null;
+      verificarSalud();
+    };
+    const onOffline = () => { sinConexionDesde = Date.now(); setEnLinea(false); };
+    const onOnline = () => {
+      setEnLinea(true);
+      avisarSiViejo(sinConexionDesde, 60_000);
+      sinConexionDesde = null;
+      verificarSalud();
+    };
+    // Restauración desde bfcache: la página vuelve tal cual estaba,
+    // con datos de antes; mismo trato que volver a la pestaña.
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      if (viewRef.current !== 'dashboard') setDatosViejos(true);
+      verificarSalud();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, [user, verificarSalud]);
 
   useEffect(() => {
     if (!user) return;
     const admin = user.role === 'clinic_admin' || user.role === 'superadmin';
     const item = NAV.find((n) => n.id === view);
     if (item?.adminOnly && !admin) {
+      limpiarSucio();
       setView('dashboard');
       history.replaceState(null, '', '#dashboard');
       toast('Esa sección es solo para administración.', false);
     }
-  }, [user, view, toast]);
+  }, [user, view, toast, limpiarSucio]);
 
   // Salida al login (logout o sesión expirada/revocada): no heredar la
   // vista ni la URL de quien salió. Antes quedaban #finanzas y el
@@ -311,12 +611,14 @@ export default function AdminApp() {
   const salirAlLogin = useCallback((aviso: string, ok: boolean | 'info' = true) => {
     cierreDrawerRef.current = 'ninguno';
     userRef.current = null;
+    limpiarSucio();
+    setDatosViejos(false);
     setMenuOpen(false);
     setUser(null);
     setView('dashboard');
     history.replaceState(null, '', location.pathname);
     toast(aviso, ok);
-  }, [toast]);
+  }, [toast, limpiarSucio]);
 
   // Sesión expirada/revocada con el panel abierto (o cambiada en otra
   // pestaña de la misma computadora): sin esto el shell seguía mostrando
@@ -341,8 +643,14 @@ export default function AdminApp() {
           if (userRef.current?.id !== user.id) return;
           // Otra pestaña cerró sesión y entró otra persona (o cambió el
           // rol): este shell y sus vistas ya montadas son de la sesión
-          // anterior; recargar resincroniza todo con la sesión real.
-          if (r.user.id !== user.id || r.user.role !== user.role) location.reload();
+          // anterior; recargar resincroniza todo con la sesión real. La
+          // seguridad manda sobre un borrador sin guardar: no se pregunta
+          // (permitirSalida evita el diálogo de beforeunload y el loop
+          // de prompts en cada reverificación).
+          if (r.user.id !== user.id || r.user.role !== user.role) {
+            permitirSalidaRef.current = true;
+            location.reload();
+          }
         })
         .catch((err) => {
           if (userRef.current?.id !== user.id) return;
@@ -351,16 +659,25 @@ export default function AdminApp() {
           }
         });
     };
+    // También al recuperar conexión y al volver de bfcache: la sesión
+    // pudo expirar o cambiar mientras no había red / la página dormía.
+    // El throttle de 30 s de verificar evita ráfagas y loops.
+    const onPageShow = (e: PageTransitionEvent) => { if (e.persisted) verificar(); };
     document.addEventListener('visibilitychange', verificar);
     window.addEventListener('focus', verificar);
+    window.addEventListener('online', verificar);
+    window.addEventListener('pageshow', onPageShow);
     return () => {
       document.removeEventListener('visibilitychange', verificar);
       window.removeEventListener('focus', verificar);
+      window.removeEventListener('online', verificar);
+      window.removeEventListener('pageshow', onPageShow);
     };
   }, [user, loggingOut, salirAlLogin]);
 
   const cerrarSesion = async () => {
     if (loggingOut) return;
+    if (!confirmarPerdida('cerrar sesión')) return;
     setLoggingOut(true);
     try {
       await authApi.logout();
@@ -376,7 +693,7 @@ export default function AdminApp() {
       // y se avisa el fallo sin fingir el cierre.
       try {
         const r = await authApi.me();
-        if (user && r.user.id !== user.id) { location.reload(); return; }
+        if (user && r.user.id !== user.id) { permitirSalidaRef.current = true; location.reload(); return; }
         toast(`No se pudo cerrar la sesión: ${errMsg(err)}`, false);
       } catch (meErr) {
         if (meErr instanceof ApiError && meErr.status === 401) {
@@ -407,6 +724,10 @@ export default function AdminApp() {
       if (location.hash !== `#${v}`) history.replaceState(null, '', `#${v}`);
       return;
     }
+    // Cambios sin guardar: preguntar antes de desmontar la vista; si se
+    // queda, no se toca nada (ni el drawer, para que vea dónde está).
+    if (!confirmarPerdida('cambiar de sección')) return;
+    limpiarSucio();
     // Navegar desde el drawer: al cerrarse, el foco va al contenido de
     // la vista nueva (la limpieza del efecto lo hace tras quitar el
     // inert), no de vuelta al botón de menú.
@@ -475,6 +796,10 @@ export default function AdminApp() {
               : { color: 'var(--a-muted)' }}
             aria-current={activeView === n.id ? 'page' : undefined}>
             <n.icon className="size-5 shrink-0" />{n.label}
+            {activeView === n.id && sucio && (
+              <span className="ml-auto shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold"
+                style={{ background: 'var(--a-accent-soft)', color: 'var(--a-accent)' }}>Sin guardar</span>
+            )}
           </button>
         ))}
       </nav>
@@ -491,7 +816,11 @@ export default function AdminApp() {
             <LogOut className="size-4" /> Salir
           </Button>
         </div>
-        <a href="/" className="a-accent mt-3 inline-block text-xs font-semibold underline">Ver página pública</a>
+        <a href="/" className="a-accent mt-3 inline-block text-xs font-semibold underline"
+          onClick={(e) => {
+            if (!confirmarPerdida('ir a la página pública')) { e.preventDefault(); return; }
+            permitirSalidaRef.current = true; // ya confirmó: sin doble diálogo
+          }}>Ver página pública</a>
       </div>
     </div>
   );
@@ -514,7 +843,8 @@ export default function AdminApp() {
             </aside>
           </div>
         )}
-        <main id="contenido" ref={mainRef} tabIndex={-1} inert={menuOpen} className="min-w-0 flex-1 px-4 py-5 sm:px-7 sm:py-8">
+        <main id="contenido" ref={mainRef} tabIndex={-1} inert={menuOpen} aria-busy={actualizando || undefined}
+          className="min-w-0 flex-1 px-4 py-5 sm:px-7 sm:py-8">
           <div className="mb-5 flex items-center justify-between lg:hidden">
             <button type="button" ref={menuBtnRef} className="a-surface flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-4 py-2.5 font-semibold"
               aria-expanded={menuOpen} aria-haspopup="dialog" aria-controls="menu-panel" onClick={() => setMenuOpen(true)}>
@@ -526,27 +856,70 @@ export default function AdminApp() {
               {theme === 'dark' ? <Sun className="size-5" /> : <Moon className="size-5" />}
             </button>
           </div>
-          {user.role === 'superadmin' && <SuperadminTenantBar toast={toast} />}
-          {/* Boundary por vista (key = vista, se resetea al navegar): un
-              chunk que no bajó tras la recarga única o un error de render
-              de una sección ya no tumba todo el shell (antes caía al
-              boundary de App.tsx y se perdían menú, tema y Salir). */}
-          <ViewErrorBoundary key={activeView}
+          {user.role === 'superadmin' && (
+            <SuperadminTenantBar toast={toast} antesDeAplicar={() => {
+              if (!confirmarPerdida('cambiar de consultorio')) return false;
+              permitirSalidaRef.current = true; // ya confirmó: sin doble diálogo
+              return true;
+            }} />
+          )}
+          {/* Estado honesto del shell: sin conexión, datos que pueden
+              estar viejos y cambios sin guardar se dicen tal cual; el
+              botón remonta la sección para volver a pedir sus datos
+              (el Resumen ya trae el suyo y se auto-actualiza). */}
+          {!enLinea && (
+            <div className="mb-4"><Alert tone="info">
+              <span className="inline-flex items-center gap-2 font-semibold"><WifiOff className="size-4" aria-hidden /> Sin conexión.</span>{' '}
+              Lo que ves puede estar desactualizado y guardar puede fallar hasta que vuelva internet.
+            </Alert></div>
+          )}
+          {sucio && (
+            <div className="mb-4"><Alert tone="info">
+              <span className="font-semibold">Tienes cambios sin guardar en esta sección.</span>{' '}
+              Guárdalos antes de salir; si navegas, cierras sesión o recargas, te preguntaremos antes de perderlos.
+            </Alert></div>
+          )}
+          {datosViejos && activeView !== 'dashboard' && (
+            <div className="mb-4"><Alert tone="info">
+              <span className="font-semibold">Los datos de esta sección pueden estar desactualizados</span>{' '}
+              (volviste tras un rato o regresó la conexión). Actualiza la sección para pedirlos de nuevo;
+              no se actualizó sola para no perder tu lugar ni tus borradores.
+            </Alert></div>
+          )}
+          {activeView !== 'dashboard' && (
+            <div className="mb-4 flex flex-wrap items-center gap-3">
+              <Button size="sm" variant="outline" loading={actualizando} onClick={refrescarManual}
+                aria-label={`Actualizar ${NAV.find((n) => n.id === activeView)?.label ?? 'sección'} ahora`}>
+                <RefreshCw className="size-4" aria-hidden /> Actualizar sección
+              </Button>
+              {actualizando
+                ? <p className="a-muted text-xs" role="status">Actualizando la sección…</p>
+                : recargadaA && <p className="a-muted text-xs">Sección recargada a las {recargadaA}.</p>}
+            </div>
+          )}
+          {/* Boundary por vista (key = vista + epoch de refresco, se
+              resetea al navegar o actualizar): un chunk que no bajó tras
+              la recarga única o un error de render de una sección ya no
+              tumba todo el shell (antes caía al boundary de App.tsx y se
+              perdían menú, tema y Salir). */}
+          <div ref={viewWrapRef}>
+          <ViewErrorBoundary key={`${activeView}-${viewEpoch}`}
             label={NAV.find((n) => n.id === activeView)?.label ?? 'esta sección'}
             esResumen={activeView === 'dashboard'}
             onHome={() => go('dashboard', true)}>
-            <Suspense fallback={<Spinner label="Cargando sección…" />}>
+            <Suspense fallback={<Spinner label={`Cargando ${NAV.find((n) => n.id === activeView)?.label ?? 'sección'}…`} />}>
             {activeView === 'dashboard' && <Dashboard goAgenda={() => go('agenda', true)} />}
-            {activeView === 'agenda' && <Agenda toast={toast} />}
-            {activeView === 'pacientes' && <Patients toast={toast} />}
-            {activeView === 'conversaciones' && <Conversations toast={toast} />}
-            {activeView === 'servicios' && <Services toast={toast} />}
-            {activeView === 'horarios' && <Hours toast={toast} />}
-            {activeView === 'finanzas' && isAdmin && <Finance toast={toast} />}
-            {activeView === 'pagina' && isAdmin && <SiteEditor toast={toast} />}
-            {activeView === 'sistema' && isAdmin && <System toast={toast} />}
+            {activeView === 'agenda' && <Agenda toast={toastVista} />}
+            {activeView === 'pacientes' && <Patients toast={toastVista} />}
+            {activeView === 'conversaciones' && <Conversations toast={toastVista} />}
+            {activeView === 'servicios' && <Services toast={toastVista} />}
+            {activeView === 'horarios' && <Hours toast={toastVista} />}
+            {activeView === 'finanzas' && isAdmin && <Finance toast={toastVista} />}
+            {activeView === 'pagina' && isAdmin && <SiteEditor toast={toastVista} />}
+            {activeView === 'sistema' && isAdmin && <System toast={toastVista} />}
             </Suspense>
           </ViewErrorBoundary>
+          </div>
         </main>
       </div>
       {toastState && <ToastBox {...toastState} />}
@@ -613,7 +986,11 @@ class ViewErrorBoundary extends Component<
 /** Mismo formato de ID que valida tenantScope en el servidor. */
 const TENANT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-function SuperadminTenantBar({ toast }: { toast: Toast }) {
+function SuperadminTenantBar({ toast, antesDeAplicar }: {
+  toast: Toast;
+  /** Guarda de cambios sin guardar: aplicar recarga el panel. */
+  antesDeAplicar?: () => boolean;
+}) {
   const tenantIds = new URLSearchParams(location.search).getAll('tenantId');
   const current = tenantIds[0]?.trim() ?? '';
   const currentValid = TENANT_ID_RE.test(current);
@@ -624,6 +1001,7 @@ function SuperadminTenantBar({ toast }: { toast: Toast }) {
   const duplicado = tenantIds.length > 1;
   const [value, setValue] = useState(current);
   const apply = (tenantId: string) => {
+    if (antesDeAplicar && !antesDeAplicar()) return;
     const params = new URLSearchParams(location.search);
     if (tenantId) params.set('tenantId', tenantId); else params.delete('tenantId');
     // Parámetros del callback de Google del tenant anterior: cambiar de

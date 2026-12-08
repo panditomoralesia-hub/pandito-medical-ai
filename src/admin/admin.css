@@ -7,12 +7,22 @@
   --a-surface-2: #fdf3ef;
   --a-text: #2b2320;
   --a-muted: rgba(43, 35, 32, .68);
-  --a-border: #ecdcd6;
+  /* Borde decorativo un punto más presente (1.33→1.65:1 sobre blanco):
+     la tarjeta blanca sobre --a-bg casi no se delineaba. No es el borde
+     que identifica campos/botones (esos ya van ≥3:1 desde ui.tsx). */
+  --a-border: #dfc4bb;
   /* #8a4b58: texto de acento AA sobre blanco y sobre --a-accent-soft
      (el #b76e79 anterior daba ~3.8:1, insuficiente para texto chico) */
   --a-accent: #8a4b58;
+  /* Primer plano SOBRE --a-accent cuando este va de fondo (logo, botón
+     activo del calendario): blanco en claro (6.51:1); en oscuro el
+     acento es rosa claro y el blanco caía a 1.93:1. */
+  --a-on-accent: #ffffff;
   --a-accent-soft: #f3e2e0;
-  --a-gold: #c9a86a;
+  /* Dorado claro oscurecido: como punto de estado («pronto» en
+     Conversaciones) el #c9a86a daba 2.26:1 sobre blanco (<3:1 objeto
+     gráfico); #9a7a38 da 4.03:1 y sigue leyéndose dorado. */
+  --a-gold: #9a7a38;
   --a-sidebar: #ffffff;
   --a-nonbusiness: rgba(43, 35, 32, .045);
   background: var(--a-bg);
@@ -32,8 +42,9 @@ html:has(.pandito-admin[data-theme='light']) { color-scheme: light; background: 
   --a-surface-2: #2b211d;
   --a-text: #f7ece8;
   --a-muted: rgba(247, 236, 232, .68);
-  --a-border: rgba(255, 255, 255, .12);
+  --a-border: rgba(255, 255, 255, .16);
   --a-accent: #e0aeb6;
+  --a-on-accent: #2b161c; /* 8.83:1 sobre el acento oscuro */
   --a-accent-soft: rgba(183, 110, 121, .28);
   --a-gold: #d8ba82;
   --a-sidebar: #1d1614;
@@ -49,6 +60,34 @@ html:has(.pandito-admin[data-theme='light']) { color-scheme: light; background: 
 .pandito-admin .a-sidebar { background: var(--a-sidebar); border-color: var(--a-border); }
 /* divide-y de Tailwind usa currentColor; que siga el borde del tema */
 .pandito-admin .divide-y > :not([hidden]) ~ :not([hidden]) { border-color: var(--a-border); }
+/* Logo del sidebar/login: fondo inline var(--a-accent) con text-white.
+   En oscuro ese blanco sobre rosa claro era 1.93:1; manda --a-on-accent
+   (sin capa: gana a la utilidad text-white). */
+.pandito-admin [style*='var(--a-accent)'].text-white { color: var(--a-on-accent); }
+/* Controles nativos (checkbox/radio/range) en el acento del tema, y
+   scrollbars acordes en los contenedores con scroll propio. */
+.pandito-admin { accent-color: var(--a-accent); }
+.pandito-admin * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--a-accent) 45%, transparent) transparent; }
+/* Cambio claro/oscuro suave en superficies (no en cada texto: los que
+   heredan color transicionan con el contenedor). transform/box-shadow/
+   opacity en la lista para no pisar la transición de tarjetas-botón
+   (Patients) que traen motion-safe:transition por utilidad. */
+.pandito-admin, .pandito-admin .a-surface, .pandito-admin .a-surface2, .pandito-admin .a-sidebar {
+  transition: background-color .25s ease, border-color .25s ease, color .25s ease,
+    box-shadow .2s ease, transform .2s ease, opacity .2s ease;
+}
+/* Nav: el hover:opacity-80 de AdminApp bajaba el texto muted claro de
+   5.37 a 3.54:1. Hover = tinte de fondo, sin tocar la opacidad del
+   texto; el activo ya trae su fondo inline y no cambia. */
+.pandito-admin nav[aria-label='Secciones del panel'] button:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--a-accent-soft) 55%, transparent);
+}
+.pandito-admin nav[aria-label='Secciones del panel'] button:active { transform: scale(.99); }
+/* Enlaces/botones de acento con hover:opacity-80 (Patients): el acento
+   claro caía a 4.14:1 sobre blanco. Mismo remedio: tinte, no opacidad. */
+.pandito-admin a.a-accent:hover, .pandito-admin button.a-accent:hover { opacity: 1; }
+.pandito-admin button.a-accent:hover { background: var(--a-accent-soft); }
 /* Foco visible consistente en todo interactivo del panel (nav, drawer,
    campos, tarjetas enfocables); el main destino del skip-link no lleva
    marco porque no es un control. */
@@ -59,6 +98,10 @@ html:has(.pandito-admin[data-theme='light']) { color-scheme: light; background: 
 @media (forced-colors: active) {
   .pandito-admin :focus-visible:not(#contenido) { outline-color: Highlight; }
 }
+/* Dentro de una fila con scroll-x (chips de Conversaciones, tablas) el
+   overflow-y computa a auto y recortaba el outline (3px + 2px de
+   offset contra pb-1): ahí el anillo va por dentro del control. */
+.pandito-admin .overflow-x-auto :focus-visible:not(#contenido) { outline-offset: -3px; }
 .pandito-admin[data-theme='dark'] input,
 .pandito-admin[data-theme='dark'] select,
 .pandito-admin[data-theme='dark'] textarea {
@@ -69,8 +112,10 @@ html:has(.pandito-admin[data-theme='light']) { color-scheme: light; background: 
   color-scheme: dark;
 }
 .pandito-admin[data-theme='dark'] select option { background: #221b18; color: #f7ece8; }
+/* .68 como --a-muted: el .55 anterior quedaba justo en 4.51:1 cuando el
+   campo va sobre --a-surface-2, sin margen. */
 .pandito-admin[data-theme='dark'] input::placeholder,
-.pandito-admin[data-theme='dark'] textarea::placeholder { color: rgba(247, 236, 232, .55); }
+.pandito-admin[data-theme='dark'] textarea::placeholder { color: rgba(247, 236, 232, .68); }
 
 /* dark: de Tailwind: src/index.css ya declara
    `@custom-variant dark (&:where(.dark, .dark *));` y AdminApp pone/quita
@@ -85,6 +130,49 @@ html:has(.pandito-admin[data-theme='light']) { color-scheme: light; background: 
     transition-duration: .01ms !important;
     animation-duration: .01ms !important;
   }
+}
+
+/* Drawer móvil (#menu-panel): entra deslizando con el velo en fade
+   (antes aparecía de golpe); reduced-motion lo apaga arriba. El aside
+   gana borde derecho (en claro se fundía con el contenido) y el header
+   deja sitio al botón de cerrar: a 320px el drawer mide 272px y el
+   botón (44px en right-3) tapaba el título truncado. */
+@keyframes a-drawer-in { from { transform: translateX(-100%); } }
+@keyframes a-velo-in { from { opacity: 0; } }
+.pandito-admin #menu-panel > div[aria-hidden='true'] { animation: a-velo-in .2s ease; }
+.pandito-admin #menu-panel > aside {
+  border-right: 1px solid var(--a-border);
+  overscroll-behavior: contain;
+  animation: a-drawer-in .24s cubic-bezier(.22, 1, .36, 1);
+}
+.pandito-admin #menu-panel > aside > div > div:first-child { padding-right: 4.25rem; }
+
+/* Tablas (Finanzas, registro de Sistema) y filas con scroll-x: el
+   gesto horizontal no arrastra la página, la barra de scroll se ve
+   fina y del tema, la fila bajo el cursor/foco se tiñe suave y las
+   cifras alinean (tabular). overflow-wrap evita que un correo/error
+   largo infle la celda más allá del min-width de la tabla. */
+.pandito-admin .overflow-x-auto {
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.pandito-admin table { font-variant-numeric: tabular-nums; }
+.pandito-admin table td, .pandito-admin table th { overflow-wrap: break-word; }
+.pandito-admin table tbody tr { transition: background-color .15s ease; }
+.pandito-admin table tbody tr:hover,
+.pandito-admin table tbody tr:focus-within { background: var(--a-surface-2); }
+
+/* Móvil angosto (320px): la barra superior (Menú + título + tema) no
+   cabía en una línea y el título se partía; tarjetas p-6/p-7 ceden
+   4px por lado para el contenido y las tablas piden menos scroll
+   lateral (520/560px → 480px, las columnas envuelven). */
+@media (max-width: 400px) {
+  .pandito-admin main#contenido > div:first-child { gap: .5rem; }
+  .pandito-admin main#contenido > div:first-child > p {
+    font-size: 1rem; line-height: 1.15; text-align: center; min-width: 0;
+  }
+  .pandito-admin .a-surface[class~='p-6'], .pandito-admin .a-surface[class~='p-7'] { padding: 1.25rem; }
+  .pandito-admin table { min-width: 30rem; }
 }
 
 /* FullCalendar acorde al tema */
@@ -112,16 +200,29 @@ html:has(.pandito-admin[data-theme='light']) { color-scheme: light; background: 
    no «7 De Diciembre De 2026»; solo la inicial en mayúscula. */
 .pandito-admin .fc .fc-toolbar-title { font-family: Georgia, 'Times New Roman', serif; font-size: 1.35rem; }
 .pandito-admin .fc .fc-toolbar-title::first-letter { text-transform: uppercase; }
-.pandito-admin .fc .fc-button { border-radius: 999px; padding: .45rem 1rem; font-weight: 600; box-shadow: none !important; text-transform: capitalize; }
+.pandito-admin .fc .fc-button { border-radius: 999px; padding: .45rem 1rem; font-weight: 600; box-shadow: none !important; text-transform: capitalize; transition: background-color .15s ease, color .15s ease; }
+/* Botón activo: fondo acento, texto --a-on-accent (en oscuro el texto
+   claro sobre rosa claro era ~1.7:1). */
+.pandito-admin .fc .fc-button.fc-button-active,
+.pandito-admin .fc .fc-button:active { color: var(--a-on-accent); }
 .pandito-admin .fc .fc-button:focus-visible { outline: 2px solid var(--a-accent); outline-offset: 2px; }
 .pandito-admin .fc .fc-col-header-cell-cushion,
 .pandito-admin .fc .fc-daygrid-day-number { color: var(--a-text); text-decoration: none; text-transform: capitalize; }
 .pandito-admin .fc .fc-timegrid-slot-label-cushion,
 .pandito-admin .fc .fc-list-day-text,
 .pandito-admin .fc .fc-list-day-side-text { color: var(--a-muted); text-decoration: none; text-transform: capitalize; }
-.pandito-admin .fc-event { border: none; border-radius: 8px; padding: 1px 5px; cursor: pointer; font-weight: 600; }
+.pandito-admin .fc-event { border: none; border-radius: 8px; padding: 1px 5px; cursor: pointer; font-weight: 600; transition: filter .15s ease, opacity .15s ease; }
+.pandito-admin .fc-event:hover { filter: brightness(1.07); }
+/* Eventos atenuados por estado (Agenda: completada opacity-80,
+   cancelada/no-show opacity-70): sobre blanco el texto caía a
+   3.6–3.8:1. Se atenúan menos; la cancelada ya se distingue por el
+   tachado. Sin capa: gana a la utilidad opacity-*. */
+.pandito-admin .fc-event.opacity-80 { opacity: .92; }
+.pandito-admin .fc-event.opacity-70 { opacity: .9; }
 .pandito-admin .fc .fc-scrollgrid { border-radius: 18px; overflow: hidden; }
-.pandito-admin .fc .fc-day-other .fc-daygrid-day-top { opacity: .45; }
+/* Día de otro mes: .45 dejaba el número en 2.72:1 (claro) / 3.99:1
+   (oscuro); .68 = el nivel de --a-muted (5.37 / 7.39:1). */
+.pandito-admin .fc .fc-day-other .fc-daygrid-day-top { opacity: .68; }
 .pandito-admin .fc .fc-more-popover { background: var(--a-surface); border-color: var(--a-border); border-radius: 16px; }
 .pandito-admin .fc .fc-popover-header { background: var(--a-surface-2); color: var(--a-text); }
 .pandito-admin .fc .fc-list-event-title,

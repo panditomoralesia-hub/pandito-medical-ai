@@ -23,8 +23,8 @@
 - Correo de **contacto**: `ginecologiaintegralgto@gmail.com` (solo contacto
   visible/cuerpo; **nunca remitente ni `reply_to`** de Resend, con
   `reply_to` retirado/no usado). Teléfono/WhatsApp de **contacto visible
-  autorizado: 956 509 1964** (`tel:+529565091964` ·
-  `https://wa.me/529565091964`), solo atención humana; la automatización
+  autorizado: 956 509 1964** (`tel:+19565091964` ·
+  `https://wa.me/19565091964`), solo atención humana; la automatización
   es **solo Messenger + Resend** (sin automatización WhatsApp) y hoy
   ambas integraciones están desconectadas/en prueba.
 - Foto real de la doctora: recibida, **sin publicar**, con el
@@ -669,22 +669,337 @@ reservar encima de ellas, sin importar su contenido:
   el panel y desde la cuenta de la doctora (detalle en la sección del
   calendario real).
 
-## Retención y derechos (propuesta, pendiente de validar)
+## Borrador de responsable, encargados, consentimientos, ARCO y retención
 
-- Conservar datos de contacto y citas solo el tiempo necesario para operar
-  el consultorio y cumplir obligaciones fiscales/administrativas que
-  apliquen; definir plazos concretos por tipo de dato antes del lanzamiento.
-  Los intervalos `external_busy_slots` se reemplazan en cada sincronización
-  y se borran al desconectar el calendario.
-- Conversaciones de Messenger: retención corta (ej. 12 meses) salvo que se
-  necesiten para dar seguimiento a una cita.
-- Derechos ARCO (acceso, rectificación, cancelación y oposición) y
-  revocación del consentimiento: canal de contacto definido en el aviso de
-  privacidad, con procedimiento y plazos documentados. La exportación CSV de
-  pacientes existe para operación interna; la baja/borrado de una paciente
-  debe implementarse y probarse antes de datos reales.
-- Respaldos de D1 y plan de recuperación probados; acceso a producción con
-  mínimo privilegio y autenticación de dos factores en Cloudflare/GitHub/Meta.
+> **BORRADOR INTERNO — PENDIENTE ABOGADO.** Esta sección es material de
+> trabajo para revisión profesional. **No es un aviso de privacidad
+> válido, no declara cumplimiento legal ni normativo alguno** (ni de la
+> LFPDPPP ni de normas de salud), no debe publicarse tal cual ni usarse
+> para captar pacientes reales. Todo marcador
+> `[PENDIENTE ABOGADO: …]` es una decisión legal abierta, no un dato
+> confirmado. En particular **no consta** en este documento la identidad
+> legal del responsable, su RFC, su domicilio fiscal/legal ni la cédula
+> profesional de la doctora: no se inventan y quedan como huecos a llenar
+> con documentos fuente. Hoy el sistema sigue en **demo sin pacientes
+> reales** y las integraciones citadas están desconectadas/en prueba
+> (ver «Estado real sincronizado»).
+
+### 1. Responsable y encargado: modelo propuesto a validar
+
+La plataforma es multiconsultorio (SaaS): cada consultorio (tenant) y el
+operador de la plataforma pueden tener roles distintos **según el
+tratamiento**, y esa asignación la debe cerrar el abogado antes de datos
+reales. Modelo de trabajo propuesto, **no** determinación legal:
+
+| Tratamiento | Quién decide la finalidad (propuesta) | Rol propuesto a validar |
+|---|---|---|
+| Reserva, confirmación, reagenda, cancelación y recordatorios de citas de un consultorio | El consultorio/tenant | Consultorio = responsable; operador de la plataforma = encargado |
+| Atención por Messenger de ese consultorio (con o sin IA) | El consultorio/tenant | Consultorio = responsable; operador = encargado; Meta y DeepSeek según §2 |
+| Espejo Google Calendar de la doctora | La doctora/consultorio que conecta su cuenta | Consultorio = responsable; operador = encargado; Google según §2 |
+| Cuentas admin, roles, sesiones, auditoría y seguridad de la plataforma | El operador de la plataforma | Operador = responsable de esos datos de cuenta/seguridad `[PENDIENTE ABOGADO: confirmar alcance]` |
+| Suscripción/pago del SaaS por el consultorio (sin datos de tarjeta en la plataforma) | El operador de la plataforma | Operador = responsable `[PENDIENTE ABOGADO: confirmar; definir obligaciones fiscales con contador]` |
+| Foto y datos públicos de la doctora en la página del consultorio | La doctora/consultorio, con su consentimiento registrado | `[PENDIENTE ABOGADO: rol y alcance exacto del consentimiento de imagen]` |
+
+Huecos de identidad que **no** se rellenan por inferencia:
+
+- Responsable por tenant: `[PENDIENTE ABOGADO: nombre o razón social
+  exacta de cada consultorio]`. El nombre comercial visible del primer
+  consultorio no equivale automáticamente a su identidad legal.
+- Domicilio del responsable: `[PENDIENTE ABOGADO: domicilio para el aviso
+  de privacidad]`. La dirección pública del consultorio citada arriba no
+  se asume como domicilio legal/fiscal sin validación.
+- RFC: `[PENDIENTE: no consta; no inventar]`. Cédula profesional:
+  `[PENDIENTE: no consta; no inventar ni publicar hasta tener el dato
+  fuente]`.
+- Operador de la plataforma: `[PENDIENTE ABOGADO: identidad legal, RFC y
+  domicilio del operador del SaaS]`.
+- Canal ARCO: `[PENDIENTE ABOGADO: correo y/o domicilio y horario de
+  recepción]`. El correo de contacto visible del consultorio citado
+  arriba **no** queda designado automáticamente como canal ARCO, y en
+  ningún caso es remitente ni `reply_to` de Resend.
+- Encargado de privacidad / persona que atiende ARCO por tenant y en la
+  plataforma: `[PENDIENTE: nombre o cargo, sin publicar datos personales
+  de más]`.
+
+Consecuencias operativas del modelo, a reflejar en contratos
+`[PENDIENTE ABOGADO: contrato de encargado con cada consultorio]`:
+instrucciones documentadas del responsable, confidencialidad, medidas de
+seguridad, subencargados autorizados (§2), ayuda con derechos ARCO,
+notificación de incidentes, devolución/borrado al terminar el servicio y
+prohibición de usar datos de pacientes para fines propios del operador
+(incluido entrenar modelos o marketing) salvo instrucción y base legal
+válidas. El acceso `superadmin` entre tenants debe quedar limitado,
+auditado y justificado en ese contrato; el aislamiento probado en la app
+no sustituye esa regla contractual.
+
+### 2. Encargados, subencargados y transferencias por proveedor
+
+Llamar «encargado» a un proveedor en este borrador **no** lo convierte en
+tal: falta revisar sus términos/DPA vigentes a la fecha de activación,
+firmar o aceptar lo que aplique y determinar si hay transferencia (en
+especial internacional) y con qué fundamento
+`[PENDIENTE ABOGADO: por proveedor]`. No se afirma que exista contrato,
+DPA, región de datos ni plazo de retención de ningún proveedor. Estado
+hoy: **ninguna integración atiende pacientes reales** (sin claves/tokens
+cargados, cero salidas en demo salvo Turnstile `siteverify` con secret,
+ver arriba).
+
+| Proveedor | Función en la plataforma | Datos que podrían llegarle (mínimo) | Datos que nunca deben llegarle | Estado hoy |
+|---|---|---|---|---|
+| **Cloudflare** (Workers, D1, R2, Turnstile, logs) | Hospedaje, base de datos, almacenamiento, anti-bot y logs | Todo lo que la plataforma guarda: contacto y citas, conversaciones, hashes de sesión/contraseña, tokens OAuth cifrados, foto si pasa a R2; a Turnstile solo secret + token (+ `remoteip` si hay IP) | Contraseñas en claro, expedientes/diagnósticos (no existen en la plataforma), secretos fuera de su almacén de secretos | Infraestructura de la demo; sin producción con pacientes reales |
+| **Resend** | Correo transaccional (confirmación/recordatorio) si se activa | Correo destinatario y el contenido mínimo de la plantilla vigente `[PENDIENTE: auditar plantilla final campo por campo]`: servicio, horario, folio y enlace de gestión si la plantilla lo lleva | Expediente/diagnóstico, datos de tarjeta, correo de contacto del consultorio como `from`/`reply_to` (retirado/no usado) | Cuenta abierta, **sin clave ni dominio verificado**, apagado/en prueba |
+| **Meta** (Messenger/Graph) | Canal de mensajes con la página del consultorio | PSID, texto entrante/saliente, marcas de tiempo y presencia de adjunto (nunca su URL); en errores, detalle redactado | Teléfono/correo como destinatario (jamás es PSID), expediente/diagnóstico, adjuntos analizados o enviados a la IA | Sin token de página; solo `page_id` público guardado; falta App Review para público general |
+| **DeepSeek** | Asistente de IA por Messenger si se activa | Texto redactado de la persona e historial filtrado, nombre de pila, contexto operativo (servicio, horario, precio, folio) | Apellidos, correo, teléfono, PSID, token/enlace `/manage/`, expedientes, diagnósticos, datos sensibles, mensajes previos de emergencia/clínicos | Cuenta con saldo, **sin clave cargada, IA apagada** |
+| **Google** (Calendar, espejo opcional) | Bloquear horarios ocupados y copiar citas creadas en la plataforma | `freeBusy`: solo intervalos ocupado/libre; evento espejo: servicio, horario y folio; tokens OAuth cifrados en D1 | Nombre de la paciente, datos clínicos, títulos/descripciones/asistentes de eventos existentes (no se leen ni guardan) | **No conectado**; v1 solo calendario `primary`; falta verificación OAuth que aplique |
+
+Pendientes por proveedor, todos bloqueantes antes de activarlo con
+pacientes reales:
+
+- **Cloudflare:** `[PENDIENTE ABOGADO: DPA/términos aplicables, rol,
+  países/regiones de procesamiento y almacenamiento (Workers/D1/R2/logs),
+  subprocesadores, retención de logs y respaldos, borrado al terminar]`.
+  Operativo: mínimo privilegio y 2FA en la cuenta, secretos por entorno,
+  respaldos de D1 probados con restauración ensayada.
+- **Resend:** `[PENDIENTE ABOGADO: DPA, rol, país de procesamiento,
+  retención de correos/logs y mecanismo de supresión/borrado]`. Operativo:
+  clave por flujo seguro, dominio propio verificado (SPF/DKIM/DMARC),
+  `reply_to` retirado hasta autorización explícita y auditoría de su
+  valor final; pruebas solo a destinatarios autorizados con datos
+  ficticios.
+- **Meta:** `[PENDIENTE ABOGADO: si Meta actúa como encargado, responsable
+  independiente de los datos de su plataforma, o ambos según el dato;
+  qué se declara en el aviso y qué no controla el consultorio]`.
+  Operativo: App Review, ventana de 24 h sin tags inventados, firma
+  fail-closed y escalamiento a persona; no prometer borrado en Meta más
+  allá de lo que Meta permita.
+- **DeepSeek:** `[PENDIENTE ABOGADO: país de procesamiento y transferencia
+  internacional, DPA, retención de prompts/respuestas, si los datos se
+  usan o no para entrenamiento según términos vigentes —no se afirma
+  ninguna de las dos cosas—, y si se requiere consentimiento expreso o
+  aviso específico por tratarse de citas de una especialidad de salud]`.
+  Operativo: la redacción previa reduce pero no elimina el riesgo de que
+  una persona escriba un dato sensible en texto libre; por eso el
+  asistente no debe pedirlo y lo clínico/emergencia se deriva fuera de la
+  IA (911, este chat no es urgencias). Sin cerrar esto, la IA no se
+  enciende con público real aunque haya clave y saldo.
+- **Google:** `[PENDIENTE ABOGADO: rol y términos aplicables a la cuenta
+  que conecte la doctora —personal o institucional—, transferencia y
+  retención]`. Operativo: consentimiento OAuth de la doctora misma
+  (nunca su contraseña), scopes mínimos, tokens cifrados, revocación
+  desde el panel o desde su cuenta, refresco cada 15 min sin prometer
+  anti-choque en tiempo real.
+
+Inventario completo de terceros `[PENDIENTE: cerrar lista antes de
+producción]`: este borrador cubre los cinco proveedores pedidos; si se
+suma cualquier otro (pagos, analítica, monitoreo, mensajería, mapas),
+entra a esta tabla y al aviso **antes** de activarse, no después. Sin
+analítica ni píxeles de marketing sobre datos de pacientes salvo decisión
+expresa y revisión legal previa.
+
+### 3. Datos, finalidades y dato sensible (borrador)
+
+Datos mínimos y finalidad necesaria propuesta; la base legal de cada
+finalidad la confirma el abogado:
+
+| Dato | Fuente | Finalidad necesaria propuesta |
+|---|---|---|
+| Nombre (en Messenger, solo nombre de pila para reservar) | Reserva web / Messenger | Identificar la cita y atender a la persona |
+| Teléfono y/o correo | Reserva web | Confirmación, recordatorios y gestión de la cita por el canal elegido |
+| Servicio, fecha, hora, folio, estado de la cita | Reserva / panel | Agendar, bloquear horario, reagendar/cancelar, seguimiento operativo |
+| PSID y contenido de la conversación | Messenger | Atender la conversación, agendar por ese canal, escalar a persona |
+| Intervalos ocupado/libre y evento espejo | Google `freeBusy` / plataforma | No reservar encima de la agenda existente de la doctora |
+| IP, marcas de tiempo, logs de seguridad/auditoría | Plataforma / Cloudflare | Seguridad, anti-abuso, rate limiting, investigación de incidentes |
+| Cuentas admin (correo, rol, hash de contraseña) | Operador/consultorio | Acceso al panel con mínimo privilegio |
+| Foto y datos públicos de la doctora | La doctora | Página pública del consultorio, solo con consentimiento registrado |
+
+- **Finalidades primarias propuestas:** agendar, confirmar, recordar,
+  reagendar y cancelar citas; atender por Messenger; operar y asegurar la
+  plataforma; cumplir obligaciones que apliquen
+  `[PENDIENTE ABOGADO: enumeración exacta y base de cada una]`.
+- **Finalidades secundarias:** ninguna habilitada en este borrador.
+  Marketing, promociones, encuestas o reutilizar datos para otros
+  consultorios **no** se hacen sin consentimiento separado, específico y
+  revocable, y sin condicionar la cita a aceptarlo
+  `[PENDIENTE ABOGADO: redacción y mecanismo]`.
+- **Dato sensible:** la plataforma no guarda expedientes, notas ni
+  diagnósticos, pero la sola cita con una especialidad (p. ej.
+  ginecología) puede revelar información de salud. Por precaución
+  operativa se trata como dato especialmente protegido (minimización,
+  acceso por rol, nada de eso a DeepSeek más allá del contexto operativo
+  redactado). `[PENDIENTE ABOGADO: determinación legal de sensibilidad y
+  si exige consentimiento expreso y por escrito o su equivalente]`.
+- **Menores y representación:** `[PENDIENTE ABOGADO: quién puede reservar
+  por una menor o por otra persona, qué se pide y qué no, y cómo se
+  acredita sin recabar documentos de más]`. Mientras tanto, no pedir
+  identificaciones ni documentos por Messenger.
+- **Exactitud:** la persona puede corregir sus datos por el canal ARCO o
+  con el consultorio; el personal no debe «completar» datos de pacientes
+  desde redes sociales ni fuentes externas.
+
+### 4. Consentimientos (borrador, por canal)
+
+Reglas propuestas para todos: lenguaje claro en español, sin casillas
+pre-marcadas, sin agrupar finalidades distintas en un solo «acepto», con
+enlace al aviso vigente y opción real de no aceptar lo opcional sin perder
+la cita por un canal humano. La evidencia a guardar por consentimiento
+`[PENDIENTE: implementar/verificar antes de datos reales]`: quién
+(identificador interno, no datos de más), cuándo, canal, texto/versión del
+aviso aceptada y alcance; hoy la reserva exige `consent: true`, pero no
+se afirma que ya exista ese registro completo de evidencia.
+
+| Consentimiento | Momento y forma propuestos | Si no acepta / revoca |
+|---|---|---|
+| Aviso de privacidad y tratamiento para agendar | Reserva web: casilla expresa no pre-marcada + enlace al aviso; Messenger: aviso corto con enlace antes de pedir datos para reservar `[PENDIENTE ABOGADO: texto exacto y si basta el inicio de la conversación para algo]` | No se reserva por ese canal; se ofrece contacto humano por el teléfono público autorizado |
+| Recordatorios por correo y/o Messenger | Elección de canal al reservar; confirmación de la cita distinguida de recordatorios opcionales `[PENDIENTE ABOGADO: cuáles son necesarios y cuáles opcionales]` | Se apagan los opcionales; la cita sigue vigente y gestionable por enlace/panel |
+| Atención con asistente de IA (DeepSeek) | Transparencia desde el primer mensaje: es un asistente automatizado, qué datos se procesan, opción de pasar a una persona `[PENDIENTE ABOGADO: si requiere consentimiento separado/expreso y su texto]` | Escala a persona (`ai_paused`) y la IA no retoma esa conversación como si nada |
+| Espejo Google Calendar | OAuth autorizado personalmente por la doctora en la pantalla oficial de Google; nunca su contraseña | Sin espejo: la plataforma funciona, pero la disponibilidad no se presenta como agenda real |
+| Foto de la doctora | Consentimiento registrado (quién, cuándo, alcance: página pública de su consultorio) antes de publicar | «Quitar foto»/tombstone, iniciales, verificar que no queden copias públicas ni en caché |
+| Marketing (si algún día existe) | Consentimiento separado, específico, no pre-marcado, nunca condición para agendar | Sin marketing; baja inmediata y sin represalias en el servicio |
+
+- **Revocación:** mismo canal o uno igual de fácil que el de otorgamiento;
+  surte efectos hacia adelante y detiene el tratamiento revocable
+  `[PENDIENTE ABOGADO: efectos, excepciones y plazos]`. Revocar
+  recordatorios o IA no cancela la cita por sí solo; cancelar la cita es
+  una acción distinta y se confirma aparte.
+- **Textos cortos de canal** (Messenger, reserva, correo):
+  `[PENDIENTE ABOGADO: redactar y versionar; ningún microcopy de este
+  borrador está aprobado para publicar]`.
+- **Cookies/almacenamiento local y Turnstile:** `[PENDIENTE ABOGADO: qué
+  se declara; la sesión admin usa cookie `HttpOnly`/`Secure`/`SameSite`
+  y el service worker no cachea datos de pacientes, ver medidas arriba]`.
+
+### 5. Derechos ARCO, revocación y limitación (procedimiento borrador)
+
+Estado honesto: **el procedimiento ARCO aún no está operativo** y la
+baja/borrado de una paciente debe implementarse y probarse de punta a
+punta antes de datos reales (bloqueante abajo). La exportación CSV de
+pacientes es operación interna y **no** equivale por sí sola a atender un
+acceso ARCO.
+
+Canales y plazos: `[PENDIENTE ABOGADO: canal oficial, requisitos de la
+solicitud, plazos legales de respuesta y de hacer efectivo el derecho,
+prórrogas y cómo se comunica la negativa o procedencia parcial]`. Como
+meta operativa interna propuesta (no plazo legal): acuse con folio en
+≤2 días hábiles y escalamiento interno si no hay respuesta sustantiva en
+≤10 días hábiles `[PENDIENTE: validar contra el plazo legal que fije el
+abogado; si el legal es menor, manda el legal]`.
+
+Flujo interno propuesto:
+
+1. **Recepción y registro:** folio, fecha/hora, canal, tenant/consultorio
+   y derecho ejercido, sin pedir datos sensibles ni documentos por
+   Messenger. Si llega por un canal no oficial, se orienta al oficial sin
+   ignorar la solicitud `[PENDIENTE ABOGADO: regla exacta]`.
+2. **Verificación de identidad proporcional:** confirmar que quien pide es
+   la titular o su representante con el mínimo dato necesario
+   `[PENDIENTE ABOGADO: método; no pedir INE ni documentos de salud por
+   chat]`. Si no se puede verificar, se explica qué falta sin revelar
+   datos de la cita a terceros.
+3. **Búsqueda por tenant:** citas, contacto, conversaciones,
+   notificaciones, enlace de gestión, evento espejo en Google y registros
+   en encargados (§2), solo del consultorio correspondiente; nunca mezclar
+   tenants ni revelar datos de otra paciente.
+4. **Ejecución según el derecho** (abajo), propagación a encargados en lo
+   que cada uno permita y registro de qué se hizo, cuándo y por quién, sin
+   guardar PII de más en la bitácora.
+5. **Respuesta:** clara, en español, por el canal acordado, indicando qué
+   se entregó/corrigió/borró/limitó y qué se conserva y por qué
+   `[PENDIENTE ABOGADO: supuestos de conservación y redacción]`.
+6. **Queja/escalamiento:** `[PENDIENTE ABOGADO: autoridad, vía y texto que
+   debe ir en el aviso; no se redacta aquí por inferencia]`.
+
+Por derecho:
+
+- **Acceso:** entregar los datos de la titular que trata el consultorio
+  (contacto, citas, conversaciones propias) en formato legible, con
+  explicación de finalidades y encargados. Excluir datos de terceros,
+  secretos, hashes, tokens y notas internas de seguridad
+  `[PENDIENTE ABOGADO: alcance y formato]`.
+- **Rectificación:** corregir nombre, teléfono, correo y datos de cita
+  inexactos; propagar la corrección a recordatorios futuros y al evento
+  espejo si aplica; dejar constancia sin conservar el dato erróneo más de
+  lo necesario.
+- **Cancelación:** tras el bloqueo/espera que fije el abogado, borrar o
+  anonimizar contacto, citas y conversaciones en D1, invalidar el enlace
+  de gestión, borrar el evento espejo y pedir supresión a encargados en
+  lo aplicable. Excepciones posibles (obligación legal/fiscal, auditoría,
+  defensa de reclamaciones, respaldos hasta su ciclo de rotación):
+  `[PENDIENTE ABOGADO: enumerar; ninguna se asume]`. El expediente clínico
+  que el consultorio lleve fuera de la plataforma no lo borra la
+  plataforma y se rige por sus propias reglas
+  `[PENDIENTE ABOGADO: cómo se explica esto sin confundir a la titular]`.
+- **Oposición:** detener el tratamiento opuesto (p. ej. recordatorios
+  opcionales, IA, cualquier finalidad secundaria) sin afectar la cita
+  salvo que el tratamiento sea indispensable para prestarla, lo cual se
+  explica `[PENDIENTE ABOGADO: supuestos]`.
+- **Revocación del consentimiento y limitación de uso/divulgación:**
+  registrar, aplicar hacia adelante, apagar canales/IA según el alcance y
+  confirmar a la titular; listas de exclusión mínimas para no volver a
+  contactar, guardando solo el identificador necesario para respetar la
+  baja `[PENDIENTE ABOGADO: fundamento y retención de esa lista]`.
+
+### 6. Retención y borrado (propuesta para decidir)
+
+Plazos de la tabla = **propuesta de discusión**, no obligación ni
+cumplimiento: los cierra el abogado con el consultorio (y contador para
+lo fiscal) antes de datos reales. Regla general propuesta: conservar solo
+lo necesario para operar el consultorio y cumplir obligaciones que
+apliquen; al vencer, borrar o anonimizar de forma verificable, incluidos
+encargados y respaldos en su ciclo.
+
+| Categoría | Plazo propuesto a validar | Disparador / método |
+|---|---|---|
+| Contacto y citas de paciente | Revisar a los 24 meses de la última cita `[PENDIENTE ABOGADO: plazo final y excepciones]` | Borrado/anonimización en D1; agregados estadísticos sin identificar |
+| Conversaciones Messenger | 12 meses, salvo seguimiento de cita vigente | Borrado del hilo en plataforma; en Meta, lo que Meta permita |
+| Notificaciones y su bitácora | 12 meses | Borrado; conservar solo conteos agregados |
+| Hash de enlace de gestión `/manage/` | Vence 7 días tras el fin de la cita; purgar el hash al vencer el plazo de la cita | Invalidar enlace al cancelar/borrar |
+| Intervalos `external_busy_slots` | Se reemplazan en cada sincronización; se borran al desconectar Google | Ya descrito arriba; sin títulos ni nombres |
+| Tokens OAuth de Google | Hasta desconexión/revocación | Revocar en Google (best-effort) + borrar tokens cifrados locales |
+| Sesiones admin | 7 días absolutos (actual) | Expiración/revocación borrando la fila |
+| Auditoría y logs de seguridad | 12 meses `[PENDIENTE: ajustar a riesgo/obligación]` | Borrado; sin PII ni secretos en claro (pendiente sanitizar `catch` crudos) |
+| Cuentas admin | Mientras la persona trabaje con el consultorio | Desactivar al salir; borrar tras `[PENDIENTE: plazo]` |
+| Suscripción/facturación SaaS | `[PENDIENTE ABOGADO/CONTADOR: plazo fiscal aplicable]` | Sin datos de tarjeta en la plataforma |
+| Solicitudes ARCO y evidencia de consentimiento | `[PENDIENTE ABOGADO: plazo para acreditar cumplimiento]` | Expediente mínimo, acceso restringido |
+| Foto de la doctora | Hasta revocación o fin del servicio | Retirar de página/R2/cachés y verificar iniciales |
+| Respaldos de D1 | Ciclo corto definido `[PENDIENTE: días y rotación]` | El borrado llega al respaldo al rotar; restauración solo para recuperación, re-aplicando borrados `[PENDIENTE: procedimiento]` |
+| Datos demo | Solo ficticios y etiquetados | Nunca mezclar pacientes reales; retirar cuentas demo antes de producción |
+
+- **Legal hold / incidente:** si hay reclamación, investigación o
+  incidente, se suspende el borrado de lo relacionado solo con orden
+  documentada `[PENDIENTE ABOGADO: quién ordena, alcance y aviso]`.
+- **Borrado verificable:** cada corrida de retención/borrado deja conteos
+  agregados (sin PII) y se prueba en entorno de prueba con datos
+  ficticios antes de correr sobre datos reales; la propagación a
+  Cloudflare/Resend/Meta/DeepSeek/Google se limita a lo que cada
+  proveedor permita y eso se declara sin prometer borrado absoluto en
+  terceros.
+- **Incidentes/brechas:** `[PENDIENTE ABOGADO: definición, a quién se
+  avisa, en qué plazo y con qué contenido, según la normativa vigente]`.
+  Operativo ya previsto: plan de incidentes, mínimo privilegio, 2FA en
+  Cloudflare/GitHub/Meta y respaldos probados.
+
+### 7. Checklist de decisiones para el abogado (bloqueante)
+
+1. Identidad legal, RFC y domicilio del responsable por tenant y del
+   operador SaaS; cédula profesional con documento fuente.
+2. Rol responsable/encargado por tratamiento (§1) y contrato de encargado
+   con cada consultorio, incluido acceso `superadmin`.
+3. Determinación de dato sensible por especialidad y tipo de
+   consentimiento exigido; menores/representación.
+4. Aviso de privacidad integral (y simplificado si aplica), finalidades
+   primarias/secundarias, textos de canal y evidencia de consentimiento.
+5. Por proveedor (Cloudflare, Resend, Meta, DeepSeek, Google): rol, DPA,
+   transferencia internacional, retención, entrenamiento (DeepSeek),
+   borrado y qué se declara en el aviso.
+6. Canal, requisitos y plazos ARCO/revocación/limitación, supuestos de
+   negativa/conservación y vía de queja.
+7. Plazos finales de retención (§6), incluidos fiscal, auditoría,
+   respaldos y evidencia ARCO/consentimiento.
+8. Incidentes/brechas: notificación, plazos y contenido.
+9. Términos del SaaS, suscripción/pagos y qué pasa con los datos al
+   terminar el servicio de un consultorio (devolución/borrado).
+10. Foto/imagen de la doctora y datos públicos del consultorio: alcance
+    del consentimiento y revocación.
 
 ## Plantilla de aviso de privacidad (PENDIENTE de revisión profesional)
 
@@ -694,14 +1009,61 @@ reservar encima de ellas, sin importar su contenido:
 > exactas, transferencias (Meta, Resend, DeepSeek, Cloudflare, Google si se
 > activa el espejo), plazos y mecanismo ARCO, validados por un profesional.
 > No publicar como aviso definitivo ni usarlo para captar pacientes reales
-> hasta completar esa revisión.
+> hasta completar esa revisión. Cada `[PENDIENTE ABOGADO: …]` dentro de la
+> plantilla es un hueco a cerrar con documento fuente; no se rellena con
+> el nombre comercial, la dirección pública ni el correo de contacto sin
+> validación expresa.
 
-> [NOMBRE DEL CONSULTORIO], con domicilio en [DOMICILIO], es responsable del
-> tratamiento de tus datos personales (nombre, teléfono, correo y datos de
-> tu cita) para agendar, confirmar y dar seguimiento a tus citas. No
-> recabamos expedientes clínicos por esta plataforma. Puedes ejercer tus
-> derechos de acceso, rectificación, cancelación y oposición escribiendo a
-> [CORREO]. Al reservar aceptas este aviso. [COMPLETAR Y VALIDAR]
+> **Aviso de privacidad [BORRADOR — PENDIENTE ABOGADO, NO PUBLICAR]**
+>
+> **Responsable.** [PENDIENTE ABOGADO: nombre o razón social exacta del
+> consultorio], con domicilio en [PENDIENTE ABOGADO: domicilio], es
+> responsable del tratamiento de tus datos personales. [PENDIENTE ABOGADO:
+> RFC y demás datos de identidad que deban incluirse; no constan.] La
+> plataforma de citas es operada por [PENDIENTE ABOGADO: identidad del
+> operador y su rol] por cuenta del consultorio.
+>
+> **Datos que tratamos.** Nombre, teléfono y/o correo, servicio, fecha y
+> hora de tu cita, folio y estado de la cita y, si nos escribes por
+> Messenger, tu identificador de esa plataforma y el contenido de la
+> conversación. No recabamos expedientes clínicos, diagnósticos ni datos
+> de tarjeta por esta plataforma. [PENDIENTE ABOGADO: declaración sobre
+> datos sensibles por la especialidad de la cita y consentimiento
+> requerido.]
+>
+> **Finalidades.** Agendar, confirmar, recordar, reagendar y cancelar tu
+> cita, atenderte por los canales que elijas, operar y asegurar la
+> plataforma y cumplir las obligaciones que apliquen. [PENDIENTE ABOGADO:
+> enumeración exacta y distinción primaria/secundaria.] No usamos tus
+> datos para marketing sin tu consentimiento separado; negarte a
+> finalidades opcionales no te impide agendar por un canal humano.
+>
+> **Encargados y transferencias.** Para operar la plataforma intervienen,
+> según el canal que uses: Cloudflare (hospedaje, base de datos y
+> anti-bot), Resend (correo, si eliges ese canal), Meta (Messenger, si nos
+> escribes por ahí), DeepSeek (asistente automatizado, si está activo y
+> te atiende) y Google (calendario de la doctora, si el espejo está
+> conectado; solo intervalos ocupado/libre y una copia de tu cita con
+> servicio, horario y folio, sin tu nombre). [PENDIENTE ABOGADO: rol de
+> cada uno, transferencias nacionales/internacionales, fundamento y si se
+> requiere tu consentimiento.] Al asistente automatizado no le enviamos tu
+> correo, teléfono, apellidos ni datos clínicos; puedes pedir pasar a una
+> persona en cualquier momento. Este chat no es un servicio de urgencias:
+> en una emergencia llama al 911.
+>
+> **Derechos ARCO y revocación.** Puedes ejercer tus derechos de acceso,
+> rectificación, cancelación y oposición, revocar tu consentimiento y
+> limitar el uso o divulgación de tus datos escribiendo a [PENDIENTE
+> ABOGADO: canal oficial, requisitos y plazos]. [PENDIENTE ABOGADO: vía de
+> queja ante la autoridad y texto aplicable.]
+>
+> **Retención.** Conservamos tus datos solo el tiempo necesario para las
+> finalidades anteriores y las obligaciones que apliquen. [PENDIENTE
+> ABOGADO: plazos por categoría según §6 validada.]
+>
+> **Cambios a este aviso.** [PENDIENTE ABOGADO: cómo y dónde se comunican
+> los cambios y desde cuándo surten efectos.] Versión: [PENDIENTE: número
+> y fecha, solo al aprobarse].
 
 ## Pendientes antes de datos reales (bloqueantes)
 

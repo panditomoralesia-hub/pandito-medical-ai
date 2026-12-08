@@ -8,17 +8,27 @@ export const cx = (...p: (string | false | null | undefined)[]) => p.filter(Bool
 type BtnVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger' | 'gold';
 type BtnSize = 'sm' | 'md' | 'lg';
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> { variant?: BtnVariant; size?: BtnSize; loading?: boolean }
-// min-h/min-w 44px en todo botón (meta interna 2.5.8; también icon-only) y
-// foco del outline global de index.css (3px var(--site-primary-strong),
-// fallback #8a4b58) + halo ring suave en el primary del sitio. El halo al
-// 25% es decorativo: el indicador AA (≥3:1, en la práctica ≥4.5:1 contra
-// blanco/soft por la variante -strong) es el outline. Sin --site-* (admin,
-// ManageView) el fallback es el rosa palo del flyer, idéntico a antes.
-// motion-safe en transición/escala/spinner de esta primitiva: el
+// min-h/min-w 44px en todo botón (meta interna 2.5.8; también icon-only).
+// A 320px la etiqueta ENVUELVE y el alto crece (antes whitespace-nowrap +
+// alto fijo cortaban textos largos junto a otro botón, p. ej. «Atrás» +
+// «Anotarme en lista de espera»): max-w-full + min-w-0 en hijos para que
+// un flex padre pueda encogerlo, overflow-wrap:anywhere para palabras sin
+// espacios (correos/códigos) y padding/gap menores en móvil (btnSize).
+// Foco propio y explícito, sin depender solo del outline global: outline
+// 3px primary-strong (≥4.5:1 contra blanco/soft por construcción;
+// fallback #8a4b58) con halo blanco interior — sobre superficies oscuras
+// de la pública (CTA en gradiente, footer) el outline contrasta contra el
+// halo y no se funde con el fondo; el anillo exterior al 35% es refuerzo
+// decorativo. En oscuro outline #e0aeb6 (9.64:1 sobre #171210) con halo
+// oscuro, mismo criterio que index.css. forced-colors: outline Highlight
+// y borde ButtonText (fondos/sombras desaparecen en alto contraste).
+// motion-safe en transición/lift/escala/spinner de esta primitiva: el
 // reduced-motion no debe depender solo de la regla global de index.css.
-// forced-colors: sin borde, primary/ghost/secondary perdían su contorno
-// en alto contraste de Windows (fondos y sombras desaparecen ahí).
-const btnBase = 'inline-flex min-h-11 min-w-11 items-center justify-center gap-2 font-medium rounded-full motion-safe:transition-all motion-safe:duration-200 focus-visible:ring-4 focus-visible:ring-[color-mix(in_srgb,var(--site-primary,#b76e79)_25%,transparent)] disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap forced-colors:border forced-colors:border-[ButtonText]';
+const btnFocus = 'focus-visible:outline-solid focus-visible:[outline-width:3px] focus-visible:outline-offset-2 focus-visible:outline-[var(--site-primary-strong,#8a4b58)] focus-visible:shadow-[0_0_0_2px_rgb(255_255_255/.9),0_0_0_7px_color-mix(in_srgb,var(--site-primary,#b76e79)_35%,transparent)] dark:focus-visible:outline-[#e0aeb6] dark:focus-visible:shadow-[0_0_0_2px_rgb(23_18_16/.9),0_0_0_7px_rgb(224_174_182/.35)] forced-colors:focus-visible:outline-[Highlight]';
+const btnBase = cx(
+  'inline-flex min-h-11 min-w-11 max-w-full touch-manipulation select-none items-center justify-center gap-1.5 whitespace-normal rounded-full text-center font-medium leading-snug text-balance [overflow-wrap:anywhere] [-webkit-tap-highlight-color:transparent] [&>*]:min-w-0 [&>svg]:shrink-0 [&>svg]:motion-safe:transition-transform [&>svg]:motion-safe:duration-200 motion-safe:transition-[background-color,border-color,color,box-shadow,opacity,transform] motion-safe:duration-200 motion-safe:ease-out disabled:pointer-events-none disabled:opacity-50 forced-colors:border forced-colors:border-[ButtonText] sm:gap-2',
+  btnFocus,
+);
 const btnVar: Record<BtnVariant, string> = {
   // Gradiente en colores del sitio (antes fijo rosa→lila aunque el tenant
   // cambiara su paleta; solo lo corregía el override .site-btn de la
@@ -30,7 +40,8 @@ const btnVar: Record<BtnVariant, string> = {
   // (blanco encima 4.76/5.53:1); hover oscurece cada stop al 88% con
   // negro, como .site-btn:hover (fallback 5.83/6.71:1).
   primary: 'bg-gradient-to-r from-[var(--site-primary-strong,#a55e6a)] to-[var(--site-accent-strong,#7a5aa0)] text-white shadow-[0_10px_24px_-10px_color-mix(in_srgb,var(--site-primary,#b76e79)_55%,transparent)] hover:from-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_88%,#000)] hover:to-[color-mix(in_srgb,var(--site-accent-strong,#7a5aa0)_88%,#000)] hover:shadow-[0_14px_30px_-10px_color-mix(in_srgb,var(--site-primary,#b76e79)_60%,transparent)]',
-  gold: 'bg-gold-soft text-[#3a2c14] shadow-md shadow-gold-soft/30 hover:bg-[#d8ba82]',
+  // Texto oscuro sobre dorado: 5.99:1 en reposo, 7.27:1 en hover (AA).
+  gold: 'bg-gold-soft text-[#3a2c14] shadow-md shadow-gold-soft/30 hover:bg-[#d8ba82] hover:shadow-lg hover:shadow-gold-soft/40',
   // Secondary también sigue al sitio: fondo soft + texto primary-strong
   // (≥4.5:1 contra soft por construcción; fallback blush/#7c4350 = 6.04:1,
   // idéntico a antes). Hover aclara el fondo hacia blanco: el brightness
@@ -38,7 +49,7 @@ const btnVar: Record<BtnVariant, string> = {
   // 4.5:1 el cociente caía bajo AA en hover; aclarar solo el fondo lo
   // sube siempre. En oscuro manda dark:hover (fondo white/15, texto
   // rose-100 ≈10:1).
-  secondary: 'bg-[var(--site-soft,#f3e2e0)] text-[var(--site-primary-strong,#7c4350)] hover:bg-[color-mix(in_srgb,var(--site-soft,#f3e2e0)_85%,#fff)] dark:bg-white/10 dark:text-rose-100 dark:hover:bg-white/15',
+  secondary: 'bg-[var(--site-soft,#f3e2e0)] text-[var(--site-primary-strong,#7c4350)] hover:bg-[color-mix(in_srgb,var(--site-soft,#f3e2e0)_85%,#fff)] hover:shadow-sm dark:bg-white/10 dark:text-rose-100 dark:hover:bg-white/15',
   // Outline en colores del sitio. Texto primary-strong (≥4.5:1 contra
   // blanco y contra soft, y el hover es soft al 60% sobre fondo claro,
   // aún más claro que soft). Borde: misma fórmula que el borde en reposo
@@ -47,16 +58,26 @@ const btnVar: Record<BtnVariant, string> = {
   // oscuro rose-200/50 ≈3.6:1 contra tarjeta y 4.1:1 contra el fondo
   // del admin (antes rose-300/30 ≈2:1). Los overrides inline/
   // site-btn-outline de la pública siguen ganando donde se usan.
-  outline: 'border border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] text-[var(--site-primary-strong,#8a4b58)] bg-white/60 hover:bg-[color-mix(in_srgb,var(--site-soft,#f3e2e0)_60%,transparent)] dark:bg-transparent dark:text-rose-200 dark:border-rose-200/50 dark:hover:bg-white/10',
+  outline: 'border border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] text-[var(--site-primary-strong,#8a4b58)] bg-white/60 hover:bg-[color-mix(in_srgb,var(--site-soft,#f3e2e0)_60%,transparent)] hover:shadow-sm dark:bg-transparent dark:text-rose-200 dark:border-rose-200/50 dark:hover:bg-white/10',
   // Hover ghost en el soft del sitio (fallback blush #f3e2e0 al 70%, como
   // antes): soft se aclara hasta AA contra la tinta y al 70% sobre fondo
   // claro queda aún más claro, así que hover:text-ink sigue ≥4.5:1.
-  ghost: 'text-ink/70 hover:bg-[color-mix(in_srgb,var(--site-soft,#f3e2e0)_70%,transparent)] hover:text-ink dark:text-white/70 dark:hover:bg-white/10 dark:hover:text-white',
-  danger: 'bg-red-600 text-white hover:bg-red-700 shadow-md shadow-red-600/20',
+  // Reposo ink/75 (≥5.9:1 sobre blanco/crema/beige/blush; ink/70 ya era
+  // AA, el margen cubre superficies tintadas) y white/75 en oscuro.
+  ghost: 'text-ink/75 hover:bg-[color-mix(in_srgb,var(--site-soft,#f3e2e0)_70%,transparent)] hover:text-ink dark:text-white/75 dark:hover:bg-white/10 dark:hover:text-white',
+  // Blanco sobre red-600 = 4.83:1, sobre red-700 (hover) = 6.47:1 (AA).
+  danger: 'bg-red-600 text-white shadow-md shadow-red-600/20 hover:bg-red-700 hover:shadow-lg hover:shadow-red-600/25',
 };
 // sm = 44px (antes h-9/36px): las acciones de paciente y del admin cumplen
 // la meta táctil ≥44px de docs/PWA.md §3 sin cambiar la API de tamaños.
-const btnSize: Record<BtnSize, string> = { sm: 'h-11 px-4 text-sm', md: 'h-11 px-6 text-[15px]', lg: 'h-[52px] px-8 text-base' };
+// min-h + py (no alto fijo): si la etiqueta envuelve a 320px el botón crece
+// en vez de recortar el texto. Padding lateral menor en móvil y el de
+// siempre desde sm: a 320px cada px cuenta para que quepa la etiqueta.
+const btnSize: Record<BtnSize, string> = {
+  sm: 'min-h-11 px-3.5 py-2 text-sm sm:px-4',
+  md: 'min-h-11 px-4 py-2.5 text-[15px] sm:px-6',
+  lg: 'min-h-[52px] px-4 py-3 text-base sm:px-8',
+};
 export function Button({ variant = 'primary', size = 'md', loading, className, children, disabled, type = 'button', onClick, onFocus, onBlur, ...rest }: ButtonProps) {
   // loading NO usa disabled: deshabilitar el botón enfocado tira el foco
   // a <body> (la persona con teclado/lector pierde su lugar a media
@@ -85,7 +106,9 @@ export function Button({ variant = 'primary', size = 'md', loading, className, c
     className={cx(btnBase, btnVar[variant], btnSize[size],
       loading ? 'cursor-wait opacity-50'
         : bloqueado ? 'cursor-not-allowed opacity-50'
-        : 'cursor-pointer motion-safe:active:scale-[.98]', className)}
+        // Microinteracción sutil solo en estado accionable: lift de 1px e
+        // icono +5% en hover, presión al 98% en active; todo motion-safe.
+        : 'cursor-pointer motion-safe:hover:-translate-y-px motion-safe:hover:[&>svg]:scale-105 motion-safe:active:translate-y-0 motion-safe:active:scale-[.98]', className)}
     disabled={disabled && !retenerFoco} aria-disabled={bloqueado || undefined} aria-busy={loading || undefined}
     onFocus={(e) => { setEnfocado(true); onFocus?.(e); }}
     onBlur={(e) => { setEnfocado(false); setRetenerFoco(false); onBlur?.(e); }}
@@ -345,10 +368,11 @@ export function Modal({ open, onClose, title, children, wide }: { open: boolean;
         {title ? <h2 id={titleId} className="font-serif text-2xl leading-tight">{title}</h2> : <span />}
         {/* Cierre en colores del sitio: fondo soft (fallback blush) e icono
             primary-strong (fallback #8a4b58 = 5.19:1 sobre blush, ≥4.5:1
-            sobre soft por construcción de -strong); mismo halo de foco que
-            Button. dark:hover explícito: sin él, hover ganaba al dark:bg y
-            dejaba la X blanca sobre fondo claro en tema oscuro. */}
-        <button type="button" onClick={onClose} aria-label="Cerrar ventana" className="grid size-11 shrink-0 cursor-pointer place-items-center rounded-full bg-[color-mix(in_srgb,var(--site-soft,#f3e2e0)_70%,transparent)] text-[var(--site-primary-strong,#8a4b58)] motion-safe:transition hover:bg-[var(--site-soft,#f3e2e0)] focus-visible:ring-4 focus-visible:ring-[color-mix(in_srgb,var(--site-primary,#b76e79)_25%,transparent)] dark:bg-white/10 dark:text-white dark:hover:bg-white/20 forced-colors:border forced-colors:border-[ButtonText]"><X className="size-5" aria-hidden /></button>
+            sobre soft por construcción de -strong); mismo foco explícito
+            que Button (btnFocus). dark:hover explícito: sin él, hover
+            ganaba al dark:bg y dejaba la X blanca sobre fondo claro en
+            tema oscuro. */}
+        <button type="button" onClick={onClose} aria-label="Cerrar ventana" className={cx('grid size-11 shrink-0 cursor-pointer touch-manipulation select-none place-items-center rounded-full bg-[color-mix(in_srgb,var(--site-soft,#f3e2e0)_70%,transparent)] text-[var(--site-primary-strong,#8a4b58)] [-webkit-tap-highlight-color:transparent] motion-safe:transition-[background-color,color,box-shadow,transform] motion-safe:duration-200 motion-safe:ease-out hover:bg-[var(--site-soft,#f3e2e0)] motion-safe:hover:scale-105 motion-safe:active:scale-95 dark:bg-white/10 dark:text-white dark:hover:bg-white/20 forced-colors:border forced-colors:border-[ButtonText]', btnFocus)}><X className="size-5" aria-hidden /></button>
       </div>
       {children}
     </div>

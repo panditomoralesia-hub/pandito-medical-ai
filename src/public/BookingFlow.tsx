@@ -39,6 +39,18 @@ function newIdempotencyKey(): string {
 // (ui.tsx, misma fórmula rosa palo/lila con fallbacks del flyer); solo el
 // outline va inline para conservar el acento lila frente al outline rosa
 // de ui, con borde accent-strong de contraste suficiente.
+// Botón principal móvil: el Button compartido trae whitespace-nowrap y
+// alto fijo, y a 320px etiquetas como «Anotarme en lista de espera»
+// junto a «Atrás» se cortaban. Inline gana a las utilidades: texto que
+// envuelve, alto que crece y meta táctil grande (56px).
+const WRAP_BTN: CSSProperties = { whiteSpace: 'normal', height: 'auto', minHeight: 56, lineHeight: 1.2, overflowWrap: 'anywhere' };
+const BACK_BTN: CSSProperties = { whiteSpace: 'normal', height: 'auto', minHeight: 56, paddingInline: 14, lineHeight: 1.2 };
+const CONTACT_LINK = 'inline-flex min-h-11 max-w-full items-center justify-center rounded-full border border-[var(--site-accent,#9b7ebd)] px-3 text-center font-semibold text-[var(--site-accent-strong,#6d4c8f)] [overflow-wrap:anywhere] sm:px-4';
+// Filas etiqueta/valor: a 320px se apilan (valor bajo etiqueta) en vez
+// de apretarse en dos columnas que cortan nombres/direcciones largas.
+const SUMMARY_ROW = 'flex flex-col gap-0.5 min-[420px]:flex-row min-[420px]:items-start min-[420px]:justify-between min-[420px]:gap-4';
+const SUMMARY_LABEL = 'shrink-0 text-sm text-ink/65';
+const SUMMARY_VALUE = 'min-w-0 font-medium [overflow-wrap:anywhere] min-[420px]:text-right';
 const SITE_BTN_OUTLINE: CSSProperties = {
   // Borde accent-strong pleno: ≥4.5:1 (el accent al 55% daba ~1.9:1).
   borderColor: 'var(--site-accent-strong, #7a5aa0)',
@@ -95,6 +107,12 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
   const confirmInFlight = useRef(false);
   const waitlistInFlight = useRef(false);
   const [copied, setCopied] = useState(false);
+  // Foco al encabezado en cada cambio de paso (no al montar: ahí manda
+  // el título del modal). Sin esto, al desmontarse el botón «Continuar»
+  // el foco caía a <body> detrás del aria-modal y el lector perdía el
+  // paso nuevo; de paso la vista sube al inicio del paso.
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const firstRenderRef = useRef(true);
   const [waitlistMode, setWaitlistMode] = useState(false);
   const [waitlistSent, setWaitlistSent] = useState(false);
   const [waitlistSubmitting, setWaitlistSubmitting] = useState(false);
@@ -123,11 +141,20 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
       <p className="text-sm text-red-700" role="alert">No pudimos cargar la verificación de seguridad. Revisa tu conexión e inténtalo de nuevo.{(site.phone || site.email) && <> Si sigue fallando, agenda directamente
         {site.phone && <> al <a className="font-semibold underline" href={phoneHref(site.phone)}>{site.phone}</a></>}
         {site.email && <> o a <a className="break-all font-semibold underline" href={`mailto:${site.email}`}>{site.email}</a></>}.</>}</p>
-      <Button type="button" variant="outline" className="hover:brightness-95" style={SITE_BTN_OUTLINE}
+      <Button type="button" variant="outline" size="lg" className="w-full hover:brightness-95 sm:w-auto" style={{ ...SITE_BTN_OUTLINE, ...WRAP_BTN }}
         onClick={() => { setTurnstileWidgetError(false); resetTurnstile(); }}>Reintentar verificación</Button>
     </div>}
   </div> : null;
 
+  // Honestidad de confirmación: sin availabilityDemo=false explícito
+  // (espejo conectado) todo se trata como demo y no se promete ningún
+  // mensaje real. Con espejo, tampoco se garantiza entrega: solo se
+  // afirma que la preferencia de avisos quedó registrada y que el
+  // código en pantalla es la constancia.
+  const demoAvailability = availabilityDemo !== false;
+  const channelLabel = channel === 'email' ? 'correo electrónico'
+    : channel === 'messenger' ? 'Messenger (solo si ya escribiste a la página del consultorio)'
+    : 'correo electrónico y Messenger (Messenger solo si ya escribiste a la página del consultorio)';
   const service = site.services.find(s => s.id === serviceId);
   const clinic = site.clinics.find(c => c.id === clinicId);
   const doctor = site.doctors.find(d => d.id === doctorId);
@@ -165,21 +192,32 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
   }, [serviceId, clinicId, doctorId, date, site.tenantSlug]);
 
   useEffect(() => { if (step === 2) void loadSlots(); }, [step, loadSlots]);
+  useEffect(() => {
+    if (firstRenderRef.current) { firstRenderRef.current = false; return; }
+    headingRef.current?.focus();
+  }, [step, result, waitlistSent]);
 
-  function validateData(): boolean {
+  function validateData(focusFirst = false): boolean {
     const e: Record<string, string> = {};
     if (fullName.trim().length < 3) e.fullName = 'Escribe tu nombre completo.';
     if (phone.replace(/\D/g, '').length < 10) e.phone = 'Escribe un teléfono válido de 10 dígitos.';
-    if (channel !== 'messenger' && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())) e.email = 'Escribe un correo válido, para tu comprobante.';
+    if (channel !== 'messenger' && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())) e.email = 'Escribe un correo válido para registrar tu preferencia de avisos.';
     else if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())) e.email = 'Ese correo no se ve válido; corrígelo o déjalo vacío.';
     if (!consent) e.consent = 'Necesitamos tu consentimiento para gestionar tu cita.';
-    setErrors(e); return Object.keys(e).length === 0;
+    setErrors(e);
+    if (focusFirst && Object.keys(e).length) {
+      const ids: Record<string, string> = { fullName: 'bk-name', phone: 'bk-phone', 'email': 'bk-email', consent: 'bk-consent' };
+      const first = ['fullName', 'phone', 'email', 'consent'].find(k => e[k]);
+      // rAF: si venimos del paso 4, el campo aún no está montado.
+      if (first) requestAnimationFrame(() => document.getElementById(ids[first])?.focus());
+    }
+    return Object.keys(e).length === 0;
   }
 
   async function confirm() {
     if (submitting || confirmInFlight.current) return; // doble toque no debe disparar dos creaciones
     if (!slot) { setSubmitError('Todavía no elegiste horario. Elige uno o anótate en la lista de espera.'); setStep(2); return; }
-    if (!validateData()) { setStep(3); return; }
+    if (!validateData(true)) { setStep(3); return; }
     if (turnstileMisconfigured) { setSubmitError('La reserva en línea está pausada por una configuración de seguridad incompleta. Contáctanos directamente para agendar.'); return; }
     if (turnstileGate) { setSubmitError('Completa la verificación de seguridad para confirmar tu cita.'); return; }
     const payload = {
@@ -225,7 +263,7 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
 
   function startWaitlist() { setWaitlistMode(true); setWaitlistSent(false); setErrors({}); setSubmitError(''); setStep(3); }
   async function joinWaitlist() {
-    if (waitlistSubmitting || waitlistInFlight.current || !validateData()) return;
+    if (waitlistSubmitting || waitlistInFlight.current || !validateData(true)) return;
     if (turnstileMisconfigured) { setSubmitError('La lista de espera en línea está pausada por una configuración de seguridad incompleta. Contáctanos directamente.'); return; }
     if (turnstileGate) { setSubmitError('Completa la verificación de seguridad para anotarte en la lista de espera.'); return; }
     waitlistInFlight.current = true;
@@ -246,22 +284,24 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
   if (apiDown) return <div className="space-y-4">
     <Alert tone="info"><strong>Agenda no disponible por el momento.</strong> El servicio de citas no respondió, así que no podemos tomar reservas ni lista de espera en línea ahorita. Inténtalo de nuevo en unos minutos{(site.phone || site.whatsapp || site.email) ? ' o contacta directamente al consultorio' : ''}.</Alert>
     {(site.phone || site.whatsapp || site.email) && <p className="flex flex-wrap justify-center gap-2 text-sm">
-      {site.phone && <a className="inline-flex min-h-11 items-center rounded-full border border-[var(--site-accent,#9b7ebd)] px-4 font-semibold text-[var(--site-accent-strong,#6d4c8f)]" href={phoneHref(site.phone)}>Llamar {site.phone}</a>}
-      {site.whatsapp && <a className="inline-flex min-h-11 items-center rounded-full border border-[var(--site-accent,#9b7ebd)] px-4 font-semibold text-[var(--site-accent-strong,#6d4c8f)]" href={whatsappHref(site.whatsapp)} target="_blank" rel="noreferrer">WhatsApp {site.whatsapp}</a>}
-      {site.email && <a className="inline-flex min-h-11 items-center break-all rounded-full border border-[var(--site-accent,#9b7ebd)] px-4 font-semibold text-[var(--site-accent-strong,#6d4c8f)]" href={`mailto:${site.email}`}>{site.email}</a>}
+      {site.phone && <a className={CONTACT_LINK} href={phoneHref(site.phone)}>Llamar {site.phone}</a>}
+      {site.whatsapp && <a className={CONTACT_LINK} href={whatsappHref(site.whatsapp)} target="_blank" rel="noreferrer">WhatsApp {site.whatsapp}</a>}
+      {site.email && <a className={CONTACT_LINK} href={`mailto:${site.email}`}>{site.email}</a>}
     </p>}
-    <Button className="w-full hover:brightness-95" onClick={onClose}>Entendido</Button>
+    <Button size="lg" className="w-full hover:brightness-95" style={WRAP_BTN} onClick={onClose}>Entendido</Button>
   </div>;
 
   if (waitlistSent) return <div className="text-center">
     <span className="mx-auto mb-4 grid size-16 place-items-center rounded-full bg-emerald-100 text-emerald-700"><Check className="size-8" /></span>
-    <h3 className="font-serif text-3xl">¡Quedaste en lista de espera!</h3>
-    <p className="mx-auto mt-2 max-w-md text-ink/65">Te anotamos para <strong>{service?.name ?? 'tu servicio'}</strong> el <span className="capitalize">{days.find(d => d.date === date)?.label ?? date}</span>. Tu registro quedó guardado: si se libera un lugar, el consultorio puede contactarte por {channel === 'messenger' ? 'Messenger (solo si ya escribiste a la página del consultorio)' : channel === 'both' ? 'correo electrónico o Messenger (Messenger solo si ya escribiste a la página del consultorio)' : 'correo electrónico'} para ofrecerte el horario. En esta demo el aviso no es automático ni está garantizado. Esto todavía no es una cita confirmada.</p>
-    <div className="mt-6 flex flex-wrap justify-center gap-3">
-      <Button variant="outline" className="hover:brightness-95" style={SITE_BTN_OUTLINE} onClick={() => { setWaitlistSent(false); setWaitlistMode(false); setStep(2); }}>Ver otras fechas</Button>
-      <Button className="hover:brightness-95" onClick={onClose}>Cerrar</Button>
+    <h3 ref={headingRef} tabIndex={-1} className="font-serif text-3xl [overflow-wrap:anywhere] focus:outline-none">¡Quedaste en lista de espera!</h3>
+    <p className="mx-auto mt-2 max-w-md text-ink/65">Te anotamos para <strong>{service?.name ?? 'tu servicio'}</strong> el <span className="capitalize">{days.find(d => d.date === date)?.label ?? date}</span>. Tu registro quedó guardado y tu preferencia de contacto es {channelLabel}: si se libera un lugar, el consultorio puede contactarte para ofrecerte el horario. {demoAvailability
+      ? 'En esta demo el aviso no es automático ni está garantizado, y no se envió ningún mensaje real todavía.'
+      : 'El aviso no es automático ni está garantizado, así que vale la pena revisar otras fechas si te urge.'} Esto todavía no es una cita confirmada.</p>
+    <div className="mt-6 flex flex-col justify-center gap-3 min-[480px]:flex-row">
+      <Button variant="outline" size="lg" className="hover:brightness-95" style={{ ...SITE_BTN_OUTLINE, ...WRAP_BTN }} onClick={() => { setWaitlistSent(false); setWaitlistMode(false); setStep(2); }}>Ver otras fechas</Button>
+      <Button size="lg" className="hover:brightness-95" style={WRAP_BTN} onClick={onClose}>Cerrar</Button>
     </div>
-    <p className="mt-4 text-xs text-ink/65">DEMO — plataforma en demostración. No se envió ningún mensaje real todavía.</p>
+    {demoAvailability && <p className="mt-4 text-xs text-ink/65">DEMO — plataforma en demostración.</p>}
   </div>;
 
   if (result) {
@@ -279,20 +319,24 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
     const replay = result.idempotentReplay === true;
     return <div className="text-center">
       <span className="mx-auto mb-4 grid size-16 place-items-center rounded-full bg-emerald-100 text-emerald-700"><PartyPopper className="size-8" /></span>
-      <h3 className="font-serif text-3xl">{replay ? 'Tu cita ya estaba agendada' : '¡Tu cita quedó agendada!'}</h3>
-      <p className="mt-2 text-ink/65">{replay
+      <h3 ref={headingRef} tabIndex={-1} className="font-serif text-3xl [overflow-wrap:anywhere] focus:outline-none">{replay
+        ? (demoAvailability ? 'Tu registro ya estaba guardado' : 'Tu cita ya estaba agendada')
+        : (demoAvailability ? '¡Listo! Tu cita quedó registrada' : '¡Tu cita quedó agendada!')}</h3>
+      <p className="mx-auto mt-2 max-w-md text-ink/65">{replay
         ? 'Detectamos que este mismo intento ya había creado tu cita, así que no se duplicó. Este es tu folio:'
-        : 'Guarda tu código y tu enlace seguro. Con ese enlace puedes ver, cancelar o reagendar tu cita cuando quieras.'}</p>
-      <div className="mx-auto mt-6 max-w-md space-y-3 rounded-3xl border border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white p-6 text-left shadow-sm">
-        <div className="flex items-center justify-between"><span className="text-sm text-ink/65">Código de cita</span><Badge tone="gold" className="text-sm">{result.appointment.code || result.appointment.id.slice(0, 8).toUpperCase()}</Badge></div>
-        <div className="flex items-center justify-between gap-4"><span className="text-sm text-ink/65">Servicio</span><span className="text-right font-medium">{result.appointment.serviceName || service?.name}</span></div>
-        {fullName.trim() && <div className="flex items-center justify-between gap-4"><span className="text-sm text-ink/65">Paciente</span><span className="text-right font-medium">{fullName.trim()}</span></div>}
-        {clinic?.name && <div className="flex items-center justify-between gap-4"><span className="text-sm text-ink/65">Consultorio</span><span className="text-right font-medium">{clinic.name}</span></div>}
-        <div className="flex items-center justify-between gap-4"><span className="text-sm text-ink/65">Fecha y hora</span><span className="text-right font-medium capitalize">{fmtDateTime(result.appointment.startAt)}{result.appointment.endAt ? ` a ${fmtTime(result.appointment.endAt)}` : ''}</span></div>
-        <div className="flex items-center justify-between"><span className="text-sm text-ink/65">Estado</span><Badge tone="green">{STATUS_LABEL[result.appointment.status] ?? result.appointment.status}</Badge></div>
-        {service?.showPrice && fmtMoney(result.appointment.priceCents || service.priceCents) && <div className="flex items-center justify-between gap-4"><span className="text-sm text-ink/65">Precio</span><span className="text-right font-medium">{fmtMoney(result.appointment.priceCents || service.priceCents)} MXN · precio permanente</span></div>}
-        {(doctor?.name || site.doctorName) && <div className="flex items-center justify-between gap-4"><span className="text-sm text-ink/65">Doctora</span><span className="text-right font-medium">{doctor?.name || site.doctorName}</span></div>}
-        {site.address && <div className="flex items-start justify-between gap-4"><span className="flex items-center gap-1 text-sm text-ink/65"><MapPin className="size-4 text-[var(--site-accent-strong,#7a5aa0)]" />Dirección</span><span className="text-right font-medium">{site.address}</span></div>}
+        : demoAvailability
+          ? 'Qué bueno que te animaste. Guarda tu código: como es una demo, tu horario queda sujeto a confirmación del consultorio.'
+          : 'Qué bueno que te animaste. Guarda tu código y tu enlace seguro; con ese enlace puedes ver, cancelar o reagendar tu cita.'}</p>
+      <div className="mx-auto mt-6 max-w-md space-y-3 rounded-3xl border border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white p-5 text-left shadow-sm sm:p-6">
+        <div className={SUMMARY_ROW}><span className={SUMMARY_LABEL}>Código de cita</span><Badge tone="gold" className="w-fit text-sm [overflow-wrap:anywhere]">{result.appointment.code || result.appointment.id.slice(0, 8).toUpperCase()}</Badge></div>
+        <div className={SUMMARY_ROW}><span className={SUMMARY_LABEL}>Servicio</span><span className={SUMMARY_VALUE}>{result.appointment.serviceName || service?.name}</span></div>
+        {fullName.trim() && <div className={SUMMARY_ROW}><span className={SUMMARY_LABEL}>Paciente</span><span className={SUMMARY_VALUE}>{fullName.trim()}</span></div>}
+        {clinic?.name && <div className={SUMMARY_ROW}><span className={SUMMARY_LABEL}>Consultorio</span><span className={SUMMARY_VALUE}>{clinic.name}</span></div>}
+        <div className={SUMMARY_ROW}><span className={SUMMARY_LABEL}>Fecha y hora</span><span className={`${SUMMARY_VALUE} capitalize`}>{fmtDateTime(result.appointment.startAt)}{result.appointment.endAt ? ` a ${fmtTime(result.appointment.endAt)}` : ''}</span></div>
+        <div className={SUMMARY_ROW}><span className={SUMMARY_LABEL}>Estado</span><Badge tone="green" className="w-fit">{STATUS_LABEL[result.appointment.status] ?? result.appointment.status}</Badge></div>
+        {service?.showPrice && fmtMoney(result.appointment.priceCents || service.priceCents) && <div className={SUMMARY_ROW}><span className={SUMMARY_LABEL}>Precio</span><span className={SUMMARY_VALUE}>{fmtMoney(result.appointment.priceCents || service.priceCents)} MXN · precio permanente</span></div>}
+        {(doctor?.name || site.doctorName) && <div className={SUMMARY_ROW}><span className={SUMMARY_LABEL}>Doctora</span><span className={SUMMARY_VALUE}>{doctor?.name || site.doctorName}</span></div>}
+        {site.address && <div className={SUMMARY_ROW}><span className={`${SUMMARY_LABEL} flex items-center gap-1`}><MapPin aria-hidden className="size-4 shrink-0 text-[var(--site-accent-strong,#7a5aa0)]" />Dirección</span><span className={SUMMARY_VALUE}>{site.address}</span></div>}
         {manage ? <div className="border-t border-dashed border-[color-mix(in_srgb,var(--site-primary,#b76e79)_35%,transparent)] pt-3">
           <p className="mb-1 flex items-center gap-1.5 text-sm text-ink/65"><ShieldCheck className="size-4 text-[var(--site-primary-strong,#a55e6a)]" /> Enlace seguro para gestionar tu cita</p>
           <p className="break-all rounded-xl bg-[var(--site-soft,#f6e8ea)] px-3 py-2 text-[13px]">{manage}</p>
@@ -307,22 +351,39 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
             {site.email && <> o a <a className="break-all font-semibold text-[var(--site-primary-strong,#a55e6a)] underline" href={`mailto:${site.email}`}>{site.email}</a></>}.</p>
         </div>}
       </div>
-      <div className="mt-6 flex flex-wrap justify-center gap-3">
-        {manage && <><Button variant="outline" className="hover:brightness-95" style={SITE_BTN_OUTLINE} onClick={async () => { try { await navigator.clipboard.writeText(manage); setCopied(true); setCopyError(false); } catch { setCopyError(true); } }}>
-          {copied ? <Check className="size-4" /> : <Copy className="size-4" />} {copied ? '¡Enlace copiado!' : 'Copiar enlace'}</Button>
-        <Button className="hover:brightness-95" onClick={() => { location.href = manage; }}>Ver mi cita</Button></>}
-        <Button variant="ghost" onClick={onClose}>Cerrar</Button>
+      <div className="mt-6 flex flex-col justify-center gap-3 min-[480px]:flex-row min-[480px]:flex-wrap">
+        {manage && <><Button variant="outline" size="lg" className="hover:brightness-95" style={{ ...SITE_BTN_OUTLINE, ...WRAP_BTN }} onClick={async () => { try { await navigator.clipboard.writeText(manage); setCopied(true); setCopyError(false); } catch { setCopyError(true); } }}>
+          {copied ? <Check aria-hidden className="size-4 shrink-0" /> : <Copy aria-hidden className="size-4 shrink-0" />} {copied ? '¡Enlace copiado!' : 'Copiar enlace'}</Button>
+        <Button size="lg" className="hover:brightness-95" style={WRAP_BTN} onClick={() => { location.href = manage; }}>Ver mi cita</Button></>}
+        <Button variant="ghost" size="lg" style={WRAP_BTN} onClick={onClose}>Cerrar</Button>
       </div>
+      <span className="sr-only" role="status">{copied ? 'Enlace copiado.' : ''}</span>
       {copyError && <Alert className="mx-auto mt-4 max-w-md">No pudimos copiar el enlace automáticamente. Selecciónalo arriba y cópialo manualmente; no lo compartas con nadie.</Alert>}
-      <p className="mx-auto mt-4 max-w-md text-xs leading-relaxed text-ink/65">Esta pantalla es tu constancia: guarda tu código{manage ? ' y tu enlace seguro' : ''}.
-        {availabilityDemo !== false ? 'Como la disponibilidad de esta demo es de ejemplo hasta conectar el espejo de Google Calendar, tu horario queda sujeto a confirmación del consultorio. ' : ''}
-        La automatización por correo y Messenger está en prueba en esta demo y aún no envía mensajes reales,
-        así que no esperes confirmación por esos canales todavía. DEMO — plataforma en demostración.</p>
+      <p className="mx-auto mt-4 max-w-md text-xs leading-relaxed text-ink/65">Esta pantalla es tu constancia: guarda tu código{manage ? ' y tu enlace seguro' : ''}.{' '}
+        {demoAvailability
+          ? 'Como la disponibilidad de esta demo es de ejemplo hasta conectar el espejo de Google Calendar, tu horario queda sujeto a confirmación del consultorio. La automatización por correo y Messenger está en prueba y aún no envía mensajes reales, así que no esperes confirmación por esos canales todavía. DEMO — plataforma en demostración.'
+          : `Tu preferencia de avisos quedó registrada para ${channelLabel}. Guarda tu código por si un mensaje tarda o no llega; esta pantalla es tu respaldo.`}</p>
     </div>;
   }
 
   const canNext = step === 0 ? !!serviceId : step === 1 ? !!clinicId && doctorOptions.some(d => d.id === doctorId) : step === 2 ? !!slot : true;
-  const optionCls = (active: boolean) => cx('w-full cursor-pointer rounded-3xl border-2 p-4 text-left transition-all duration-200 sm:p-5',
+  // Flujo corto: con un solo consultorio y una sola doctora para él, el
+  // paso 1 no aporta nada y se salta (sigue visible en el progreso y se
+  // puede volver a él tocándolo). Con varias opciones se elige normal.
+  const singlePlace = site.clinics.length === 1 && doctorOptions.length === 1;
+  const nextStep = step === 0 && singlePlace ? 2 : step + 1;
+  const prevStep = step === 2 && singlePlace ? 0 : step - 1;
+  const priceLabel = service?.showPrice ? fmtMoney(service.priceCents) : '';
+  const primaryLabel = step === 0
+    ? (!serviceId ? 'Elige un servicio para seguir' : singlePlace ? 'Elegir fecha y hora' : 'Continuar al consultorio')
+    : step === 1 ? (canNext ? 'Ver horarios' : 'Elige consultorio y doctora')
+    : slot ? `Continuar · ${fmtTime(slot.startAt)}` : 'Elige un horario para seguir';
+  const stepHint = step === 0 ? 'Toca el servicio que necesitas y sigue en un momento.'
+    : step === 1 ? 'Confirma dónde y con quién será tu cita.'
+    : step === 2 ? 'Elige el día y la hora que mejor te queden.'
+    : step === 3 ? (waitlistMode ? 'Déjanos tus datos y quedas en la lista.' : 'Ya casi: déjanos tus datos para registrar tu cita.')
+    : 'Revisa que todo esté bien y confirma. Ya casi terminas.';
+  const optionCls = (active: boolean) => cx('w-full min-w-0 cursor-pointer rounded-3xl border-2 p-4 text-left [overflow-wrap:anywhere] motion-safe:transition-all motion-safe:duration-200 sm:p-5',
     active ? 'border-[var(--site-primary-strong,#a55e6a)] bg-[var(--site-soft,#f6e8ea)] shadow-[0_10px_24px_-12px_color-mix(in_srgb,var(--site-primary,#b76e79)_45%,transparent)]' : 'border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white hover:border-[var(--site-primary-strong,#a55e6a)] hover:bg-[var(--site-soft,#f6e8ea)]');
 
   // El servicio estrella va primero en la lista de reserva, venga como
@@ -338,79 +399,94 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
         {site.phone && <> al <a className="font-semibold underline" href={phoneHref(site.phone)}>{site.phone}</a></>}
         {site.email && <> o a <a className="break-all font-semibold underline" href={`mailto:${site.email}`}>{site.email}</a></>}.</>}
     </Alert></div>}
-    <p className="sr-only" aria-live="polite">Paso {step + 1} de {STEPS.length}: {STEPS[step]}</p>
-    <ol className="mb-6 flex items-center gap-1 sm:gap-2" aria-label="Progreso">
-      {STEPS.map((s, i) => <li key={s} className="flex flex-1 items-center gap-1 sm:gap-2">
-        <button type="button" disabled={i >= step} onClick={() => setStep(i)}
+    <p className="mb-2 flex flex-wrap items-baseline gap-x-2 text-sm">
+      <strong className="font-semibold text-[var(--site-primary-strong,#8a4b58)]">Paso {step + 1} de {STEPS.length} · {STEPS[step]}</strong>
+      <span className="text-ink/65">{stepHint}</span>
+    </p>
+    <ol className="mb-6 flex items-center gap-1 sm:gap-2" aria-label="Progreso de la reserva">
+      {STEPS.map((s, i) => <li key={s} className="flex min-w-0 flex-1 items-center gap-1 sm:gap-2">
+        <button type="button" disabled={i > step} onClick={() => setStep(i)}
           aria-current={i === step ? 'step' : undefined}
-          aria-label={i < step ? `Volver al paso ${i + 1}: ${s}` : `Paso ${i + 1}: ${s}`}
-          className={cx('grid size-11 shrink-0 place-items-center rounded-full text-sm font-semibold transition', i < step ? 'cursor-pointer bg-[var(--site-primary-strong,#a55e6a)] text-white' : i === step ? 'bg-[var(--site-primary-strong,#a55e6a)] text-white ring-4 ring-[color-mix(in_srgb,var(--site-primary,#b76e79)_25%,transparent)] disabled:opacity-100' : 'bg-[var(--site-soft,#f6e8ea)] text-ink/65 disabled:opacity-100')}>
-          {i < step ? <Check className="size-4" /> : i + 1}</button>
-        <span className={cx('hidden text-xs font-medium md:block', i === step ? 'text-ink' : 'text-ink/65')}>{s}</span>
-        {i < STEPS.length - 1 && <span className={cx('h-px flex-1', i < step ? 'bg-[var(--site-primary,#b76e79)]' : 'bg-[color-mix(in_srgb,var(--site-primary,#b76e79)_28%,white)]')} />}
+          aria-label={i < step ? `Volver al paso ${i + 1}: ${s}` : i === step ? `Paso actual, ${i + 1} de ${STEPS.length}: ${s}` : `Paso ${i + 1}: ${s}`}
+          className={cx('grid size-11 shrink-0 place-items-center rounded-full text-sm font-semibold motion-safe:transition', i < step ? 'cursor-pointer bg-[var(--site-primary-strong,#a55e6a)] text-white' : i === step ? 'cursor-default bg-[var(--site-primary-strong,#a55e6a)] text-white ring-4 ring-[color-mix(in_srgb,var(--site-primary,#b76e79)_25%,transparent)]' : 'bg-[var(--site-soft,#f6e8ea)] text-ink/65 disabled:opacity-100')}>
+          {i < step ? <Check aria-hidden className="size-4" /> : i + 1}</button>
+        <span aria-hidden className={cx('hidden text-xs font-medium lg:block', i === step ? 'text-ink' : 'text-ink/65')}>{s}</span>
+        {i < STEPS.length - 1 && <span aria-hidden className={cx('h-px min-w-[2px] flex-1', i < step ? 'bg-[var(--site-primary,#b76e79)]' : 'bg-[color-mix(in_srgb,var(--site-primary,#b76e79)_28%,white)]')} />}
       </li>)}
     </ol>
 
-    {step > 0 && service && <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-3xl border border-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_30%,white)] bg-gradient-to-r from-[var(--site-soft,#f6e8ea)] to-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_12%,white)] px-5 py-4">
-      <div className="min-w-0">
-        <p className="flex items-center gap-1.5 font-serif text-lg leading-tight">
-          {service.id === site.featured?.id && <Star className="size-4 shrink-0 text-[var(--site-accent-strong,#7a5aa0)]" />}{service.name}</p>
-        <p className="mt-0.5 text-sm text-ink/65">{[doctor?.name || site.doctorName, service.duration ? `${service.duration} minutos` : ''].filter(Boolean).join(' · ')}</p>
-      </div>
-      <div className="flex items-center gap-3">
-        {service.showPrice && fmtMoney(service.priceCents) && <span className="text-right">
-          <span className="block font-serif text-2xl leading-none text-[var(--site-primary-strong,#8a4b58)]">{fmtMoney(service.priceCents)}</span>
+    {step > 0 && service && <div aria-label="Resumen de tu cita" className="mb-5 rounded-3xl border border-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_30%,white)] bg-gradient-to-r from-[var(--site-soft,#f6e8ea)] to-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_12%,white)] px-4 py-4 sm:px-5">
+      <div className="flex items-start justify-between gap-3">
+        <p className="flex min-w-0 items-start gap-1.5 font-serif text-lg leading-tight [overflow-wrap:anywhere]">
+          {service.id === site.featured?.id && <Star aria-hidden className="mt-1 size-4 shrink-0 text-[var(--site-accent-strong,#7a5aa0)]" />}
+          <span className="min-w-0">{service.name}</span></p>
+        {priceLabel && <span className="shrink-0 text-right">
+          <span className="block font-serif text-2xl leading-none text-[var(--site-primary-strong,#8a4b58)]">{priceLabel}</span>
           <span className="text-xs font-medium text-ink/60">MXN · precio permanente</span></span>}
-        <button type="button" onClick={() => setStep(0)} className="min-h-11 cursor-pointer rounded-full border border-[var(--site-accent,#9b7ebd)] bg-white/80 px-4 text-sm font-semibold text-[var(--site-accent-strong,#6d4c8f)] transition hover:bg-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_16%,white)]">Cambiar</button>
+      </div>
+      <p className="mt-1 text-sm text-ink/65 [overflow-wrap:anywhere]">{[doctor?.name || site.doctorName, clinic?.name, service.duration ? `${service.duration} minutos` : ''].filter(Boolean).join(' · ')}</p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {slot && !waitlistMode
+          ? <span className="inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-full bg-white/85 px-3 py-1.5 text-sm font-semibold text-[var(--site-primary-strong,#8a4b58)] [overflow-wrap:anywhere]">
+              <CalendarDays aria-hidden className="size-4 shrink-0" />
+              <span className="capitalize">{fmtDateTime(slot.startAt)}</span></span>
+          : waitlistMode && step >= 3
+            ? <span className="inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-full bg-white/85 px-3 py-1.5 text-sm font-semibold text-[var(--site-primary-strong,#8a4b58)] [overflow-wrap:anywhere]">
+                <Clock aria-hidden className="size-4 shrink-0" /> Lista de espera · <span className="capitalize">{days.find(d => d.date === date)?.label ?? date}</span></span>
+            : null}
+        <button type="button" onClick={() => setStep(0)} className="min-h-11 cursor-pointer rounded-full border border-[var(--site-accent,#9b7ebd)] bg-white/80 px-3 text-sm font-semibold text-[var(--site-accent-strong,#6d4c8f)] [overflow-wrap:anywhere] motion-safe:transition hover:bg-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_16%,white)] sm:px-4">Cambiar servicio</button>
       </div>
     </div>}
 
     {step === 0 && <div className="space-y-3">
-      <h3 className="flex items-center gap-2 font-serif text-2xl"><Stethoscope className="size-6 text-[var(--site-primary-strong,#a55e6a)]" /> ¿Qué servicio necesitas?</h3>
+      <h3 ref={headingRef} tabIndex={-1} className="flex items-center gap-2 font-serif text-2xl [overflow-wrap:anywhere] focus:outline-none"><Stethoscope aria-hidden className="size-6 shrink-0 text-[var(--site-primary-strong,#a55e6a)]" /> <span className="min-w-0">¿Qué servicio necesitas?</span></h3>
       {site.services.length === 0 && <><EmptyState title="Sin servicios por ahora" description="Vuelve pronto o contáctanos directamente." />
         <p className="flex flex-wrap justify-center gap-2 text-sm">
-          {site.phone && <a className="inline-flex min-h-11 items-center rounded-full border border-[var(--site-accent,#9b7ebd)] px-4 font-semibold text-[var(--site-accent-strong,#6d4c8f)]" href={phoneHref(site.phone)}>Llamar {site.phone}</a>}
-          {site.whatsapp && <a className="inline-flex min-h-11 items-center rounded-full border border-[var(--site-accent,#9b7ebd)] px-4 font-semibold text-[var(--site-accent-strong,#6d4c8f)]" href={whatsappHref(site.whatsapp)} target="_blank" rel="noreferrer">WhatsApp {site.whatsapp}</a>}
-          {site.email && <a className="inline-flex min-h-11 items-center break-all rounded-full border border-[var(--site-accent,#9b7ebd)] px-4 font-semibold text-[var(--site-accent-strong,#6d4c8f)]" href={`mailto:${site.email}`}>{site.email}</a>}
+          {site.phone && <a className={CONTACT_LINK} href={phoneHref(site.phone)}>Llamar {site.phone}</a>}
+          {site.whatsapp && <a className={CONTACT_LINK} href={whatsappHref(site.whatsapp)} target="_blank" rel="noreferrer">WhatsApp {site.whatsapp}</a>}
+          {site.email && <a className={CONTACT_LINK} href={`mailto:${site.email}`}>{site.email}</a>}
         </p></>}
       {orderedServices.map(s => <button key={s.id} type="button" onClick={() => setServiceId(s.id)} className={optionCls(serviceId === s.id)} aria-pressed={serviceId === s.id}>
-        <span className="flex items-start justify-between gap-3"><span className="font-serif text-lg">{s.name}
-          {s.id === site.featured?.id && <Badge tone="lila" className="ml-2 align-middle"><Star className="size-3.5" /> Servicio estrella</Badge>}</span>
-          {s.showPrice && fmtMoney(s.priceCents) && <Badge tone="gold">{fmtMoney(s.priceCents)}</Badge>}</span>
+        <span className="flex flex-wrap items-start justify-between gap-2">
+          <span className="min-w-0 flex-1 font-serif text-lg leading-snug">{s.name}
+            {s.id === site.featured?.id && <Badge tone="lila" className="ml-2 align-middle"><Star aria-hidden className="size-3.5 shrink-0" /> Servicio estrella</Badge>}</span>
+          {s.showPrice && fmtMoney(s.priceCents) && <span className="shrink-0 text-right">
+            <span className="block font-serif text-xl leading-none text-[var(--site-primary-strong,#8a4b58)]">{fmtMoney(s.priceCents)}</span>
+            <span className="text-[11px] font-medium text-ink/60">MXN · precio permanente</span></span>}</span>
         {s.id === site.featured?.id && site.featured.includes.length > 0
           ? <span className="mt-2.5 flex flex-wrap gap-1.5">{site.featured.includes.map(inc =>
-              <span key={inc} className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_16%,white)] px-2.5 py-1 text-xs font-medium text-[var(--site-accent-strong,#6d4c8f)]"><Check className="size-3" />{inc}</span>)}</span>
+              <span key={inc} className="inline-flex max-w-full items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_16%,white)] px-2.5 py-1 text-xs font-medium text-[var(--site-accent-strong,#6d4c8f)]"><Check aria-hidden className="size-3 shrink-0" /><span className="min-w-0">{inc}</span></span>)}</span>
           : s.description && <span className="mt-1 block text-sm leading-relaxed text-ink/65">{s.description}</span>}
-        {s.duration && <span className="mt-2 flex items-center gap-1 text-xs font-medium text-[var(--site-primary-strong,#a55e6a)]"><Clock className="size-3.5" /> {s.duration} minutos aprox.</span>}
+        {s.duration && <span className="mt-2 flex items-center gap-1 text-xs font-medium text-[var(--site-primary-strong,#a55e6a)]"><Clock aria-hidden className="size-3.5 shrink-0" /> {s.duration} minutos aprox.</span>}
       </button>)}
     </div>}
 
     {step === 1 && <div className="space-y-6">
       <div className="space-y-3">
-        <h3 className="flex items-center gap-2 font-serif text-2xl"><Building2 className="size-6 text-[var(--site-primary-strong,#a55e6a)]" /> Consultorio</h3>
+        <h3 ref={headingRef} tabIndex={-1} className="flex items-center gap-2 font-serif text-2xl [overflow-wrap:anywhere] focus:outline-none"><Building2 aria-hidden className="size-6 shrink-0 text-[var(--site-primary-strong,#a55e6a)]" /> <span className="min-w-0">Consultorio</span></h3>
         {site.clinics.length === 0 && <EmptyState title="Consultorio por confirmar" description={`Aún no hay consultorio disponible para reservar en línea. Vuelve pronto o contáctanos${site.email ? ` a ${site.email}` : ''}${site.phone ? ` o al ${site.phone}` : ''}.`} />}
         {site.clinics.map(c => <button key={c.id} type="button" onClick={() => { setClinicId(c.id); const d = site.doctors.find(x => !x.clinicId || x.clinicId === c.id); setDoctorId(d?.id ?? ''); }} className={optionCls(clinicId === c.id)} aria-pressed={clinicId === c.id}>
-          <span className="font-serif text-lg">{c.name}</span>
+          <span className="block font-serif text-lg leading-snug">{c.name}</span>
           {(c.address || c.city) && <span className="mt-1 block text-sm text-ink/65">{[c.address, c.city].filter(Boolean).join(', ')}</span>}
         </button>)}
       </div>
       <div className="space-y-3">
-        <h3 className="flex items-center gap-2 font-serif text-2xl"><UserRound className="size-6 text-[var(--site-primary-strong,#a55e6a)]" /> Doctora</h3>
+        <h3 className="flex items-center gap-2 font-serif text-2xl [overflow-wrap:anywhere]"><UserRound aria-hidden className="size-6 shrink-0 text-[var(--site-primary-strong,#a55e6a)]" /> <span className="min-w-0">Doctora</span></h3>
         {doctorOptions.length === 0 && <EmptyState title="Doctora por confirmar" description={`Aún no hay doctora disponible para reservar en línea. Vuelve pronto o contáctanos${site.email ? ` a ${site.email}` : ''}${site.phone ? ` o al ${site.phone}` : ''}.`} />}
         {(site.clinics.length === 0 || doctorOptions.length === 0) && <p className="flex flex-wrap justify-center gap-2 text-sm">
-          {site.phone && <a className="inline-flex min-h-11 items-center rounded-full border border-[var(--site-accent,#9b7ebd)] px-4 font-semibold text-[var(--site-accent-strong,#6d4c8f)]" href={phoneHref(site.phone)}>Llamar {site.phone}</a>}
-          {site.whatsapp && <a className="inline-flex min-h-11 items-center rounded-full border border-[var(--site-accent,#9b7ebd)] px-4 font-semibold text-[var(--site-accent-strong,#6d4c8f)]" href={whatsappHref(site.whatsapp)} target="_blank" rel="noreferrer">WhatsApp {site.whatsapp}</a>}
-          {site.email && <a className="inline-flex min-h-11 items-center break-all rounded-full border border-[var(--site-accent,#9b7ebd)] px-4 font-semibold text-[var(--site-accent-strong,#6d4c8f)]" href={`mailto:${site.email}`}>{site.email}</a>}
+          {site.phone && <a className={CONTACT_LINK} href={phoneHref(site.phone)}>Llamar {site.phone}</a>}
+          {site.whatsapp && <a className={CONTACT_LINK} href={whatsappHref(site.whatsapp)} target="_blank" rel="noreferrer">WhatsApp {site.whatsapp}</a>}
+          {site.email && <a className={CONTACT_LINK} href={`mailto:${site.email}`}>{site.email}</a>}
         </p>}
         {doctorOptions.map(d => <button key={d.id} type="button" onClick={() => setDoctorId(d.id)} className={optionCls(doctorId === d.id)} aria-pressed={doctorId === d.id}>
-          <span className="font-serif text-lg">{d.name}</span>
+          <span className="block font-serif text-lg leading-snug">{d.name}</span>
           {d.title && <span className="mt-1 block text-sm text-ink/65">{d.title}</span>}
         </button>)}
       </div>
     </div>}
 
     {step === 2 && <div>
-      <h3 className="flex items-center gap-2 font-serif text-2xl"><CalendarDays className="size-6 text-[var(--site-primary-strong,#a55e6a)]" /> Elige fecha y hora</h3>
+      <h3 ref={headingRef} tabIndex={-1} className="flex items-center gap-2 font-serif text-2xl [overflow-wrap:anywhere] focus:outline-none"><CalendarDays aria-hidden className="size-6 shrink-0 text-[var(--site-primary-strong,#a55e6a)]" /> <span className="min-w-0">Elige fecha y hora</span></h3>
       {availabilityDemo !== false && <div className="mt-4 flex items-start gap-3 rounded-3xl border border-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_30%,white)] bg-gradient-to-r from-[var(--site-soft,#f6e8ea)] via-white to-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_12%,white)] px-4 py-3.5 shadow-[0_8px_20px_-12px_color-mix(in_srgb,var(--site-primary,#b76e79)_40%,transparent)] sm:px-5"
         role="note" aria-label="Aviso sobre la disponibilidad en esta demostración">
         <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-full bg-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_16%,white)] text-[var(--site-accent-strong,#7a5aa0)]">
@@ -422,20 +498,20 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
           La disponibilidad real se confirmará al conectar ese calendario; mientras tanto, el horario que elijas quedará sujeto a confirmación.
         </p>
       </div>}
-      <div className="-mx-1 mt-4 flex snap-x gap-2 overflow-x-auto px-1 pb-2" role="group" aria-label="Fecha">
+      <div className="-mx-1 mt-4 flex snap-x gap-2 overflow-x-auto px-1 pb-2" role="group" aria-label="Elige una fecha">
         {days.map(d => { const closed = isClosedDay(d.date); return <button key={d.date} type="button" disabled={closed}
           onClick={() => { setDate(d.date); setWaitlistSent(false); setWaitlistMode(false); }} aria-pressed={date === d.date}
           aria-label={closed ? `${d.label}: sin consulta` : d.label}
-          className={cx('flex min-h-[68px] w-[64px] shrink-0 flex-col items-center justify-center rounded-2xl border-2 py-3 capitalize transition',
+          className={cx('flex min-h-[68px] w-[64px] shrink-0 flex-col items-center justify-center rounded-2xl border-2 px-1 py-3 text-center capitalize motion-safe:transition',
             closed ? 'cursor-not-allowed border-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_18%,white)] bg-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_7%,white)] text-ink/35'
             : date === d.date ? 'cursor-pointer border-[var(--site-accent-strong,#7a5aa0)] bg-gradient-to-b from-[var(--site-primary-strong,#a55e6a)] to-[var(--site-accent-strong,#7a5aa0)] text-white shadow-[0_10px_24px_-10px_color-mix(in_srgb,var(--site-accent,#9b7ebd)_55%,transparent)]'
             : 'cursor-pointer border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white hover:border-[var(--site-accent-strong,#7a5aa0)]')}>
           <span className="text-[11px] font-semibold uppercase tracking-wide opacity-80">{d.dow}</span>
           <span className="font-serif text-xl leading-none">{d.dayNum}</span>
-          {closed && <span className="mt-1 text-[10px] font-semibold normal-case">Sin consulta</span>}
+          {closed && <span className="mt-1 text-[10px] font-semibold normal-case leading-tight">Sin consulta</span>}
         </button>; })}
       </div>
-      <p className="mt-1 text-sm capitalize text-ink/65">{days.find(d => d.date === date)?.label} · hora de Ciudad de México</p>
+      <p className="mt-1 text-sm capitalize text-ink/65 [overflow-wrap:anywhere]">{days.find(d => d.date === date)?.label} · hora de Ciudad de México</p>
       {dayStarts.length > 0 && service?.duration && <p className="mt-1 text-sm font-medium text-ink/70">
         {site.hours.filter(h => h.ranges.length).map(h => h.day).sort().join(',') === '1,2,3,4,5'
           ? 'Consulta de lunes a viernes · ' : 'Consulta · '}
@@ -443,120 +519,126 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
         {' '}(primera cita {dayStarts[0]}, última {dayStarts[dayStarts.length - 1]}).</p>}
       {loadingSlots ? <Spinner label="Buscando horarios disponibles…" />
         : slotsError ? <div className="mt-4 space-y-3"><Alert>{slotsError}</Alert>
-            <div className="flex flex-wrap gap-3">
-              <Button variant="outline" className="hover:brightness-95" style={SITE_BTN_OUTLINE} onClick={() => void loadSlots()}>Reintentar</Button>
-              <Button variant="secondary" className="hover:brightness-95" onClick={startWaitlist}>Anotarme en lista de espera</Button>
+            <div className="flex flex-col gap-3 min-[480px]:flex-row">
+              <Button variant="outline" size="lg" className="flex-1 hover:brightness-95" style={{ ...SITE_BTN_OUTLINE, ...WRAP_BTN }} onClick={() => void loadSlots()}>Reintentar</Button>
+              <Button variant="secondary" size="lg" className="flex-1 hover:brightness-95" style={WRAP_BTN} onClick={startWaitlist}>Anotarme en lista de espera</Button>
             </div></div>
         : slots.length === 0 ? <div className="mt-4 space-y-3">
-            <EmptyState title="No hay horarios este día" description="Prueba con otra fecha de los próximos 14 días, o déjanos tus datos en la lista de espera: tu registro queda guardado y el consultorio puede contactarte si se libera un lugar. El aviso no es automático ni está garantizado en esta demo." />
-            <Button variant="secondary" className="w-full hover:brightness-95" onClick={startWaitlist}>Anotarme en lista de espera</Button>
+            <EmptyState title="No hay horarios este día" description={`Prueba con otra fecha de los próximos 14 días, o déjanos tus datos en la lista de espera: tu registro queda guardado y el consultorio puede contactarte si se libera un lugar. El aviso no es automático ni está garantizado${demoAvailability ? ' en esta demo' : ''}.`} />
+            <Button variant="secondary" size="lg" className="w-full hover:brightness-95" style={WRAP_BTN} onClick={startWaitlist}>Anotarme en lista de espera</Button>
           </div>
-        : <><div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3" role="group" aria-label="Hora">
+        : <><div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3" role="group" aria-label="Elige una hora">
             {slots.map(s => <button key={s.startAt} type="button" onClick={() => { setSlot(s); setWaitlistMode(false); }} aria-pressed={slot?.startAt === s.startAt}
-              className={cx('min-h-16 cursor-pointer rounded-2xl border-2 px-2 py-3 transition',
+              aria-label={`${days.find(d => d.date === date)?.label ?? date}, ${fmtTime(s.startAt)} a ${fmtTime(s.endAt)}`}
+              className={cx('min-h-16 min-w-0 cursor-pointer rounded-2xl border-2 px-1.5 py-3 [overflow-wrap:anywhere] motion-safe:transition sm:px-2',
                 slot?.startAt === s.startAt ? 'border-[var(--site-accent-strong,#7a5aa0)] bg-gradient-to-b from-[var(--site-primary-strong,#a55e6a)] to-[var(--site-accent-strong,#7a5aa0)] text-white shadow-[0_10px_24px_-10px_color-mix(in_srgb,var(--site-accent,#9b7ebd)_55%,transparent)]' : 'border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white hover:border-[var(--site-accent-strong,#7a5aa0)] hover:bg-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_12%,white)]')}>
               <span className="block text-base font-bold">{fmtTime(s.startAt)}</span>
-              <span className={cx('block text-xs', slot?.startAt === s.startAt ? 'text-white/85' : 'text-ink/60')}>
+              <span className={cx('block text-xs leading-snug', slot?.startAt === s.startAt ? 'text-white/85' : 'text-ink/60')}>
                 {service?.duration ? `${service.duration} min · termina ${fmtTime(s.endAt)}` : `termina ${fmtTime(s.endAt)}`}</span>
             </button>)}
           </div>
           <p className="mt-3 text-center text-sm text-ink/65">¿Ningún horario te queda este día?{' '}
             <button type="button" onClick={startWaitlist}
-              className="inline-flex min-h-11 cursor-pointer items-center font-semibold text-[var(--site-primary-strong,#a55e6a)] underline">
+              className="inline-flex min-h-11 max-w-full cursor-pointer items-center px-1 text-center font-semibold text-[var(--site-primary-strong,#a55e6a)] underline [overflow-wrap:anywhere]">
               Anotarme en lista de espera</button></p></>}
     </div>}
 
-    {step === 3 && <form className="space-y-4" onSubmit={e => { e.preventDefault(); if (waitlistMode) void joinWaitlist(); else if (validateData()) setStep(4); }} noValidate>
-      <h3 className="flex items-center gap-2 font-serif text-2xl"><UserRound className="size-6 text-[var(--site-primary-strong,#a55e6a)]" /> {waitlistMode ? 'Tus datos para la lista de espera' : 'Tus datos'}</h3>
-      {waitlistMode && <Alert tone="info">Sin horario por ahora: déjanos tus datos para el <span className="capitalize">{days.find(d => d.date === date)?.label ?? date}</span> y tu registro quedará guardado; si se libera un lugar, el consultorio puede contactarte. El aviso no es automático ni está garantizado en esta demo, y no es una cita confirmada todavía.</Alert>}
+    {step === 3 && <form className="space-y-4" onSubmit={e => { e.preventDefault(); if (waitlistMode) void joinWaitlist(); else if (validateData(true)) setStep(4); }} noValidate>
+      <h3 ref={headingRef} tabIndex={-1} className="flex items-center gap-2 font-serif text-2xl [overflow-wrap:anywhere] focus:outline-none"><UserRound aria-hidden className="size-6 shrink-0 text-[var(--site-primary-strong,#a55e6a)]" /> <span className="min-w-0">{waitlistMode ? 'Tus datos para la lista de espera' : 'Tus datos'}</span></h3>
+      {waitlistMode && <Alert tone="info">Sin horario por ahora: déjanos tus datos para el <span className="capitalize">{days.find(d => d.date === date)?.label ?? date}</span> y tu registro quedará guardado; si se libera un lugar, el consultorio puede contactarte. El aviso no es automático ni está garantizado{demoAvailability ? ' en esta demo' : ''}, y no es una cita confirmada todavía.</Alert>}
       <div><Label htmlFor="bk-name">Nombre completo *</Label>
-        <Input id="bk-name" autoComplete="name" placeholder="Ej. María Fernanda López" value={fullName} onChange={e => setFullName(e.target.value)}
+        <Input id="bk-name" name="name" autoComplete="name" aria-required="true" enterKeyHint="next" placeholder="Ej. María Fernanda López" value={fullName} onChange={e => setFullName(e.target.value)}
           aria-invalid={!!errors.fullName} aria-describedby={errors.fullName ? 'bk-name-error' : undefined} />
         <div id="bk-name-error"><FieldError>{errors.fullName}</FieldError></div></div>
       <div className="grid gap-4 sm:grid-cols-2">
         <div><Label htmlFor="bk-phone">Teléfono (10 dígitos) *</Label>
-          <Input id="bk-phone" type="tel" autoComplete="tel" inputMode="tel" placeholder="462 000 0000" value={phone} onChange={e => setPhone(e.target.value)}
+          <Input id="bk-phone" name="phone" type="tel" autoComplete="tel" inputMode="tel" aria-required="true" enterKeyHint="next" placeholder="462 000 0000" value={phone} onChange={e => setPhone(e.target.value)}
             aria-invalid={!!errors.phone} aria-describedby={errors.phone ? 'bk-phone-error' : undefined} />
           <div id="bk-phone-error"><FieldError>{errors.phone}</FieldError></div></div>
         <div><Label htmlFor="bk-email">Correo electrónico{channel === 'messenger' ? ' (opcional)' : ' *'}</Label>
-          <Input id="bk-email" type="email" autoComplete="email" placeholder="tu@correo.com" value={email} onChange={e => setEmail(e.target.value)}
+          <Input id="bk-email" name="email" type="email" autoComplete="email" inputMode="email" aria-required={channel !== 'messenger'} enterKeyHint="next" placeholder="tu@correo.com" value={email} onChange={e => setEmail(e.target.value)}
             aria-invalid={!!errors.email} aria-describedby={errors.email ? 'bk-email-error' : undefined} />
           <div id="bk-email-error"><FieldError>{errors.email}</FieldError></div></div>
       </div>
       <fieldset aria-describedby="bk-channel-note">
         <legend className="mb-2 text-sm font-medium text-ink/80">{waitlistMode
           ? '¿Por dónde puede contactarte el consultorio si se libera un lugar?'
-          : '¿Cómo quieres recibir tu confirmación y recordatorios?'}</legend>
+          : '¿Por dónde prefieres que te avisemos de tu cita?'}</legend>
         <div className="grid grid-cols-3 gap-2">
           {([['email', 'Correo', Mail], ['messenger', 'Messenger', MessageCircle], ['both', 'Ambos', ShieldCheck]] as const).map(([v, label, Icon]) =>
             <button key={v} type="button" onClick={() => setChannel(v)} aria-pressed={channel === v}
-              className={cx('flex cursor-pointer flex-col items-center gap-1.5 rounded-2xl border-2 py-3.5 text-sm font-semibold transition',
+              className={cx('flex min-h-16 min-w-0 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-2xl border-2 px-1 py-3.5 text-[13px] font-semibold leading-tight [overflow-wrap:anywhere] motion-safe:transition sm:text-sm',
                 channel === v ? 'border-[var(--site-primary-strong,#a55e6a)] bg-[var(--site-soft,#f6e8ea)] text-[var(--site-primary-strong,#8a4b58)]' : 'border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white text-ink/65 hover:border-[var(--site-primary-strong,#a55e6a)]')}>
-              <Icon className="size-5" />{label}</button>)}
+              <Icon aria-hidden className="size-5 shrink-0" /><span className="min-w-0">{label}</span></button>)}
         </div>
         <p id="bk-channel-note" className="mt-2 text-sm leading-relaxed text-ink/65">
-          Messenger solo se vincula si primero escribes a la página de Facebook del consultorio; sin ese paso no podemos enviarte avisos por ahí. En esta demo la automatización por correo y Messenger está en prueba y aún no envía mensajes reales{waitlistMode ? ', así que el aviso de lista de espera no es automático ni está garantizado' : '; tu código y tu enlace seguro se muestran en pantalla al confirmar'}.{site.phone ? ` El teléfono y WhatsApp del consultorio (${site.phone}) son solo contacto directo, no un canal de recordatorios.` : ''}
-          {site.messengerUrl && <> <a className="inline-flex min-h-11 items-center font-semibold text-[var(--site-primary-strong,#a55e6a)] underline" href={site.messengerUrl} target="_blank" rel="noreferrer">Escribir a la página</a></>}
+          Messenger solo se vincula si primero escribes a la página de Facebook del consultorio; sin ese paso no podemos enviarte avisos por ahí.{' '}
+          {demoAvailability
+            ? <>En esta demo la automatización por correo y Messenger está en prueba y aún no envía mensajes reales{waitlistMode ? ', así que el aviso de lista de espera no es automático ni está garantizado' : '; tu código se muestra en pantalla al confirmar y esa es tu constancia'}.</>
+            : <>Guardamos tu preferencia de avisos{waitlistMode ? ' para contactarte si se libera un lugar; el aviso no es automático ni está garantizado' : '; al confirmar verás tu código en pantalla, guárdalo por si un mensaje tarda o no llega'}.</>}
+          {site.phone ? ` El teléfono y WhatsApp del consultorio (${site.phone}) son solo contacto directo, no un canal de recordatorios.` : ''}
+          {site.messengerUrl && <> <a className="inline-flex min-h-11 max-w-full items-center px-1 font-semibold text-[var(--site-primary-strong,#a55e6a)] underline [overflow-wrap:anywhere]" href={site.messengerUrl} target="_blank" rel="noreferrer">Escribir a la página</a></>}
         </p>
       </fieldset>
       <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-[var(--site-soft,#f6e8ea)] p-4 text-sm leading-relaxed text-ink/75">
-        <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)}
+        <input id="bk-consent" type="checkbox" checked={consent} aria-required="true" onChange={e => setConsent(e.target.checked)}
           aria-invalid={!!errors.consent} aria-describedby={errors.consent ? 'bk-consent-error' : undefined}
           className="mt-0.5 size-5 shrink-0 cursor-pointer accent-[var(--site-primary-strong,#a55e6a)]" />
         <span>{waitlistMode
           ? 'Acepto que mis datos se usen solo para guardar mi registro en la lista de espera y que el consultorio pueda contactarme por el canal elegido si se libera un lugar. *'
-          : 'Acepto que mis datos se usen solo para gestionar mi cita y enviarme confirmaciones y recordatorios por el canal elegido. *'}</span>
+          : 'Acepto que mis datos se usen solo para gestionar mi cita y registrar mi preferencia de avisos por el canal elegido. *'}</span>
       </label>
       <div id="bk-consent-error"><FieldError>{errors.consent}</FieldError></div>
       {waitlistMode && turnstileWidget}
       {submitError && <Alert>{submitError}</Alert>}
-      <div className="flex gap-3 pt-1">
-        <Button type="button" variant="ghost" onClick={() => setStep(2)} disabled={waitlistSubmitting}><ChevronLeft className="size-4" /> Atrás</Button>
+      <div className="flex items-stretch gap-2 pt-1 sm:gap-3">
+        <Button type="button" variant="ghost" size="lg" className="shrink-0" style={BACK_BTN} onClick={() => setStep(2)} disabled={waitlistSubmitting}><ChevronLeft aria-hidden className="size-4 shrink-0" /> Atrás</Button>
         {waitlistMode
-          ? <Button type="submit" className="flex-1 hover:brightness-95" loading={waitlistSubmitting} disabled={turnstileMisconfigured}>{waitlistSubmitting ? 'Anotándote…' : 'Anotarme en lista de espera'}</Button>
-          : <Button type="submit" className="flex-1 hover:brightness-95">Revisar y confirmar <ChevronRight className="size-4" /></Button>}
+          ? <Button type="submit" size="lg" className="min-w-0 flex-1 hover:brightness-95" style={WRAP_BTN} loading={waitlistSubmitting} disabled={turnstileMisconfigured}>{waitlistSubmitting ? 'Anotándote…' : 'Anotarme en lista de espera'}</Button>
+          : <Button type="submit" size="lg" className="min-w-0 flex-1 hover:brightness-95" style={WRAP_BTN}>Revisar mi cita{priceLabel ? ` · ${priceLabel}` : ''} <ChevronRight aria-hidden className="size-4 shrink-0" /></Button>}
       </div>
     </form>}
 
     {step === 4 && !slot && <div className="space-y-4">
+      <h3 ref={headingRef} tabIndex={-1} className="font-serif text-2xl [overflow-wrap:anywhere] focus:outline-none">Falta elegir horario</h3>
       <Alert tone="info">Todavía no elegiste horario, así que no hay cita que confirmar. Elige un horario disponible o anótate en la lista de espera.</Alert>
       <div className="flex flex-col gap-3 sm:flex-row">
-        <Button variant="ghost" onClick={() => setStep(3)}><ChevronLeft className="size-4" /> Atrás</Button>
-        <Button className="flex-1 hover:brightness-95" onClick={() => setStep(2)}>Elegir horario</Button>
-        <Button variant="secondary" className="flex-1 hover:brightness-95" onClick={startWaitlist}>Lista de espera</Button>
+        <Button variant="ghost" size="lg" style={WRAP_BTN} onClick={() => setStep(3)}><ChevronLeft aria-hidden className="size-4 shrink-0" /> Atrás</Button>
+        <Button size="lg" className="flex-1 hover:brightness-95" style={WRAP_BTN} onClick={() => setStep(2)}>Elegir horario</Button>
+        <Button variant="secondary" size="lg" className="flex-1 hover:brightness-95" style={WRAP_BTN} onClick={startWaitlist}>Lista de espera</Button>
       </div>
     </div>}
     {step === 4 && slot && <div>
-      <h3 className="font-serif text-2xl">Confirma tu cita</h3>
-      <dl className="mt-4 space-y-3 rounded-3xl border border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white p-6">
+      <h3 ref={headingRef} tabIndex={-1} className="font-serif text-2xl [overflow-wrap:anywhere] focus:outline-none">Confirma tu cita</h3>
+      <dl className="mt-4 space-y-3 rounded-3xl border border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white p-5 sm:p-6">
         {([['Servicio', service?.name], ['Consultorio', clinic?.name], ['Doctora', doctor?.name],
            ['Fecha y hora', slot ? fmtDateTime(slot.startAt) : ''], ['Paciente', fullName],
-           ['Avisos por (automatización en prueba en esta demo)', channel === 'email' ? 'Correo electrónico' : channel === 'messenger' ? 'Messenger (solo si ya escribiste a la página)' : 'Correo y Messenger (Messenger solo si ya escribiste a la página)'],
+           [demoAvailability ? 'Preferencia de avisos (demo: aún no se envían)' : 'Preferencia de avisos', channelLabel],
            ...(site.address ? [['Dirección', site.address]] : []),
            ...(service?.showPrice && fmtMoney(service.priceCents) ? [['Precio', `${fmtMoney(service.priceCents)} MXN · precio permanente`]] : [])] as [string, string | undefined][])
-          .map(([k, v]) => <div key={k} className="flex items-start justify-between gap-4">
-            <dt className="text-sm text-ink/65">{k}</dt><dd className="text-right font-medium">{v}</dd></div>)}
+          .map(([k, v]) => <div key={k} className={SUMMARY_ROW}>
+            <dt className={SUMMARY_LABEL}>{k}</dt><dd className={`${SUMMARY_VALUE} ${k === 'Fecha y hora' ? 'capitalize' : ''}`}>{v}</dd></div>)}
       </dl>
       {submitError && <Alert className="mt-4">{submitError} {submitError.includes('horario') && 'Vuelve al paso de fecha y hora para elegir otro.'}
-        {submitError.includes('horario') && <Button size="sm" variant="outline" className="mt-3 block w-full hover:brightness-95 sm:ml-3 sm:mt-0 sm:inline-flex sm:w-auto" style={SITE_BTN_OUTLINE}
+        {submitError.includes('horario') && <Button size="sm" variant="outline" className="mt-3 block w-full hover:brightness-95 sm:ml-3 sm:mt-0 sm:inline-flex sm:w-auto" style={{ ...SITE_BTN_OUTLINE, ...WRAP_BTN }}
           onClick={() => { setSubmitError(''); setStep(2); }}>Elegir otro horario</Button>}</Alert>}
       {turnstileWidget && <div className="mt-5">{turnstileWidget}</div>}
-      <div className="mt-5 flex gap-3">
-        <Button variant="ghost" onClick={() => setStep(3)} disabled={submitting}><ChevronLeft className="size-4" /> Atrás</Button>
-        <Button className="flex-1 hover:brightness-95" size="lg" loading={submitting} disabled={turnstileMisconfigured} onClick={() => void confirm()}>
-          {submitting ? 'Agendando…' : 'Confirmar mi cita'}</Button>
+      <div className="mt-5 flex items-stretch gap-2 sm:gap-3">
+        <Button variant="ghost" size="lg" className="shrink-0" style={BACK_BTN} onClick={() => setStep(3)} disabled={submitting}><ChevronLeft aria-hidden className="size-4 shrink-0" /> Atrás</Button>
+        <Button className="min-w-0 flex-1 hover:brightness-95" size="lg" style={WRAP_BTN} loading={submitting} disabled={turnstileMisconfigured} onClick={() => void confirm()}>
+          {submitting ? 'Agendando…' : `Confirmar mi cita${priceLabel ? ` · ${priceLabel}` : ''}`}</Button>
       </div>
-      <p className="mt-3 text-center text-xs leading-relaxed text-ink/65">Sin pago en línea. Puedes cancelar o reagendar desde tu enlace seguro.{availabilityDemo !== false ? ' Demo: la disponibilidad es de ejemplo hasta conectar el espejo de Google Calendar, así que tu horario queda sujeto a confirmación.' : ''}{site.disclaimer ? ` ${site.disclaimer}` : ''}</p>
+      <p className="mt-3 text-center text-xs leading-relaxed text-ink/65">Aquí no pagas en línea. Al confirmar verás tu código en pantalla; guárdalo como tu constancia.{demoAvailability ? ' Demo: la disponibilidad es de ejemplo hasta conectar el espejo de Google Calendar, así que tu horario queda sujeto a confirmación y aún no se envían mensajes reales.' : ''}{site.disclaimer ? ` ${site.disclaimer}` : ''}</p>
     </div>}
 
-    {step < 3 && <div className="mt-6 flex gap-3">
-      {step > 0 && <Button variant="ghost" onClick={() => setStep(step - 1)}><ChevronLeft className="size-4" /> Atrás</Button>}
+    {step < 3 && <div className="mt-6 flex items-stretch gap-2 sm:gap-3">
+      {step > 0 && <Button variant="ghost" size="lg" className="shrink-0" style={BACK_BTN} onClick={() => setStep(prevStep)}><ChevronLeft aria-hidden className="size-4 shrink-0" /> Atrás</Button>}
       {/* Con horario elegido ya no es lista de espera: si venía de ese
           modo (Atrás desde tus datos) y escoge horario, el paso 3 debe
           ser reserva normal, no seguir anotando en waitlist. */}
-      <Button className="flex-1 hover:brightness-95" size="lg" disabled={!canNext}
-        onClick={() => { if (step === 2 && slot) setWaitlistMode(false); setStep(step + 1); }}>
-        Continuar <ChevronRight className="size-4" /></Button>
+      <Button className="min-w-0 flex-1 hover:brightness-95" size="lg" style={WRAP_BTN} disabled={!canNext}
+        onClick={() => { if (step === 2 && slot) setWaitlistMode(false); setStep(nextStep); }}>
+        {primaryLabel} <ChevronRight aria-hidden className="size-4 shrink-0" /></Button>
     </div>}
   </div>;
 }

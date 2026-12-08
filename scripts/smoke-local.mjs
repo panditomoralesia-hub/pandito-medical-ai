@@ -656,12 +656,12 @@ async function main() {
         `foto no servida: ${photoRes.status} ${photoRes.headers.get('content-type')} ${photoBytes} bytes`);
       // Contacto humano visible confirmado (solo contacto; la
       // automatización es Messenger, sin WhatsApp Cloud API).
-      assert(r.json.phone === '956 509 1964' && r.json.phoneUrl === 'tel:+529565091964',
+      assert(r.json.phone === '956 509 1964' && r.json.phoneUrl === 'tel:+19565091964',
         `contacto visible inesperado: phone=${r.json.phone} phoneUrl=${r.json.phoneUrl}`);
       assert(clinic.phone === '956 509 1964', `clinic.phone inesperado: ${clinic.phone}`);
       // wa.me es solo el enlace de contacto humano autorizado: se
       // verifica el enlace publicado, sin automatización WhatsApp.
-      assert(r.json.whatsapp === '956 509 1964' && r.json.whatsappUrl === 'https://wa.me/529565091964',
+      assert(r.json.whatsapp === '956 509 1964' && r.json.whatsappUrl === 'https://wa.me/19565091964',
         `contacto wa.me inesperado: whatsapp=${r.json.whatsapp} whatsappUrl=${r.json.whatsappUrl}`);
       // Demo fuera de buscadores: el index servido (mismo paso, sin
       // sumar pasos al denominador) debe traer noindex,nofollow; se
@@ -770,7 +770,7 @@ async function main() {
         `manage sin flags demo honestos: availabilityDemo=${r.json.availabilityDemo} googleMirrorConnected=${r.json.googleMirrorConnected}`);
       assert(r.json.phone === '956 509 1964',
         `manage sin contacto visible 956 509 1964: phone=${r.json.phone}`);
-      assert(r.json.whatsappUrl === 'https://wa.me/529565091964',
+      assert(r.json.whatsappUrl === 'https://wa.me/19565091964',
         `manage sin contacto wa.me autorizado: whatsappUrl=${r.json.whatsappUrl}`);
       return `folio ${r.json.appointment.code} visible con su enlace, contacto y aviso demo`;
     });
