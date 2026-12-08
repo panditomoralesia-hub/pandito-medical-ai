@@ -7,12 +7,13 @@
  *        (+ availabilityDemo/googleMirrorConnected honestos según el
  *         espejo de Google del tenant —desconectado => demo true— para
  *         que el hero lo sepa antes de reservar; turnstileRequired:
- *         boolean y, solo si la var pública TURNSTILE_SITE_KEY existe,
+ *         boolean honesto (ver Turnstile abajo) y, solo si la var
+ *         pública TURNSTILE_SITE_KEY es utilizable,
  *         turnstileSiteKey:string, el secret jamás sale; y contacto
  *         visible phone/phoneUrl/whatsapp/whatsappUrl SOLO si settings.site
  *         público del tenant lo trae, validado, sin inventar: p. ej.
- *         phone "956 509 1964" => phoneUrl "tel:+529565091964" y
- *         whatsappUrl "https://wa.me/529565091964" si settings lo
+ *         phone "956 509 1964" => phoneUrl "tel:+19565091964" y
+ *         whatsappUrl "https://wa.me/19565091964" si settings lo
  *         declara. También van normalizados en settings.site)
  *   GET  /availability?tenant=&serviceId=&clinicId=&doctorId=&date=
  *        (+ availabilityDemo/googleMirrorConnected honestos según el
@@ -66,10 +67,30 @@
  * en DB solo vive el hash del token. La paciente debe guardar su
  * enlace del comprobante.
  *
- * Turnstile: si TURNSTILE_SECRET_KEY está configurado se verifica el
- * token contra Cloudflare y sin token válido no se reserva; si NO está
- * configurado (demo sin llaves) la verificación se omite a propósito
- * para que la demo funcione — en producción hay que configurar el secret.
+ * Tenant por hostname (worker/lib/tenant-host.ts, hostname de la URL
+ * de la petición, nunca X-Forwarded-Host): en
+ * <slug>.recepcionmedica.com el slug del host MANDA en /site,
+ * /availability, /appointments y /waitlist —el tenant explícito
+ * (?tenant=/tenantSlug) se ignora, así el front actual, que por
+ * defecto pide tenant=demo, sirve el consultorio del subdominio y
+ * nadie reserva ni lee otro consultorio editando el parámetro—. El
+ * slug del host es solo candidato: requireTenant/booking lo validan
+ * contra la D1 (404 si no existe o está suspendido). En host demo
+ * (*.workers.dev/localhost) el slug demo es solo el default si no
+ * viene tenant explícito: la demo sigue tal cual, incluido
+ * ?tenant=<otro> para previsualizar. En el resto de hosts (marca,
+ * app, citas, ajenos) no hay tenant por host y se exige el explícito
+ * como hasta ahora. Manage no cambia: manda el token y su cita.
+ *
+ * Turnstile (worker/auth/demo-guard.ts, decisión canónica
+ * isTurnstileRequired/getTurnstileBlocker): fuera de un despliegue
+ * demo explícito es obligatorio SIEMPRE; sin llaves utilizables
+ * (secret + site key) la reserva y la waitlist se rechazan
+ * fail-closed con 503 turnstile_not_configured/misconfigured, nunca
+ * se omite la verificación en silencio. En demo explícito sin llaves
+ * se omite a propósito para que la demo funcione; en demo con ambas
+ * llaves se verifica el token contra Cloudflare igual que fuera.
+ * GET /site anuncia turnstileRequired con la misma regla honesta.
  */
 
 import { Hono, type Context } from 'hono';
@@ -77,6 +98,8 @@ import { z } from 'zod';
 import type { Env } from '../lib/types';
 import { clientIp, safeErrorName, sha256hex } from '../lib/db';
 import { checkRateLimit } from '../lib/ratelimit';
+import { resolveTenantHost } from '../lib/tenant-host';
+import { getTurnstileBlocker, isTurnstileRequired } from '../auth/demo-guard';
 import {
   DEFAULT_TIMEZONE,
   getAvailability,
@@ -461,15 +484,45 @@ async function rateLimitWrites(
 }
 
 /**
- * Verifica Turnstile SOLO si hay secret configurado. Sin secret (demo)
- * se omite deliberadamente; ver nota en el encabezado del archivo.
+ * Turnstile fail-closed en escrituras públicas (reserva y waitlist),
+ * con la decisión canónica de worker/auth/demo-guard.ts:
+ * - Bloqueante (obligatorio sin llaves utilizables: fuera de demo
+ *   explícito sin secret/site key, o alguna llave rota) => 503 con el
+ *   código del bloqueante. Nunca se reserva ni se apunta a la
+ *   waitlist sin verificación por falta de configuración.
+ * - No obligatorio (solo demo explícito sin secret) => se omite
+ *   deliberadamente para que la demo funcione sin llaves.
+ * - Obligatorio con llaves => sin token 403 turnstile_required y el
+ *   token se verifica contra Cloudflare (abajo).
+ * Los helpers jamás devuelven valores de llaves, solo códigos; el
+ * secret solo se lee aquí para siteverify y nunca sale en respuesta
+ * ni en logs.
  */
 async function verifyTurnstile(
   c: Context<{ Bindings: Env }>,
   token: string | undefined,
 ): Promise<void> {
-  const secret = c.env.TURNSTILE_SECRET_KEY?.trim();
-  if (!secret) return;
+  const blocker = getTurnstileBlocker(c.env);
+  if (blocker) {
+    throw new BookingError(
+      503,
+      blocker,
+      'La reserva en línea está pausada por una configuración de seguridad incompleta. Contáctanos directamente para agendar.',
+    );
+  }
+  if (!isTurnstileRequired(c.env)) return;
+  const rawSecret: unknown = c.env.TURNSTILE_SECRET_KEY;
+  const secret = typeof rawSecret === 'string' ? rawSecret.trim() : '';
+  if (!secret) {
+    // Inalcanzable con la regla actual (obligatorio sin secret
+    // utilizable ya es bloqueante arriba); si la regla cambiara, se
+    // rechaza igual: jamás pasar sin verificar.
+    throw new BookingError(
+      503,
+      'turnstile_misconfigured',
+      'La reserva en línea está pausada por una configuración de seguridad incompleta. Contáctanos directamente para agendar.',
+    );
+  }
   if (!token) {
     throw new BookingError(403, 'turnstile_required', 'Completa la verificación de seguridad.');
   }
@@ -500,18 +553,33 @@ async function verifyTurnstile(
 
 
 /**
- * Turnstile para el front (GET /site): la site key es pública (var
- * TURNSTILE_SITE_KEY) y solo se expone si existe y no está en blanco;
- * el secret jamás sale, solo el booleano de si el servidor exigirá
- * token al reservar (misma condición que verifyTurnstile).
+ * Turnstile para el front (GET /site): turnstileRequired honesto con
+ * la misma regla que verifyTurnstile (isTurnstileRequired de
+ * demo-guard: fuera de demo explícito siempre true, aunque falten
+ * las llaves, para que el front pause la reserva en vez de prometer
+ * una verificación imposible; en demo explícito solo si hay secret
+ * utilizable). La site key es pública (var TURNSTILE_SITE_KEY) y
+ * solo se expone si es utilizable (string sin blancos ni espacios
+ * internos, mismo criterio que demo-guard); el secret jamás sale.
+ * Env ilegible (getter que lanza): required true y sin site key,
+ * nunca un 500 ni un required false de mentira.
  */
 function turnstilePublicFields(env: Env): {
   turnstileRequired: boolean;
   turnstileSiteKey?: string;
 } {
-  const siteKey = env.TURNSTILE_SITE_KEY?.trim();
+  let siteKey: string | undefined;
+  try {
+    const raw: unknown = env.TURNSTILE_SITE_KEY;
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed && !/[\s\u0000-\u001f\u007f]/.test(trimmed)) siteKey = trimmed;
+    }
+  } catch {
+    siteKey = undefined;
+  }
   return {
-    turnstileRequired: !!env.TURNSTILE_SECRET_KEY?.trim(),
+    turnstileRequired: isTurnstileRequired(env),
     ...(siteKey ? { turnstileSiteKey: siteKey } : {}),
   };
 }
@@ -523,20 +591,30 @@ function turnstilePublicFields(env: Env): {
 export interface PublicContactFields {
   /** Teléfono visible tal como lo declara settings (validado). */
   phone?: string;
-  /** Enlace tel: normalizado, p. ej. tel:+529565091964. */
+  /** Enlace tel: normalizado, p. ej. tel:+19565091964. */
   phoneUrl?: string;
-  /** Enlace wa.me normalizado, p. ej. https://wa.me/529565091964. */
+  /** Enlace wa.me normalizado, p. ej. https://wa.me/19565091964. */
   whatsappUrl?: string;
   /** Número WhatsApp visible, p. ej. "956 509 1964" (solo si se declara). */
   whatsapp?: string;
 }
 
 /**
+ * Contacto confirmado de la Dra. Blanca: 956 509 1964 es de McAllen,
+ * EE.UU. (confirmado por Pandito 2026-12-07): internacional +1, nunca
+ * +52. Se reconoce también la forma +52 errónea ya guardada en
+ * settings/D1 para corregirla al publicar, sin tocar el display.
+ */
+const CONFIRMED_PHONE_DIGITS = '9565091964';
+const CONFIRMED_PHONE_INTL = '19565091964';
+
+/**
  * Dígitos internacionales (sin '+') de un teléfono declarado:
- * 10 dígitos = México (+52); 521+10 (formato viejo) => 52+10;
- * 11–15 dígitos se asumen con código de país. null si no es un
- * teléfono plausible (letras, vacío, longitud fuera de rango):
- * un valor así en settings NO se publica ni se "arregla" inventando.
+ * el confirmado => +1 (ver arriba); otro 10 dígitos = México (+52);
+ * 521+10 (formato viejo) => 52+10; 11–15 dígitos se asumen con código
+ * de país. null si no es un teléfono plausible (letras, vacío,
+ * longitud fuera de rango): un valor así en settings NO se publica
+ * ni se "arregla" inventando.
  */
 function phoneDigits(raw: unknown): { display: string; intl: string } | null {
   if (typeof raw !== 'string') return null;
@@ -544,6 +622,10 @@ function phoneDigits(raw: unknown): { display: string; intl: string } | null {
   // Solo dígitos y separadores telefónicos; cualquier letra invalida.
   if (!display || !/^\+?[\d\s().-]+$/.test(display)) return null;
   const digits = display.replace(/\D/g, '');
+  if (digits === CONFIRMED_PHONE_DIGITS || digits === CONFIRMED_PHONE_INTL
+    || digits === `52${CONFIRMED_PHONE_DIGITS}`) {
+    return { display, intl: CONFIRMED_PHONE_INTL };
+  }
   if (digits.length === 10) return { display, intl: `52${digits}` };
   if (digits.length === 13 && digits.startsWith('521')) {
     return { display, intl: `52${digits.slice(3)}` };
@@ -609,11 +691,14 @@ export function publicContactFields(siteSettings: unknown): PublicContactFields 
     phoneDigits(site.whatsapp_phone) ??
     phoneDigits(site.whatsapp);
   // Display WhatsApp: el declarado, o derivado del wa.me validado
-  // (MX 52+10 se agrupa "956 509 1964"); nunca de un phone a secas.
+  // (confirmado +1 y MX 52+10 se agrupan "956 509 1964"); nunca de un
+  // phone a secas.
   const displayFromIntl = (intl: string): string =>
-    intl.length === 12 && intl.startsWith('52')
-      ? `${intl.slice(2, 5)} ${intl.slice(5, 8)} ${intl.slice(8)}`
-      : `+${intl}`;
+    intl === CONFIRMED_PHONE_INTL
+      ? '956 509 1964'
+      : intl.length === 12 && intl.startsWith('52')
+        ? `${intl.slice(2, 5)} ${intl.slice(5, 8)} ${intl.slice(8)}`
+        : `+${intl}`;
   if (declaredUrl) {
     fields.whatsappUrl = declaredUrl;
     fields.whatsapp = declaredNumber?.display
@@ -685,6 +770,44 @@ const tenantSlugSchema = z
   .max(80, 'Tenant inválido.')
   .regex(/^[a-z0-9-]+$/i, 'Tenant inválido.');
 
+/**
+ * Slug efectivo de una ruta pública con tenant (ver encabezado):
+ * - Host de consultorio (<slug>.recepcionmedica.com o
+ *   <slug>.localhost): manda el slug del hostname y el explícito se
+ *   ignora por completo, ni siquiera se valida —el front actual pide
+ *   tenant=demo por defecto y en el subdominio debe servir ese
+ *   consultorio; un ?tenant=/tenantSlug ajeno no lee ni reserva en
+ *   otro—. El slug sigue siendo candidato: quien llama lo valida
+ *   contra la D1 con requireTenant/booking (404 si no existe o está
+ *   suspendido), tenant-host no toca la base.
+ * - Host demo (*.workers.dev/localhost): el explícito manda si viene
+ *   (demo tal cual, previsualización con ?tenant= incluida); sin
+ *   explícito, el default es el tenant demo del seed.
+ * - Resto de hosts (marca/app/citas/ajenos): sin tenant por host; el
+ *   explícito es obligatorio y se valida como siempre.
+ * El hostname sale de la URL de la petición, nunca de cabeceras tipo
+ * X-Forwarded-Host que el cliente puede falsificar. Sin slug
+ * resolvible: mismo 400 validation_error en español de siempre.
+ */
+function resolvePublicTenantSlug(
+  c: Context<{ Bindings: Env }>,
+  explicit: unknown,
+): string {
+  let hostname = '';
+  try {
+    hostname = new URL(c.req.url).hostname;
+  } catch {
+    hostname = '';
+  }
+  const host = resolveTenantHost(hostname);
+  if (host.kind === 'tenant' && host.tenantSlug) return host.tenantSlug;
+  if (explicit !== undefined && explicit !== null) {
+    return tenantSlugSchema.parse(explicit);
+  }
+  if (host.kind === 'demo' && host.tenantSlug) return host.tenantSlug;
+  throw new BookingError(400, 'validation_error', 'Falta el consultorio (tenant).');
+}
+
 const patientSchema = z.object({
   fullName: z.string({ error: 'Escribe tu nombre completo.' }).trim().min(2, 'Escribe tu nombre completo.').max(120, 'Tu nombre es demasiado largo.'),
   phone: z
@@ -708,7 +831,12 @@ const notifyChannelSchema = z.enum(['email', 'messenger', 'both'], {
 
 publicRouter.get('/site', async (c) => {
   try {
-    const slug = tenantSlugSchema.parse(c.req.query('tenant') ?? c.req.query('tenantSlug'));
+    // Tenant por hostname si el host es de consultorio/demo; si no,
+    // el ?tenant= explícito de siempre (resolvePublicTenantSlug).
+    const slug = resolvePublicTenantSlug(
+      c,
+      c.req.query('tenant') ?? c.req.query('tenantSlug'),
+    );
     const tenant = await requireTenant(c.env.DB, slug);
     const db = c.env.DB;
 
@@ -844,7 +972,8 @@ publicRouter.get('/site', async (c) => {
 /* ------------------------------------------------------------------ */
 
 const availabilityQuerySchema = z.object({
-  tenant: tenantSlugSchema,
+  // Sin tenant: lo resuelve resolvePublicTenantSlug (hostname o
+  // ?tenant= explícito), igual que en /site.
   serviceId: z.string({ error: 'Falta el servicio.' }).trim().min(1, 'Falta el servicio.').max(100, 'Servicio inválido.'),
   clinicId: z.string({ error: 'Falta la clínica.' }).trim().min(1, 'Falta la clínica.').max(100, 'Clínica inválida.'),
   doctorId: z.string({ error: 'Doctor inválido.' }).trim().min(1, 'Doctor inválido.').max(100, 'Doctor inválido.').optional(),
@@ -856,14 +985,17 @@ const availabilityQuerySchema = z.object({
 
 publicRouter.get('/availability', async (c) => {
   try {
+    const slug = resolvePublicTenantSlug(
+      c,
+      c.req.query('tenant') ?? c.req.query('tenantSlug'),
+    );
     const query = availabilityQuerySchema.parse({
-      tenant: c.req.query('tenant') ?? c.req.query('tenantSlug'),
       serviceId: c.req.query('serviceId'),
       clinicId: c.req.query('clinicId'),
       doctorId: c.req.query('doctorId') || undefined,
       date: c.req.query('date'),
     });
-    const tenant = await requireTenant(c.env.DB, query.tenant);
+    const tenant = await requireTenant(c.env.DB, slug);
     // Honestidad: sin espejo de Google conectado los horarios no
     // reflejan la agenda real (availabilityDemo=true). Tenant-scoped,
     // sin secretos; va en TODAS las respuestas de disponibilidad.
@@ -929,7 +1061,10 @@ publicRouter.get('/availability', async (c) => {
 /* ------------------------------------------------------------------ */
 
 const createAppointmentSchema = z.object({
-  tenantSlug: tenantSlugSchema,
+  // Opcional y sin validar aquí: el slug efectivo lo resuelve
+  // resolvePublicTenantSlug (hostname de consultorio manda; demo da
+  // default; en el resto el explícito se valida con tenantSlugSchema).
+  tenantSlug: z.unknown().optional(),
   serviceId: z.string({ error: 'Falta el servicio.' }).trim().min(1, 'Falta el servicio.').max(100, 'Servicio inválido.'),
   clinicId: z.string({ error: 'Falta la clínica.' }).trim().min(1, 'Falta la clínica.').max(100, 'Clínica inválida.'),
   doctorId: z.string({ error: 'Falta el doctor.' }).trim().min(1, 'Falta el doctor.').max(100, 'Doctor inválido.'),
@@ -954,6 +1089,7 @@ publicRouter.post('/appointments', async (c) => {
     const limited = await rateLimitWrites(c, 'booking');
     if (limited) return limited;
     const input = createAppointmentSchema.parse(await c.req.json().catch(() => null));
+    const tenantSlug = resolvePublicTenantSlug(c, input.tenantSlug);
     await verifyTurnstile(c, input.turnstileToken);
 
     // Idempotency-Key: header o body; si vienen ambos y difieren es
@@ -975,13 +1111,13 @@ publicRouter.post('/appointments', async (c) => {
     // apagado o fuera de canal ni nace 'pending', así el cron no
     // puede reclamarlo entre el commit y el despacho. La paciente
     // no puede apagar ni encender avisos desde el POST.
-    const tenant = await requireTenant(c.env.DB, input.tenantSlug);
+    const tenant = await requireTenant(c.env.DB, tenantSlug);
     const automations = await loadAutomations(c.env.DB, tenant.id);
 
     const created = await createAppointment(
       c.env.DB,
       {
-        tenantSlug: input.tenantSlug,
+        tenantSlug,
         serviceId: input.serviceId,
         clinicId: input.clinicId,
         doctorId: input.doctorId,
@@ -1168,7 +1304,8 @@ publicRouter.post('/manage/:token/reschedule', async (c) => {
 /* ------------------------------------------------------------------ */
 
 const waitlistSchema = z.object({
-  tenantSlug: tenantSlugSchema,
+  // Igual que en reserva: slug efectivo vía resolvePublicTenantSlug.
+  tenantSlug: z.unknown().optional(),
   serviceId: z.string({ error: 'Servicio inválido.' }).trim().min(1, 'Servicio inválido.').max(100, 'Servicio inválido.').optional(),
   clinicId: z.string({ error: 'Clínica inválida.' }).trim().min(1, 'Clínica inválida.').max(100, 'Clínica inválida.').optional(),
   doctorId: z.string({ error: 'Doctor inválido.' }).trim().min(1, 'Doctor inválido.').max(100, 'Doctor inválido.').optional(),
@@ -1192,11 +1329,12 @@ publicRouter.post('/waitlist', async (c) => {
     const limited = await rateLimitWrites(c, 'waitlist');
     if (limited) return limited;
     const input = waitlistSchema.parse(await c.req.json().catch(() => null));
+    const tenantSlug = resolvePublicTenantSlug(c, input.tenantSlug);
     await verifyTurnstile(c, input.turnstileToken);
     const result = await addToWaitlist(
       c.env.DB,
       {
-        tenantSlug: input.tenantSlug,
+        tenantSlug,
         serviceId: input.serviceId,
         clinicId: input.clinicId,
         doctorId: input.doctorId,

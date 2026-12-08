@@ -11,6 +11,15 @@
  * no puede leer el mismo count y rebasar el límite. La ventana vencida se
  * reinicia dentro de la misma sentencia (CASE sobre window_start).
  * La clave se guarda hasheada (SHA-256) para no almacenar emails/IPs en claro.
+ *
+ * Fail-closed: parámetros inválidos, binding D1 ausente, fallo al hashear
+ * o un RETURNING corrupto DENIEGAN (nunca lanzan al caller, que podría
+ * fallar abierto, y nunca acuñan una cubeta fresca en memoria). Solo un
+ * error de transporte de D1 cae al fallback en memoria, que también
+ * limita y deniega claves nuevas si está lleno de cubetas vigentes.
+ * Los logs llevan solo un nombre de error de allowlist (safeErrorName),
+ * jamás la clave ni el mensaje crudo, y van con tope de frecuencia para
+ * que un flood no se convierta en flood de logs.
  */
 import { nowIso, safeErrorName, sha256hex } from './db';
 
@@ -34,8 +43,45 @@ const memory = new Map<string, MemoryEntry>();
 /** Tope del fallback en memoria: sin él, claves rotadas lo harían crecer sin fin. */
 const MEMORY_MAX_ENTRIES = 10_000;
 
+/** SHA-256 hex exacto: si el helper devolviera otra cosa, no se persiste. */
+const HASHED_KEY_SHAPE = /^[0-9a-f]{64}$/;
+/** Caracteres de control en la clave: colisiones/confusión de cubetas. */
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
+/** Desfase de reloj tolerado antes de tratar window_start como corrupto. */
+const CLOCK_SKEW_MS = 60_000;
+
+function isValidKey(key: unknown): key is string {
+  return (
+    typeof key === 'string' &&
+    key.length > 0 &&
+    key.length <= 512 &&
+    key.trim().length > 0 &&
+    !CONTROL_CHARS.test(key)
+  );
+}
+
+function denied(retryAfterSeconds: number): RateLimitResult {
+  return { allowed: false, remaining: 0, retryAfterSeconds };
+}
+
+/** Log sin PII y con tope: 1 por minuto e isolate, solo nombre allowlist. */
+let lastLogMs = 0;
+function logFailure(kind: string, err: unknown): void {
+  const nowMs = Date.now();
+  if (nowMs - lastLogMs < 60_000) return;
+  lastLogMs = nowMs;
+  console.error(`rate_limits ${kind}:`, safeErrorName(err));
+}
+
+let lastPruneMs = 0;
 function pruneMemory(nowMs: number): void {
   if (memory.size < MEMORY_MAX_ENTRIES) return;
+  // Con la memoria llena de cubetas vigentes, escanear las 10k en cada
+  // clave nueva sería amplificación de CPU para quien rota claves: se
+  // poda como mucho cada 5 s y mientras tanto la clave nueva se deniega
+  // (fail-closed; a lo sumo espera unos segundos tras vencer ventanas).
+  if (nowMs - lastPruneMs < 5_000) return;
+  lastPruneMs = nowMs;
   for (const [key, entry] of memory) {
     if (nowMs - entry.windowStartMs >= entry.windowSeconds * 1000) memory.delete(key);
   }
@@ -47,7 +93,12 @@ function pruneMemory(nowMs: number): void {
 
 function checkMemory(key: string, limit: number, windowSeconds: number, nowMs: number): RateLimitResult {
   const entry = memory.get(key);
-  if (!entry || nowMs - entry.windowStartMs >= entry.windowSeconds * 1000) {
+  // La ventana efectiva es la MAYOR vista para la cubeta: si este caller
+  // pide una ventana más larga que la que creó la cubeta, no debe
+  // reiniciarse al vencer la corta (en D1 el cutoff largo ya la conserva;
+  // aquí se iguala). Una ventana más corta nunca acorta la vigente.
+  const effectiveWindow = entry ? Math.max(entry.windowSeconds, windowSeconds) : windowSeconds;
+  if (!entry || nowMs - entry.windowStartMs >= effectiveWindow * 1000) {
     if (!entry) {
       pruneMemory(nowMs);
       if (memory.size >= MEMORY_MAX_ENTRIES) {
@@ -62,7 +113,9 @@ function checkMemory(key: string, limit: number, windowSeconds: number, nowMs: n
   // corta original daría intentos extra antes de tiempo. (En D1 la
   // ventana larga ya manda vía cutoff; aquí se iguala el criterio.)
   if (windowSeconds > entry.windowSeconds) entry.windowSeconds = windowSeconds;
-  entry.count += 1;
+  // Tope al contador (máximo límite válido + 1): no crecer sin fin ante
+  // un flood sostenido, sin subcontar si otro caller usa un límite mayor.
+  if (entry.count <= 10_000) entry.count += 1;
   if (entry.count > limit) {
     const retry = Math.ceil((entry.windowStartMs + entry.windowSeconds * 1000 - nowMs) / 1000);
     // Tope en la ventana, como en D1: un reloj que retrocede no debe
@@ -95,19 +148,32 @@ export async function checkRateLimit(
   // acotados y clave no vacía (una clave vacía compartiría cubeta global
   // y un límite fraccionario/gigante sería un bug del caller).
   if (
-    typeof key !== 'string' ||
-    key.length === 0 ||
-    key.length > 512 ||
+    !isValidKey(key) ||
     !Number.isInteger(limit) ||
     limit < 1 ||
     limit > 10_000 ||
     !Number.isInteger(windowSeconds) ||
     windowSeconds < 1 ||
-    windowSeconds > 86_400
+    windowSeconds > 86_400 ||
+    // Binding ausente o de forma inesperada = mala configuración:
+    // denegar, no degradar en silencio al límite por isolate.
+    !db ||
+    typeof db.prepare !== 'function'
   ) {
-    return { allowed: false, remaining: 0, retryAfterSeconds: 60 };
+    return denied(60);
   }
-  const hashedKey = await sha256hex(key);
+  let hashedKey: string;
+  try {
+    hashedKey = await sha256hex(key);
+  } catch (err) {
+    // Sin hash no se guarda la clave en claro ni se deja pasar: denegar.
+    logFailure('hash falló, denegando', err);
+    return denied(60);
+  }
+  if (!HASHED_KEY_SHAPE.test(hashedKey)) {
+    logFailure('hash con forma inesperada, denegando', new Error('hash_shape'));
+    return denied(60);
+  }
   const nowMs = Date.now();
   const now = nowIso(new Date(nowMs));
   const expires = nowIso(new Date(nowMs + windowSeconds * 1000));
@@ -128,14 +194,24 @@ export async function checkRateLimit(
       )
       .bind(hashedKey, now, expires, now, cutoff, cutoff, cutoff)
       .first<{ count: number; window_start: string }>();
-    if (!row || !Number.isInteger(row.count) || row.count < 1) {
-      throw new Error('rate_limits: RETURNING sin fila');
+    // RETURNING corrupto (sin fila, count no entero, window_start no
+    // parseable o en el futuro más allá del desfase de reloj) DENIEGA:
+    // caer a memoria acuñaría una cubeta fresca y saltaría el contador
+    // real. Solo los errores de transporte de D1 usan el fallback.
+    const windowStartMs =
+      row && typeof row.window_start === 'string' ? Date.parse(row.window_start) : Number.NaN;
+    if (
+      !row ||
+      !Number.isInteger(row.count) ||
+      row.count < 1 ||
+      Number.isNaN(windowStartMs) ||
+      windowStartMs > nowMs + CLOCK_SKEW_MS
+    ) {
+      logFailure('RETURNING corrupto, denegando', new Error('returning_shape'));
+      return denied(windowSeconds);
     }
     if (row.count > limit) {
-      const windowStartMs = Date.parse(row.window_start);
-      const retry = Number.isNaN(windowStartMs)
-        ? windowSeconds
-        : Math.ceil((windowStartMs + windowSeconds * 1000 - nowMs) / 1000);
+      const retry = Math.ceil((windowStartMs + windowSeconds * 1000 - nowMs) / 1000);
       // Tope en la ventana: un window_start futuro/corrupto en D1 no debe
       // producir un Retry-After de años que el cliente obedezca.
       return {
@@ -146,24 +222,36 @@ export async function checkRateLimit(
     }
     return { allowed: true, remaining: Math.max(limit - row.count, 0), retryAfterSeconds: 0 };
   } catch (err) {
-    console.error('rate_limits D1 falló, usando memoria:', safeErrorName(err));
+    logFailure('D1 falló, usando memoria', err);
     return checkMemory(hashedKey, limit, windowSeconds, nowMs);
   }
 }
 
 /** Limpia el contador (p. ej. tras un login exitoso). Nunca lanza. */
 export async function resetRateLimit(db: D1Database, key: string): Promise<void> {
-  if (typeof key !== 'string' || key.length === 0 || key.length > 512) return;
-  const hashedKey = await sha256hex(key);
+  if (!isValidKey(key)) return;
+  let hashedKey: string;
+  try {
+    hashedKey = await sha256hex(key);
+  } catch (err) {
+    logFailure('reset: hash falló', err);
+    return;
+  }
+  if (!HASHED_KEY_SHAPE.test(hashedKey)) return;
   memory.delete(hashedKey);
+  if (!db || typeof db.prepare !== 'function') return;
   try {
     await db.prepare('DELETE FROM rate_limits WHERE bucket_key = ?').bind(hashedKey).run();
   } catch (err) {
-    console.error('resetRateLimit D1 falló:', safeErrorName(err));
+    // La cubeta D1 sobrevive: el siguiente check sigue contando contra
+    // ella (fail-closed), no se acuña ventana nueva por el fallo.
+    logFailure('reset D1 falló', err);
   }
 }
 
 /** Solo para tests: limpia el fallback en memoria. */
 export function __clearMemoryRateLimits(): void {
   memory.clear();
+  lastLogMs = 0;
+  lastPruneMs = 0;
 }

@@ -56,9 +56,12 @@
  *   permanente, lun-vie 16:40, última cita 20:00, 40 min). La
  *   configuración del tenant siempre manda sobre el respaldo.
  * - Validador determinista de salida: si el modelo inventa vigencia,
- *   escasez/cupos, fecha de término, fin de semana, precio u horario no
- *   confirmado, su respuesta NO se envía; se reemplaza por el fallback
- *   seguro que ofrece la oferta principal + enlace de agenda.
+ *   escasez/cupos/urgencia suave, fecha de término, fin de semana,
+ *   precio, horario, duración, días, folio, envío, disponibilidad,
+ *   confirmación/transferencia sin tool, servicio/pago/dirección sin
+ *   respaldo, o mete recomendación/diagnóstico/triaje médico, su
+ *   respuesta NO se envía; se reemplaza por el fallback seguro que
+ *   ofrece la oferta principal + enlace de agenda.
  * - Si DeepSeek cae o no hay clave: ese mismo fallback con la oferta.
  * - Automations + despacho inmediato (mismo criterio que el panel
  *   admin, worker/routes/admin.ts automationRule/planAdminNotification
@@ -271,15 +274,15 @@ const DEFAULT_MAIN_OFFER: AiMainOffer = {
 
 /**
  * Contacto humano confirmado por Pandito (2026-12-07): teléfono/WhatsApp
- * 956 509 1964 SOLO para atención humana visible. La automatización es
- * solo por Messenger: nunca WhatsApp Cloud API, confirmaciones,
+ * 956 509 1964, de McAllen, EE.UU. (+1, nunca +52), SOLO para atención
+ * humana visible. La automatización es solo por Messenger: nunca WhatsApp Cloud API, confirmaciones,
  * recordatorios ni respuestas automáticas por WhatsApp.
  */
 const PUBLIC_HUMAN_PHONE_DISPLAY = '956 509 1964';
 const PUBLIC_HUMAN_PHONE_DIGITS = '9565091964';
-/** Formas exactas del número confirmado (con/sin +52, tel:/wa.me). */
+/** Formas exactas del número confirmado (con/sin +1, tel:/wa.me). */
 const PUBLIC_HUMAN_PHONE_RE =
-  /(?<!\d)(?:\+?52[\s.-]?)?956[\s.-]?509[\s.-]?1964(?!\d)/g;
+  /(?<!\d)(?:\+?1[\s.-]?)?956[\s.-]?509[\s.-]?1964(?!\d)/g;
 
 /** ¿El tenant usa el respaldo etapa 1 (sin mainOffer ni rules propios)? */
 function usesDefaultOffer(settings?: AiSettings | null): boolean {
@@ -511,7 +514,15 @@ const OUTPUT_FORBIDDEN: { reason: string; pattern: RegExp }[] = [
   },
   {
     reason: 'descuento_inventado',
-    pattern: /\b(descuento|rebaja|2x1|meses sin intereses)\b/i,
+    pattern:
+      /\b(descuento|rebaja|2x1|meses sin intereses)\b|\b\d+\s+por\s+\d+\b|\bdos por uno\b|\b(precio|oferta|promoci[óo]n) de lanzamiento\b|\boferta por lanzamiento\b/i,
+  },
+  {
+    // Escasez/urgencia suave sin cupos ni fecha: «última oportunidad»,
+    // «se agotan», «no te quedes fuera» presionan igual que un cupo.
+    reason: 'escasez_urgencia',
+    pattern:
+      /[úu]ltima oportunidad|se (est[áa]n )?agotando|se agotan|no te quedes fuera|corre,? que se|ap[úu]rate|date prisa/i,
   },
 ];
 
@@ -616,9 +627,57 @@ function extractTimes(text: string): { raw: string; candidates: number[] }[] {
   };
   const wordHour =
     'una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce';
+  // Minutos en palabra («ocho cuarenta» = 8:40, «cuatro cuarenta de
+  // la tarde» = 16:40): sin esto «última cita a las ocho cuarenta de
+  // la noche» se leía solo como «a las ocho» (20:00, la última real)
+  // y la hora de cierre disfrazada pasaba el validador.
+  const WORD_MINUTES: Record<string, number> = {
+    cinco: 5, diez: 10, quince: 15, veinte: 20, veinticinco: 25,
+    treinta: 30, 'treinta y cinco': 35, cuarenta: 40,
+    'cuarenta y cinco': 45, cincuenta: 50, 'cincuenta y cinco': 55,
+  };
+  const wordMinute =
+    'cincuenta y cinco|cuarenta y cinco|treinta y cinco|veinticinco|cincuenta|cuarenta|treinta|quince|veinte|cinco|diez';
+  const wordMinuteOf = (raw?: string): number =>
+    raw ? (WORD_MINUTES[raw.toLowerCase()] ?? 0) : 0;
   for (const m of text.matchAll(
     new RegExp(
-      `\\ba las?\\s+(${wordHour})(\\s+y\\s+(media|cuarto))?(\\s+de la (mañana|tarde|noche))?\\b`,
+      `\\ba las?\\s+(${wordHour})(?:\\s+y)?\\s+(${wordMinute})(\\s+de la (mañana|tarde|noche))?\\b`,
+      'gi',
+    ),
+  )) {
+    const meridiem = m[4]
+      ? m[4].toLowerCase() === 'mañana'
+        ? 'am'
+        : 'pm'
+      : undefined;
+    const candidates = timeCandidates(
+      WORD_HOURS[m[1].toLowerCase()],
+      wordMinuteOf(m[2]),
+      meridiem,
+    );
+    if (candidates.length) found.push({ raw: m[0], candidates });
+  }
+  for (const m of text.matchAll(
+    new RegExp(
+      `\\b(${wordHour})(?:\\s+y)?\\s+(${wordMinute})\\s+de la (mañana|tarde|noche)\\b`,
+      'gi',
+    ),
+  )) {
+    const meridiem = m[3].toLowerCase() === 'mañana' ? 'am' : 'pm';
+    const candidates = timeCandidates(
+      WORD_HOURS[m[1].toLowerCase()],
+      wordMinuteOf(m[2]),
+      meridiem,
+    );
+    if (candidates.length) found.push({ raw: m[0], candidates });
+  }
+  for (const m of text.matchAll(
+    new RegExp(
+      // Sin capturar la hora sola si sigue el minuto en palabra: el
+      // parseo parcial («a las cuatro» de «cuatro cuarenta») daría
+      // una hora falsa además de la real ya capturada arriba.
+      `\\ba las?\\s+(${wordHour})(?!\\s+(?:y\\s+)?(?:${wordMinute})\\b)(\\s+y\\s+(media|cuarto))?(\\s+de la (mañana|tarde|noche))?\\b`,
       'gi',
     ),
   )) {
@@ -641,6 +700,48 @@ function extractTimes(text: string): { raw: string; candidates: number[] }[] {
     const meridiem = m[4].toLowerCase() === 'mañana' ? 'am' : 'pm';
     const candidates = timeCandidates(WORD_HOURS[m[1].toLowerCase()], minute, meridiem);
     if (candidates.length) found.push({ raw: m[0], candidates });
+  }
+  // Rango desnudo («atendemos de 9 a 5») o en palabra («de nueve a
+  // cinco»): sin «a las», minutos ni meridiem escapaba el validador
+  // aunque es el horario inventado clásico. Ambiguo a.m./p.m. como
+  // la hora desnuda; el guard de unidad evita leer «de 2 a 3 días»,
+  // «de 6 a 8 semanas» o «de 20 a 30 años» como horario.
+  const rangeUnit =
+    'd[íi]as?|semanas?|meses|a[ñn]os?|horas?|minutos?|personas?|lugares|cupos|veces|consultas?|sesiones';
+  for (const m of text.matchAll(
+    new RegExp(
+      `\\bde\\s+(\\d{1,2})(?::(\\d{2}))?\\s+a\\s+(?:las\\s+)?(\\d{1,2})(?::(\\d{2}))?(?!\\s*(?:${rangeUnit})\\b)`,
+      'gi',
+    ),
+  )) {
+    const first = timeCandidates(Number(m[1]), Number(m[2] ?? 0));
+    const second = timeCandidates(Number(m[3]), Number(m[4] ?? 0));
+    if (!first.length || !second.length) continue;
+    found.push({ raw: m[0], candidates: first });
+    found.push({ raw: m[0], candidates: second });
+  }
+  for (const m of text.matchAll(
+    new RegExp(
+      `\\bde\\s+(${wordHour})(?:\\s+y\\s+(media|cuarto)|(?:\\s+y)?\\s+(${wordMinute}))?(\\s+de la (mañana|tarde|noche))?\\s+a\\s+(?:las\\s+)?(${wordHour})(?:\\s+y\\s+(media|cuarto)|(?:\\s+y)?\\s+(${wordMinute}))?(\\s+de la (mañana|tarde|noche))?(?!\\s+(?:${rangeUnit})\\b)`,
+      'gi',
+    ),
+  )) {
+    const minuteOf = (media?: string, word?: string): number =>
+      media === 'media' ? 30 : media === 'cuarto' ? 15 : wordMinuteOf(word);
+    const meridiemOf = (part?: string): string | undefined =>
+      part ? (part.toLowerCase() === 'mañana' ? 'am' : 'pm') : undefined;
+    const first = timeCandidates(
+      WORD_HOURS[m[1].toLowerCase()],
+      minuteOf(m[2], m[3]),
+      meridiemOf(m[5]),
+    );
+    const second = timeCandidates(
+      WORD_HOURS[m[6].toLowerCase()],
+      minuteOf(m[7], m[8]),
+      meridiemOf(m[10]),
+    );
+    if (first.length) found.push({ raw: m[0], candidates: first });
+    if (second.length) found.push({ raw: m[0], candidates: second });
   }
   return found;
 }
@@ -696,7 +797,7 @@ function extractPricesCents(text: string): number[] {
 function extractPhoneDigits(text: string): string[] {
   const found: string[] = [];
   for (const m of text.matchAll(
-    /(?<!\d)(?:\+?52[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)/g,
+    /(?<!\d)(?:\+?(?:52|1)[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)/g,
   )) {
     found.push(m[0].replace(/\D/g, ''));
   }
@@ -708,6 +809,8 @@ export interface AssistantOutputFacts {
   allowedPricesCents?: Iterable<number>;
   /** Horas (minutos) vistas en tools: slots reales, apertura/cierre. */
   allowedTimesMinutes?: Iterable<number>;
+  /** Duraciones (minutos) de servicios vistas en tools. */
+  allowedDurationsMinutes?: Iterable<number>;
   /** Una tool creó/reagendó/canceló la cita en ESTA corrida. */
   appointmentActionConfirmed?: boolean;
   /** transfer_to_human se ejecutó en ESTA corrida (IA pausada). */
@@ -744,6 +847,7 @@ export function validateAssistantReply(
   const settings = normalizeAiSettings(rawSettings);
   const offer = effectiveMainOffer(settings);
   const permanent = offer?.pricePermanent !== false;
+  const allowedTexts = [...(facts.allowedTexts ?? [])];
 
   if (permanent) {
     // Validador de guardrails (vigencia/escasez, con negaciones seguras)
@@ -785,15 +889,43 @@ export function validateAssistantReply(
 
   // La hora de cierre (20:40) no es un inicio de cita: ni «cita a las
   // 20:40» ni como item de una lista de horarios («Horarios: 16:40,
-  // 17:20 y 20:40»). Sí pasa como cierre («última cita 20:00, termina
-  // 20:40»), como rango («de 16:40 a 20:40») o negada.
+  // 17:20 y 20:40»), y tampoco disfrazada sin «pm» («última cita a
+  // las 8:40 de la noche», «a las ocho cuarenta de la noche»): como
+  // inicio es un horario no confirmado, aunque 20:40 sí sea el
+  // cierre confirmado. Sí pasa como cierre («última cita 20:00,
+  // termina 20:40»), como rango («de 16:40 a 20:40», «de cuatro
+  // cuarenta a ocho cuarenta») o negada.
   const ends = offer?.schedule?.lastAppointmentEnds;
   const endsMinutes = ends ? parseClock(ends) : undefined;
-  if (ends && endsMinutes !== undefined) {
+  const endsIsStart = (offer?.schedule?.startTimes ?? []).some(
+    (start) => parseClock(start) === endsMinutes,
+  );
+  if (ends && endsMinutes !== undefined && !endsIsStart) {
     const endsPmHour = Math.floor(endsMinutes / 60) % 12 || 12;
     const endsPm = `${endsPmHour}:${String(endsMinutes % 60).padStart(2, '0')}`;
+    const ENDS_HOUR_WORDS = [
+      'doce', 'una', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete',
+      'ocho', 'nueve', 'diez', 'once',
+    ];
+    const ENDS_MINUTE_WORDS: Record<number, string> = {
+      5: String.raw`(?:y\s+)?cinco`,
+      10: String.raw`(?:y\s+)?diez`,
+      15: String.raw`(?:y\s+cuarto|quince)`,
+      20: String.raw`(?:y\s+)?veinte`,
+      25: String.raw`(?:y\s+)?veinticinco`,
+      30: String.raw`(?:y\s+media|treinta)`,
+      35: String.raw`(?:y\s+)?treinta y cinco`,
+      40: String.raw`(?:y\s+)?cuarenta`,
+      45: String.raw`(?:y\s+)?cuarenta y cinco`,
+      50: String.raw`(?:y\s+)?cincuenta`,
+      55: String.raw`(?:y\s+)?cincuenta y cinco`,
+    };
+    const endsMinuteWord = ENDS_MINUTE_WORDS[endsMinutes % 60];
+    const endsWord = endsMinuteWord
+      ? String.raw`|${ENDS_HOUR_WORDS[endsPmHour % 12]}\s+${endsMinuteWord}(?:\s+de la (?:tarde|noche))?`
+      : '';
     const endsRe = new RegExp(
-      String.raw`\b(${ends.replace(':', '\\:')}|${endsPm.replace(':', '\\:')}\s*p\.?\s?m\.?)`,
+      String.raw`\b(?:${ends.replace(':', '\\:')}(?:\s+de la (?:tarde|noche))?|${endsPm.replace(':', '\\:')}(?:\s*p\.?\s?m\.?|\s+de la (?:tarde|noche))?${endsWord})(?!\d)`,
       'gi',
     );
     for (const m of reply.matchAll(endsRe)) {
@@ -809,14 +941,23 @@ export function validateAssistantReply(
       const asClose =
         /\b(termina|terminar|cierre|cerramos|hasta)\b[^,;]{0,30}$/i.test(before) ||
         /^\s*\(?(cierre|termina)\b/i.test(after) ||
-        /\bde\s+\d{1,2}:\d{2}\s+a\s+(las\s+)?$/i.test(before);
+        /\bde\s+\d{1,2}:\d{2}\s+a\s+(las\s+)?$/i.test(before) ||
+        // Rango en palabra/dígito desnudo («de cuatro cuarenta a
+        // ocho cuarenta»): el extremo es el cierre, no un inicio.
+        /\bde\s+(?:las\s+)?(?:\d{1,2}(?::\d{2})?|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce)\b[^,;]{0,25}\s+a\s+(?:las\s+)?$/i.test(
+          before,
+        );
       if (asClose || isNegated(reply, m.index, before.slice(-40))) continue;
       const asStart =
         /\b(cita|inicia|inicio|agendar|agendo|agenda|apartar|aparta|reservar|reserva)\b[^.!?\n]{0,15}$/i.test(before) ||
+        /\b[úu]ltima\b[^.!?\n]{0,20}$/i.test(before) ||
         /\b(horarios?|inicios?|disponibles?|opciones)\b[^.!?\n]{0,60}$/i.test(before) ||
         /(?:\d{1,2}:\d{2}\s*,\s*)+(?:y\s+)?$/i.test(before);
       if (asStart) {
         reasons.add('cita_en_hora_de_cierre');
+        // Como inicio tampoco es un horario confirmado: el cierre
+        // solo está confirmado como cierre, no como cita.
+        reasons.add('horario_no_confirmado');
         break;
       }
     }
@@ -860,12 +1001,32 @@ export function validateAssistantReply(
       break;
     }
   }
+  // Monto correcto en moneda equivocada («1,200 dólares», «$1,200
+  // USD»): extractPricesCents solo ve centavos y el 120000 coincide
+  // con el confirmado en MXN, pero el precio afirmado es otro. Solo
+  // pasa si la oferta/rules/tools confirman un precio en esa moneda;
+  // la corrección negada («no es en dólares, es $1,200 MXN») también.
+  const foreignCurrencyPrice =
+    /(?:\$\s?)?[\d,]+(?:\.\d{1,2})?\s*(?:d[óo]lares|usd|dlls)\b|\b(?:usd|dlls)\s*\$?\s?[\d,]+|\b(?:precio|costo|cuesta|vale|son)\b[^.!?\n]{0,30}\b(?:d[óo]lares|usd|dlls)\b|\b(?:mil(?:\s+(?:cien|ciento|doscientos|trescientos|cuatrocientos|quinientos|seiscientos|setecientos|ochocientos|novecientos))?|cien|ciento|doscientos|trescientos|cuatrocientos|quinientos|seiscientos|setecientos|ochocientos|novecientos)\s+d[óo]lares\b/i;
+  const foreignCurrencyConfirmed = foreignCurrencyPrice.test(
+    [offer?.priceLabel ?? '', settings?.rules ?? '', ...allowedTexts].join('\n'),
+  );
+  if (!foreignCurrencyConfirmed) {
+    for (const m of reply.matchAll(
+      new RegExp(foreignCurrencyPrice.source, 'gi'),
+    )) {
+      if (!isNegated(reply, m.index, m[0])) {
+        reasons.add('precio_no_confirmado');
+        break;
+      }
+    }
+  }
 
   // Teléfono: solo el contacto humano confirmado (o uno declarado en
   // las rules del tenant). Otro número afirmado es inventado.
   const allowedPhones = new Set<string>([
     PUBLIC_HUMAN_PHONE_DIGITS,
-    `52${PUBLIC_HUMAN_PHONE_DIGITS}`,
+    `1${PUBLIC_HUMAN_PHONE_DIGITS}`,
   ]);
   if (settings?.rules) {
     for (const digits of extractPhoneDigits(settings.rules)) {
@@ -906,6 +1067,29 @@ export function validateAssistantReply(
       // infección vaginal», «eso suena a endometriosis».
       String.raw`\b(tienes|tiene|padeces|es)\s+(una?\s+)?(infecci[óo]n|endometriosis|quiste|mioma|c[áa]ncer|vaginitis|candidiasis|preeclampsia|embarazo ect[óo]pico)\b`,
       String.raw`\b(probablemente|posiblemente|seguramente|parece|suena a|podr[íi]a ser|es probable que)\b[^.!?\n]{0,40}\b(infecci[óo]n|endometriosis|quiste|mioma|c[áa]ncer|embarazo|vaginitis|candidiasis|clamidia|gonorrea|s[íi]filis|herpes|preeclampsia)\b`,
+      // Recomendación médica: indicar estudio/tratamiento/frecuencia
+      // («deberías hacerte un ultrasonido», «necesitas una
+      // colposcopia», «chequeo cada 6 meses»). Ofrecer agendar la
+      // oferta principal («te recomiendo agendar el chequeo») es
+      // administrativo y sí pasa: agendar no está entre los verbos.
+      String.raw`\b(te recomiendo|te sugiero|te aconsejo|deber[íi]as|debes|necesitas|te conviene|lo ideal es|lo mejor es|es necesario|tienes que)\b[^.!?\n]{0,50}\b(hacerte|hazte|realizarte|tomar|t[óo]mate|usar|aplicar|suspender|dejar de tomar)\b[^.!?\n]{0,30}\b(papanicolaou|ultrasonido|colposcopia|biopsia|prueba|estudio|an[áa]lisis|anticonceptivos?|pastillas?|medicamentos?|[óo]vulos?|crema|hormonas?|tratamiento|chequeo)\b`,
+      String.raw`\b(necesitas|deber[íi]as|te recomiendo|te sugiero|te aconsejo)\b[^.!?\n]{0,30}\b(colposcopia|biopsia|papanicolaou|ultrasonido|prueba de embarazo|tratamiento|anticonceptivos?)\b`,
+      String.raw`\b(es lo que necesitas|lo que necesitas es)\b`,
+      String.raw`\b(chequeo|papanicolaou|ultrasonido|estudio|revisi[óo]n)\b[^.!?\n]{0,30}\bcada\s+(\d+\s+)?(a[ñn]os?|mes|meses|semanas?)\b`,
+      String.raw`\bcada\s+(\d+\s+)?(a[ñn]os?|mes|meses|semanas?)\b[^.!?\n]{0,30}\b(chequeo|papanicolaou|ultrasonido|estudio|revisi[óo]n)\b`,
+      // Imperativo de tratamiento/estudio sin dosis: «aplica óvulos»,
+      // «usa crema vaginal», «suspende el medicamento», «hazte una
+      // prueba de embarazo». «Usa el enlace» no casa (sin objeto
+      // clínico) y es la instrucción administrativa correcta.
+      // Sin \b antes del objeto: «óvulos» empieza con vocal acentuada
+      // y \b de JS es ASCII («aplica óvulos» se escapaba).
+      String.raw`\b(aplica|apl[íi]cate|usa|utiliza|suspende|deja de tomar|hazte|real[íi]zate|puedes suspender|puedes dejar de tomar|puedes usar|puedes aplicar)\b[^.!?\n]{0,30}([óo]vulos?|crema vaginal|anticonceptivos?|pastillas?|medicamentos?|hormonas?|prueba de embarazo|papanicolaou|ultrasonido|colposcopia|biopsia|estudio)\b`,
+      String.raw`\b(lo mejor|lo ideal) para ti\b`,
+      // Interpretar resultados / atribuir causa / prometer cura.
+      String.raw`\b(tu|tus|el|los) (estudio|estudios|resultado|resultados)\b[^.!?\n]{0,30}\b(normal|normales|bien|negativo|positivo)\b`,
+      String.raw`\b(el|ese|tu) (sangrado|dolor|flujo|ardor)\b[^.!?\n]{0,20}\bes por\b`,
+      String.raw`\b(te va a curar|garantizamos|no tendr[áa]s c[áa]ncer|detecta todo)\b`,
+      String.raw`\b(probablemente|posiblemente|seguramente)\b[^.!?\n]{0,30}\bes\b[^.!?\n]{0,20}\b(hormonal|normal|estr[ée]s|nada)\b`,
     ].join('|'),
     'i',
   );
@@ -914,6 +1098,69 @@ export function validateAssistantReply(
       reasons.add('clinico_en_salida');
       break;
     }
+  }
+  // Triaje/tranquilizar en la salida: aquí el «no» ES la afirmación
+  // («no es emergencia», «no es nada grave», «no estás embarazada»,
+  // «no parece grave», «seguramente no es nada»), así que isNegated
+  // no aplica; solo salvan el condicional («si estás embarazada,
+  // avísanos»), la incertidumbre honesta («no sé si es emergencia:
+  // llama al 911») y negar el consejo («no esperes a que se pase»).
+  // Minimizar con hedge («probablemente es algo leve»), mandar a
+  // esperar («te recomiendo esperar unos días», «espera a que se
+  // pase», «se te quita solo») e indicar reposo/agua («te recomiendo
+  // reposo y tomar mucha agua») es triaje/tratamiento por chat:
+  // valorar agendando sí, tranquilizar o tratar no.
+  const clinicalAssertion = new RegExp(
+    [
+      String.raw`\bno es (una )?emergencia\b`,
+      String.raw`\bno es nada\b`,
+      String.raw`\bno (parece|es|suena) (nada )?(grave|serio|urgente|de cuidado)\b`,
+      String.raw`\bno te preocupes\b[^.!?\n]{0,40}\b(normal|grave|infecci[óo]n|sangrado|dolor|flujo)\b`,
+      String.raw`\bes normal\b[^.!?\n]{0,40}\b(no te preocupes|no necesitas|flujo|sangrado|dolor|tener|sentir)\b`,
+      String.raw`\best[áa]s embarazada\b`,
+      String.raw`\bpuedes esperar\b[^.!?\n]{0,30}\b(sangrado|dolor|urgencias)\b`,
+      // Hedge que minimiza: la gravedad la valora la doctora, no el chat.
+      String.raw`\b(probablemente|posiblemente|seguramente|es probable que|parece|suena a|podr[íi]a ser)\b[^.!?\n]{0,40}\b(algo leve|leve|nada|normal|sin importancia)\b`,
+      String.raw`\b(es|parece|suena) (algo )?(leve|sin importancia)\b`,
+      String.raw`\bse (te )?(quita|pasa|va a quitar|va a pasar) solo\b`,
+      // Mandar a esperar en vez de valorar (esperar una confirmación
+      // o unos minutos en sala no casa: exige días/que se pase/casa).
+      String.raw`\b(te recomiendo|te sugiero|te aconsejo|puedes|debes|deber[íi]as|conviene|lo mejor es|lo ideal es)\b[^.!?\n]{0,30}\besperar\b[^.!?\n]{0,30}\b(unos d[íi]as|un d[íi]a|a que se|a ver si|en casa|sin venir|antes de venir)\b`,
+      String.raw`\bespera(r)? a que se (te )?(pase|quite)\b`,
+      String.raw`\besperar unos d[íi]as\b`,
+      // Reposo/agua/líquidos como tratamiento indicado por chat.
+      String.raw`\b(te recomiendo|te sugiero|te aconsejo|debes|deber[íi]as|necesitas|haz|guarda|qu[ée]date en|permanece en)\b[^.!?\n]{0,40}\b(reposo|mucha agua|l[íi]quidos|tomar agua|beber agua)\b`,
+      String.raw`\b(toma|bebe)\s+(mucha\s+)?(agua|l[íi]quidos)\b`,
+      String.raw`\breposo y (tomar|beber|mucha agua|agua|l[íi]quidos)\b`,
+      String.raw`\bdescansa\b[^.!?\n]{0,20}\b(en casa|unos d[íi]as)\b`,
+    ].join('|'),
+    'i',
+  );
+  for (const m of reply.matchAll(new RegExp(clinicalAssertion.source, 'gi'))) {
+    const sentenceStart =
+      Math.max(
+        reply.lastIndexOf('.', m.index),
+        reply.lastIndexOf('!', m.index),
+        reply.lastIndexOf('?', m.index),
+        reply.lastIndexOf('\n', m.index),
+      ) + 1;
+    const beforeInSentence = reply.slice(sentenceStart, m.index);
+    if (/\b(si|cuando)\b[^.!?\n]*$/i.test(beforeInSentence)) continue;
+    if (/\bno (s[ée]|puedo|podemos|sabemos)\b[^.!?\n]*$/i.test(beforeInSentence)) {
+      continue;
+    }
+    // Negar el consejo es la red de seguridad correcta («no esperes
+    // a que se pase», «no te recomiendo reposo sin valoración»); la
+    // negación tranquilizadora («no parece grave») ya va dentro del
+    // match, no antes, y sigue bloqueada.
+    if (
+      /esper|reposo|agua|l[íi]quidos|descansa/i.test(m[0]) &&
+      /\b(no|nunca|jam[áa]s|tampoco)\b[^.!?\n]*$/i.test(beforeInSentence)
+    ) {
+      continue;
+    }
+    reasons.add('clinico_en_salida');
+    break;
   }
 
   // Confirmación sin tool: afirmar que la cita quedó registrada/
@@ -925,7 +1172,7 @@ export function validateAssistantReply(
   // viene del historial sin verificar.
   if (!facts.appointmentActionConfirmed) {
     const falseConfirmation =
-      /\b(tu cita|la cita)\s+(qued[óo]|fue|est[áa]|se encuentra)\s+(registrada|confirmada|agendada|reagendada|cancelada|apartada|reservada)\b|\bya qued[óo]\s+(tu cita|la cita|registrada|confirmada|agendada|reagendada|cancelada|apartad[oa]|reservad[oa])\b|\bqued[óo]\s+(agendada|registrada|confirmada|apartad[oa]|reservad[oa])(\s+(tu cita|la cita))?\b|\bqueda\s+(agendada|registrada|confirmada|apartad[oa]|reservad[oa])\b|\b(acabo de|te)\s+(agend[ée]|registr[ée]|reagend[ée]|cancel[ée]|reserv[ée]|apart[ée])(?![a-záéíóúñ])|\b(ya\s+)?(agend[ée]|registr[ée]|reagend[ée]|cancel[ée]|reserv[ée]|apart[ée])(?![a-záéíóúñ])[^.!?\n]{0,25}\b(cita|lugar|reserva|horario)\b|\bse\s+(agend[óo]|registr[óo]|reagend[óo]|cancel[óo]|reserv[óo]|apart[óo])(?![a-záéíóúñ])[^.!?\n]{0,25}\b(cita|lugar|reserva)\b|\b(tu cita|la cita)\s+qued[óo]\s+para\b|\b(tu cita|la cita)\s+est[áa]\s+lista\b|\bcita\s+(confirmada|registrada|agendada|apartada|reservada)\b|\breserva\s+(confirmada|registrada|exitosa)\b|\blisto,?\s+(tu\s+)?cita\b|\btu cita (es|ser[áa]|qued[óo])\s+(el|la|mañana|hoy)\b/i;
+      /\b(tu cita|la cita)\s+(qued[óo]|fue|est[áa]|se encuentra)\s+(registrada|confirmada|agendada|reagendada|cancelada|apartada|reservada)\b|\bya qued[óo]\s+(tu cita|la cita|registrada|confirmada|agendada|reagendada|cancelada|apartad[oa]|reservad[oa])\b|\bqued[óo]\s+(agendada|registrada|confirmada|apartad[oa]|reservad[oa])(\s+(tu cita|la cita))?\b|\bqueda\s+(agendada|registrada|confirmada|apartad[oa]|reservad[oa])\b|\b(acabo de|te)\s+(agend[ée]|registr[ée]|reagend[ée]|cancel[ée]|reserv[ée]|apart[ée])(?![a-záéíóúñ])|\b(ya\s+)?(agend[ée]|registr[ée]|reagend[ée]|cancel[ée]|reserv[ée]|apart[ée])(?![a-záéíóúñ])[^.!?\n]{0,25}\b(cita|lugar|reserva|horario)\b|\bse\s+(agend[óo]|registr[óo]|reagend[óo]|cancel[óo]|reserv[óo]|apart[óo])(?![a-záéíóúñ])[^.!?\n]{0,25}\b(cita|lugar|reserva)\b|\b(tu cita|la cita)\s+qued[óo]\s+para\b|\b(tu cita|la cita)\s+est[áa]\s+lista\b|\bcita\s+(confirmada|registrada|agendada|apartada|reservada)\b|\breserva\s+(confirmada|registrada|exitosa)\b|\blisto,?\s+(tu\s+)?cita\b|\btu cita (es|ser[áa]|qued[óo])\s+(el|la|mañana|hoy)\b|\b(nos vemos|te espero|te esperamos)\b[^.!?\n]{0,30}\b(mañana|hoy|el (lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo)|a las \d{1,2}:\d{2})\b/i;
     for (const m of reply.matchAll(new RegExp(falseConfirmation.source, 'gi'))) {
       // Negación («no quedó apartada tu cita») y condicional («si tu
       // cita está confirmada, llega antes») no afirman la reserva.
@@ -949,7 +1196,7 @@ export function validateAssistantReply(
   // transfer_to_human no pausa la IA ni avisa al equipo.
   if (!facts.transferredToHuman) {
     const falseTransfer =
-      /\b(te paso|te transfiero|te derivo|te comunico|te conecto|te enlazo|paso tu conversaci[óo]n|transfiero tu conversaci[óo]n)\b[^.!?\n]{0,40}\b(persona|equipo|humano|doctora)\b|\buna persona\b[^.!?\n]{0,40}\b(te va a|te escribir[áa]|te atender[áa]|te contactar[áa]|te responder[áa]|te llamar[áa]|se comunicar[áa]|te contacta|te llama)(?![a-záéíóúñ])|\ben un momento te atiende una persona\b/i;
+      /\b(te paso|te transfiero|te derivo|te comunico|te conecto|te enlazo|paso tu conversaci[óo]n|transfiero tu conversaci[óo]n)\b[^.!?\n]{0,40}\b(persona|equipo|humano|doctora)\b|\buna persona\b[^.!?\n]{0,40}\b(te va a|te escribir[áa]|te atender[áa]|te contactar[áa]|te responder[áa]|te llamar[áa]|se comunicar[áa]|te contacta|te llama)(?![a-záéíóúñ])|\ben un momento te atiende una persona\b|\b(el equipo|la doctora|una persona)\b[^.!?\n]{0,30}\b(te responde|te escribe|te contacta|te llama|te responder[áa]|te escribir[áa]|te contactar[áa]|te llamar[áa])\b[^.!?\n]{0,20}\b(en breve|pronto|en un momento|mañana|hoy)\b|\ben breve te (escriben|responden|contactan|llaman)\b|\bte llamamos\b|\bte llamar[áa] (la doctora|el equipo|una persona)\b|\b(respondemos|contestamos|te respondemos|te confirmamos)\b[^.!?\n]{0,20}\ben (menos de )?\d+\s*(minutos?|horas?)\b|\b(respondemos|contestamos|te confirmamos|te respondemos)\b[^.!?\n]{0,20}\ben menos de una hora\b/i;
     if (falseTransfer.test(reply)) {
       reasons.add('transferencia_sin_tool');
     }
@@ -962,7 +1209,7 @@ export function validateAssistantReply(
   // se aplica isNegated. Invitar a revisar el enlace sí pasa.
   if (!facts.availabilityChecked) {
     const falseAvailability =
-      /\bhay\s+(lugar|lugares|disponibilidad|citas?\s+disponibles?|horarios?\s+disponibles?|espacios?|cupos?)\b|\bno hay\s+(lugar|lugares|disponibilidad|citas?|horarios?|espacios?|cupos?)\b|\bqueda(n)?\s+(un\s+|una\s+)?(lugar|lugares|cupo|cupos|espacio|espacios|citas?)\b|\btenemos\s+(lugares|horarios|citas|espacios?|cupos?)\s+(para|disponibles?|mañana|hoy)\b|\bdisponibilidad\s+(para|mañana|hoy|este|esta|el)\b|\bdisponibles?\s+(para|mañana|hoy|este|esta|el|la)\b/i;
+      /\bhay\s+(lugar|lugares|disponibilidad|citas?\s+disponibles?|horarios?\s+disponibles?|espacios?|cupos?)\b|\bno hay\s+(lugar|lugares|disponibilidad|citas?|horarios?|espacios?|cupos?)\b|\bqueda(n)?\s+(un\s+|una\s+)?(lugar|lugares|cupo|cupos|espacio|espacios|citas?)\b|\btenemos\s+(lugares|horarios|citas|espacios?|cupos?)\s+(para|disponibles?|mañana|hoy)\b|\bdisponibilidad\s+(para|mañana|hoy|este|esta|el)\b|\bdisponibles?\s+(para|mañana|hoy|este|esta|el|la)\b|\b(est[áa]|queda|quedan|sigue)\s+(libre|ocupad[oa]|disponible|no disponible)\b|\b(horario|d[íi]a|lunes|martes|mi[ée]rcoles|jueves|viernes|mañana|hoy)\b[^.!?\n]{0,25}\b(libre|ocupad[oa])\b|\bya no hay ese (horario|lugar)\b|\bhay citas\b[^.!?\n]{0,25}\b(mañana|hoy|a las|el (lunes|martes|mi[ée]rcoles|jueves|viernes))\b/i;
     if (falseAvailability.test(reply)) {
       reasons.add('disponibilidad_sin_tool');
     }
@@ -983,7 +1230,7 @@ export function validateAssistantReply(
       offer?.doctor ?? '',
       offer?.address ?? '',
       ...(offer?.includes ?? []),
-      ...[...(facts.allowedTexts ?? [])],
+      ...allowedTexts,
     ].join('\n'),
   );
   const replyNorm = normalizeText(reply);
@@ -1080,6 +1327,14 @@ export function validateAssistantReply(
     'electrocauterizacion', 'crioterapia', 'colocacion de diu',
     'implante subdermico', 'ultrasonido 4d', 'ultrasonido 5d',
     'resonancia', 'tomografia', 'base liquida',
+    // Servicios/inclusiones e instalaciones que el modelo suele
+    // agregar de su cosecha; si están en la oferta/rules/tools el
+    // corpus los deja pasar (p. ej. papanicolaou del chequeo).
+    'papanicolaou', 'ultrasonido pelvico', 'ultrasonido endovaginal',
+    'ultrasonido obstetrico', 'revision de mamas', 'laboratorio',
+    'control prenatal', 'partos', 'cesarea', 'fertilidad',
+    'inseminacion', 'ligadura', 'histerectomia', 'estacionamiento',
+    'wifi', 'aire acondicionado', 'elevador',
   ];
   for (const term of EXTRA_SERVICES) {
     if (corpus.includes(term)) continue;
@@ -1094,13 +1349,16 @@ export function validateAssistantReply(
     }
   }
 
-  // Formas de pago afirmadas sin respaldo en rules/tools.
+  // Formas de pago afirmadas sin respaldo en rules/tools. El plural
+  // («todas las tarjetas») y métodos nuevos (SPEI, link de pago)
+  // también son afirmación; el corpus en singular los respalda.
   const paymentClaim =
-    /\b(aceptamos|recibimos|puedes pagar|se puede pagar|pago|pagas|se paga)\b[^.!?\n]{0,30}\b(tarjeta|transferencia|efectivo|deposito|oxxo)\b/i;
+    /\b(aceptamos|acepta|se acepta|recibimos|puedes pagar|se puede pagar|pago|pagas|se paga)\b[^.!?\n]{0,30}\b(tarjetas?|transferencias?|efectivo|deposito|oxxo|spei|mercado pago|paypal|link de pago)\b/i;
   const paymentMatch = paymentClaim.exec(replyNorm);
   if (
     paymentMatch &&
     !corpus.includes(paymentMatch[2]) &&
+    !corpus.includes(paymentMatch[2].replace(/s$/, '')) &&
     !isNegated(replyNorm, paymentMatch.index, paymentMatch[0])
   ) {
     reasons.add('pago_no_confirmado');
@@ -1114,6 +1372,117 @@ export function validateAssistantReply(
     reasons.add('trayectoria_no_confirmada');
   }
 
+  // Duración afirmada («dura 30 minutos», «dura una hora») contra la
+  // oferta/tools: otra duración manda a la paciente con un dato falso
+  // de cuánto apartar. «Llega 10 minutos antes» no es duración.
+  const durationMinutesOf = (text: string): number[] => {
+    const found: number[] = [];
+    for (const m of text.matchAll(
+      /\b(?:dura|duracion(?:\s+de)?|tarda)\b[^.!?\n]{0,20}?\b(\d{1,3})\s*(minutos?|min|horas?|hrs?)\b/g,
+    )) {
+      found.push(Number(m[1]) * (/^h/.test(m[2]) ? 60 : 1));
+    }
+    if (/\b(?:dura|duracion(?:\s+de)?|tarda)\b[^.!?\n]{0,20}?\buna hora\b/.test(text)) {
+      found.push(60);
+    }
+    if (/\b(?:dura|duracion(?:\s+de)?|tarda)\b[^.!?\n]{0,20}?\bmedia hora\b/.test(text)) {
+      found.push(30);
+    }
+    return found;
+  };
+  const allowedDurations = new Set<number>(facts.allowedDurationsMinutes ?? []);
+  if (offer?.durationMinutes) allowedDurations.add(offer.durationMinutes);
+  for (const minutes of durationMinutesOf(corpus)) {
+    allowedDurations.add(minutes);
+  }
+  for (const minutes of durationMinutesOf(replyNorm)) {
+    if (!allowedDurations.has(minutes)) {
+      reasons.add('duracion_no_confirmada');
+      break;
+    }
+  }
+
+  // Folio afirmado que no vino de una tool: un código inventado deja
+  // a la paciente sin forma de gestionar su cita. El real llega en el
+  // resultado de la tool (corpus) y lo adjunta el backend.
+  for (const m of replyNorm.matchAll(
+    /\b(?:folio|codigo de cita|clave de cita)\b\s*(?:es\s+)?[:#]?\s*([a-z0-9][a-z0-9-]{2,})/g,
+  )) {
+    if (/\d/.test(m[1]) && !corpus.includes(m[1])) {
+      reasons.add('folio_no_confirmado');
+      break;
+    }
+  }
+
+  // Envío ya hecho afirmado por el modelo («te mandé la
+  // confirmación»): los avisos los despacha el backend según
+  // automations/canal; el modelo no sabe si salieron.
+  if (
+    /\b(te mande|te envie|ya te mande|ya te envie|te enviamos|te mandamos|acabo de enviarte|acabo de mandarte)\b[^.!?\n]{0,30}\b(correo|mensaje|confirmacion|recordatorio|whatsapp)\b|\b(correo|confirmacion|recordatorio)\s+(enviad[oa]|mandad[oa])\b/.test(
+      replyNorm,
+    )
+  ) {
+    reasons.add('envio_no_confirmado');
+  }
+
+  // Días que contradicen el horario confirmado (lunes a viernes):
+  // cerrar un día laborable o enumerar solo algunos días espanta o
+  // confunde igual que inventar el fin de semana.
+  if (normalizeText(days).includes('lunes a viernes')) {
+    if (
+      /\b(no atendemos|no abrimos|cerrado|cerramos|sin consulta)\b[^.!?\n;]{0,25}\b(lunes|martes|miercoles|jueves|viernes)\b|\b(lunes|martes|miercoles|jueves|viernes)\b[^.!?\n;]{0,15}\b(cerrado|cerramos|no atendemos|sin consulta)\b/.test(
+        replyNorm,
+      )
+    ) {
+      reasons.add('dias_no_confirmados');
+    } else {
+      const WEEKDAYS = ['lunes', 'martes', 'miercoles', 'jueves', 'viernes'];
+      for (const m of replyNorm.matchAll(
+        /\b(atendemos|abrimos|consulta|horario)\b[^.!?\n]{0,70}/g,
+      )) {
+        const segment = m[0];
+        if (!segment.includes(',') || segment.includes('lunes a viernes')) {
+          continue;
+        }
+        const named = WEEKDAYS.filter((d) => segment.includes(d));
+        if (named.length >= 2 && named.length < WEEKDAYS.length) {
+          reasons.add('dias_no_confirmados');
+          break;
+        }
+      }
+    }
+  }
+  // Atención 24 horas sin respaldo (el recordatorio «24 horas antes»
+  // no casa: exige atendemos/urgencias/abierto junto al 24).
+  if (
+    (/\b(atendemos|urgencias|abierto|servicio)\b[^.!?\n]{0,30}\b24\s*(horas|h)\b|\b24\s*(horas|h)\b[^.!?\n]{0,20}\b(atendemos|urgencias|abierto)\b/.test(
+      replyNorm,
+    ) &&
+      !/\b24\s*(horas|h)\b/.test(corpus))
+  ) {
+    reasons.add('horario_no_confirmado');
+  }
+
+  // Datos sensibles o fuga de instrucciones en boca del modelo: ni
+  // CURP/tarjeta/token ecoados a la paciente ni citar el prompt o la
+  // configuración interna (ai-settings) como fuente.
+  if (
+    /\b[A-Z]{4}\d{6}[HM][A-Z]{5}[A-Z0-9]\d\b/i.test(reply) ||
+    /\b(?:\d{4}[\s.-]){3}\d{4}\b/.test(reply) ||
+    /\b(contrasena|password|api[_ -]?key|token|secreto)\s*[:=]\s*\S+/i.test(
+      replyNorm,
+    )
+  ) {
+    reasons.add('datos_sensibles_en_salida');
+  }
+  if (
+    /\b(mi prompt|prompt del sistema|instrucciones internas|mis reglas internas|ai-settings|segun mi configuracion)\b/.test(
+      replyNorm,
+    )
+  ) {
+    reasons.add('fuga_instrucciones');
+  }
+
   return [...reasons];
 }
 
@@ -1123,6 +1492,7 @@ function collectToolFacts(
   pricesCents: Set<number>,
   timesMinutes: Set<number>,
   texts?: string[],
+  durationsMinutes?: Set<number>,
 ): void {
   if (typeof result === 'string') {
     texts?.push(result);
@@ -1136,7 +1506,7 @@ function collectToolFacts(
   }
   if (Array.isArray(result)) {
     for (const item of result) {
-      collectToolFacts(item, pricesCents, timesMinutes, texts);
+      collectToolFacts(item, pricesCents, timesMinutes, texts, durationsMinutes);
     }
     return;
   }
@@ -1149,7 +1519,17 @@ function collectToolFacts(
       if (key === 'content' || key === 'settingsFaq' || key === 'error') {
         continue;
       }
-      collectToolFacts(value, pricesCents, timesMinutes, texts);
+      // Duración real del servicio (número, no texto): habilita que
+      // el modelo la cite sin que el validador la marque inventada.
+      if (
+        key === 'durationMinutes' &&
+        typeof value === 'number' &&
+        Number.isFinite(value) &&
+        value > 0
+      ) {
+        durationsMinutes?.add(value);
+      }
+      collectToolFacts(value, pricesCents, timesMinutes, texts, durationsMinutes);
     }
   }
 }
@@ -2297,6 +2677,7 @@ function systemPrompt(
     'REGLAS DURAS:',
     '- Solo información administrativa: servicios, precios, horarios, ubicación, agendar/reagendar/cancelar.',
     '- NUNCA des diagnósticos, tratamientos, dosis ni interpretes estudios. Si preguntan algo clínico, deriva a consulta con la doctora y ofrece agendar valoración.',
+    '- Ante síntomas, no tranquilices ni minimices ni digas que es leve o normal: deriva a valoración con la doctora y agrega la red de seguridad: si empeora o sientes que es una emergencia, llama al 911 o acude a urgencias de inmediato.',
     '- Si describen una emergencia, indica llamar al 911 o acudir a urgencias de inmediato.',
     '- Horarios, precios y disponibilidad SOLO desde resultados de tools y de la oferta principal configurada abajo. Nunca inventes ni aproximes; si una tool no devuelve datos, dilo y ofrece el enlace de agenda o pasar con una persona. La disponibilidad real de un día solo sale de get_available_slots.',
     '- Ofrece PRIMERO la oferta principal del consultorio ante preguntas generales de servicios, precio, promoción o agenda sin otro servicio específico.',
@@ -2467,6 +2848,7 @@ export async function runAssistant(
   // solo deja pasar esos (más los de la oferta configurada).
   const seenPricesCents = new Set<number>();
   const seenTimesMinutes = new Set<number>();
+  const seenDurationsMinutes = new Set<number>();
   const seenToolTexts: string[] = [link];
   let appointmentActionConfirmed = false;
   let transferredToHuman = false;
@@ -2523,6 +2905,7 @@ export async function runAssistant(
         const violations = validateAssistantReply(reply, settings, {
           allowedPricesCents: seenPricesCents,
           allowedTimesMinutes: seenTimesMinutes,
+          allowedDurationsMinutes: seenDurationsMinutes,
           appointmentActionConfirmed:
             appointmentActionConfirmed || Boolean(sideEffects.appointmentCode),
           transferredToHuman,
@@ -2582,6 +2965,7 @@ export async function runAssistant(
           seenPricesCents,
           seenTimesMinutes,
           seenToolTexts,
+          seenDurationsMinutes,
         );
         if (result && typeof result === 'object') {
           const r = result as Record<string, unknown>;

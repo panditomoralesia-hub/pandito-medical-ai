@@ -42,10 +42,24 @@
  *   sanea al encolar (ninguna clave manage… ni booking_url, ni anidada, ni un
  *   token tras /manage/ en un texto) y buildVars solo copia una allowlist
  *   de variables; {{booking_url}} siempre lo genera el servidor como URL
- *   pública de reserva, nunca sale del payload. Como el token personal
- *   no se persiste, no hay manage_url inventado: {{manage_url}} se
- *   resuelve a texto honesto (enlace seguro del comprobante) y el copy
- *   por defecto deriva a ese enlace/folio, sin prometer gestión aquí.
+ *   pública de reserva, nunca sale del payload. El token del comprobante
+ *   no se persiste (solo su hash), así que buildVars deja {{manage_url}}
+ *   como texto honesto y el enlace real se resuelve SOLO en el cuerpo de
+ *   un correo de confirmación/recordatorio/reagendado ya revalidado
+ *   (consentimiento/canal/destinatario vigentes): token determinista
+ *   HMAC con secreto fuerte del servidor (SESSION_SECRET o, en su
+ *   defecto, TOKEN_ENCRYPTION_KEY; dominio propio, atado a
+ *   tenant/cita/paciente), URL https de APP_BASE_URL y activación de su
+ *   hash en appointments.manage_token_hash recién DESPUÉS de que Resend
+ *   confirma el envío. Así demo/sin configurar/sin secreto fuerte no
+ *   deriva ni rota nada (cero envíos, texto honesto), un fallo de Resend
+ *   no invalida el enlace del comprobante, los reintentos y correos
+ *   posteriores llevan el MISMO enlace (dedupe intacto) y, una vez
+ *   activado, ese enlace sustituye al del comprobante (un solo hash por
+ *   cita). El token nunca va en payload, asunto, logs ni detail: solo en
+ *   el cuerpo del correo a la paciente; en Messenger queda el texto
+ *   honesto. Si la cita cambió entre el envío y la activación, no se
+ *   activa (el comprobante sigue válido) y queda nota sin token.
  * - Sin credenciales: el adaptador registra y NO envía. El esquema 0001 no
  *   permite status 'test_logged' en jobs (CHECK pending/processing/sent/
  *   failed/cancelled) ni en logs (sent/failed/skipped/demo), así que se
@@ -77,7 +91,7 @@
  *   error saneado (safeErrorName), nunca el objeto/mensaje crudo.
  */
 import { sendMessengerMessage } from './messenger';
-import { sendEmail } from './resend';
+import { isResendConfigured, sendEmail } from './resend';
 import {
   DEFAULT_TEMPLATES,
   MAX_ATTEMPTS,
@@ -504,13 +518,14 @@ async function buildVars(
   vars.appointment_time = vars.time ?? '';
   // Enlaces SIEMPRE generados por el servidor, nunca del payload: un
   // manage_url/booking_url en payload_json (fila vieja o envenenada)
-  // no se honra. Y ojo con la honestidad: el token personal no se
-  // persiste, así que NO existe un manage_url que este aviso pueda
-  // llevar; {{booking_url}} es solo la página pública de reserva y
-  // {{manage_url}} (alias legado de plantillas del tenant) se resuelve
-  // a texto honesto sin URL, nunca al enlace genérico disfrazado de
-  // gestión. Sin APP_BASE_URL absoluta no se manda un enlace relativo
-  // inclicable en correo/Messenger como si fuera válido.
+  // no se honra. {{booking_url}} es solo la página pública de reserva.
+  // {{manage_url}} aquí queda como texto honesto sin URL: el enlace
+  // seguro real no se deriva en buildVars (aún no se revalidó
+  // consentimiento/canal ni se sabe si el canal final será correo);
+  // prepareEmailManageLink lo sustituye/agrega solo en el cuerpo del
+  // correo ya revalidado, nunca en Messenger ni en el asunto. Sin
+  // APP_BASE_URL absoluta no se manda un enlace relativo inclicable en
+  // correo/Messenger como si fuera válido.
   const publicBookingUrl =
     tenantSlug && /^https?:\/\//i.test((env.APP_BASE_URL || '').trim())
       ? bookingUrl(env, tenantSlug)
@@ -977,7 +992,11 @@ async function emailFallbackRecipient(
   env: IntegrationEnv,
   job: JobRow,
   now: Date,
-): Promise<{ email: string | null; verifyError?: boolean }> {
+): Promise<{
+  email: string | null;
+  verifyError?: boolean;
+  state?: AppointmentState;
+}> {
   // verifyError = no se PUDO verificar (DB): quien llama reintenta el
   // job en vez de matar el aviso como skipped terminal por un fallo
   // transitorio. email null sin verifyError = no procede, definitivo.
@@ -1057,7 +1076,205 @@ async function emailFallbackRecipient(
   } catch {
     return { email: null, verifyError: true }; // sin descartar duplicado, no se manda
   }
-  return { email };
+  // state: la foto revalidada (cita/paciente/horario) con la que se
+  // autorizó este correo; el enlace seguro se ata a ella al activar.
+  return { email, state };
+}
+
+/* ------------------------------------------------------------------ */
+/* Enlace seguro cancelar/reagendar en correo                          */
+/* ------------------------------------------------------------------ */
+
+/** Texto honesto de {{manage_url}} cuando no procede enlace real. */
+const MANAGE_URL_HONEST_TEXT = 'el enlace seguro de tu comprobante de reserva';
+
+/** Avisos donde cancelar/reagendar esta cita tiene sentido. */
+const MANAGE_LINK_TEMPLATES = new Set([
+  'appointment_confirmation',
+  'appointment_reminder',
+  'appointment_rescheduled',
+]);
+
+/** Estados que booking acepta cancelar/reagendar en línea. */
+const MANAGE_LINK_STATUSES = new Set([
+  'pending',
+  'reserved',
+  'confirmed',
+  'waiting',
+]);
+
+interface EmailManageLink {
+  /** Cuerpo final del correo (con el enlace ya insertado). */
+  body: string;
+  /** Hash SHA-256 hex del token, para activar tras el envío. */
+  tokenHash: string;
+  patientId: string;
+  startsAt: string;
+}
+
+function strongServerSecret(env: IntegrationEnv): string {
+  // Mismo criterio que el state OAuth de Google: secreto fuerte
+  // (>=32 sin contar espacios), SESSION_SECRET preferido y
+  // TOKEN_ENCRYPTION_KEY de respaldo. Sin ninguno no se deriva token:
+  // un secreto corto/ausente no debe degradar el enlace a adivinable.
+  const pick = (value: unknown): string => {
+    const secret = typeof value === 'string' ? value.trim() : '';
+    return secret.replace(/\s/g, '').length >= 32 ? secret : '';
+  };
+  return pick(env.SESSION_SECRET) || pick(env.TOKEN_ENCRYPTION_KEY);
+}
+
+/** Origen https público de APP_BASE_URL o null (sin credenciales/path). */
+function manageLinkOrigin(env: IntegrationEnv): string | null {
+  const raw =
+    typeof env.APP_BASE_URL === 'string' ? env.APP_BASE_URL.trim() : '';
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    // Bearer token solo por https y a la raíz del sitio (la ruta
+    // /manage/:token vive ahí); credenciales/query/hash/path en la
+    // base serían configuración errónea, no un enlace que inventar.
+    if (
+      url.protocol !== 'https:' ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      (url.pathname !== '/' && url.pathname !== '')
+    ) {
+      return null;
+    }
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+function base64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * Prepara el cuerpo de un correo con su enlace seguro, o null si no
+ * procede (queda el texto honesto y no se toca la cita):
+ * - Solo confirmación/recordatorio/reagendado de una cita futura en
+ *   estado cancelable en línea, con la paciente revalidada coincidiendo
+ *   con la del job. Quien llama ya revalidó consentimiento, canal y
+ *   destinatario (job primario o fallback): aquí no se reabre esa
+ *   puerta ni se inventa destino.
+ * - Solo si Resend está configurado para envío REAL
+ *   (isResendConfigured: demo/contradicción/sin key/sin remitente
+ *   válido = false): en demo no se deriva token ni se rota el hash,
+ *   cero envíos como hasta hoy.
+ * - Token determinista HMAC-SHA256 con clave derivada del secreto
+ *   fuerte del servidor y dominio propio, atado a tenant/cita/paciente:
+ *   reintentos del mismo job y correos posteriores llevan el mismo
+ *   enlace (la Idempotency-Key de Resend sigue cubriendo el reintento
+ *   con el mismo cuerpo), y cambiar de paciente cambia el token. El
+ *   token no se persiste en ningún lado: solo viaja en este cuerpo y
+ *   su hash se activa tras el envío (activateEmailManageLink).
+ * - Si la plantilla ya trae {{manage_url}} (texto honesto renderizado)
+ *   se sustituye por la URL; si no (plantillas por defecto), se agrega
+ *   la línea de cancelar/reagendar al final. Nunca va en el asunto.
+ */
+async function prepareEmailManageLink(
+  env: IntegrationEnv,
+  job: JobRow,
+  state: AppointmentState | null,
+  subject: string,
+  body: string,
+  now: Date,
+): Promise<EmailManageLink | null> {
+  if (
+    !job.appointment_id ||
+    !state ||
+    !MANAGE_LINK_TEMPLATES.has(job.template_key ?? '') ||
+    !MANAGE_LINK_STATUSES.has(state.status) ||
+    (job.patient_id !== null && job.patient_id !== state.patient_id) ||
+    !(new Date(state.starts_at).getTime() > now.getTime()) ||
+    !isResendConfigured(env)
+  ) {
+    return null;
+  }
+  const origin = manageLinkOrigin(env);
+  const secret = strongServerSecret(env);
+  if (!origin || !secret) return null;
+
+  const encoder = new TextEncoder();
+  const keyMaterial = await crypto.subtle.digest(
+    'SHA-256',
+    encoder.encode(`pandito-manage-email-key:v1\0${secret}`),
+  );
+  const key = await crypto.subtle.importKey(
+    'raw',
+    keyMaterial,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const tokenBytes = new Uint8Array(
+    await crypto.subtle.sign(
+      'HMAC',
+      key,
+      encoder.encode(
+        `pandito-manage-email-token:v1\0${job.tenant_id}\0${job.appointment_id}\0${state.patient_id}`,
+      ),
+    ),
+  );
+  const token = base64Url(tokenBytes);
+  const manageUrl = `${origin}/manage/${token}`;
+  const finalBody = body.includes(MANAGE_URL_HONEST_TEXT)
+    ? body.split(MANAGE_URL_HONEST_TEXT).join(manageUrl)
+    : `${body}\n\nCancela o reagenda esta cita aquí: ${manageUrl} (este enlace sustituye al del comprobante).`;
+  // Mismos topes que sendEmail: si el cuerpo con enlace no cupiera, se
+  // manda el aviso sin enlace (texto honesto) en vez de quemar el job
+  // contra la validación del proveedor.
+  if (subject.length > 998 || finalBody.length > 200_000) return null;
+
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(token));
+  const tokenHash = [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return {
+    body: finalBody,
+    tokenHash,
+    patientId: state.patient_id,
+    startsAt: state.starts_at,
+  };
+}
+
+/**
+ * Activa el enlace del correo recién enviado: guarda SOLO el hash del
+ * token (mismo SHA-256 hex que booking) en la cita, condicionado a que
+ * siga siendo la misma cita/paciente/horario en estado cancelable. Se
+ * llama únicamente tras un 'sent' de Resend: si el correo no salió, el
+ * enlace del comprobante sigue válido; si la cita cambió en el
+ * intervalo, no se pisa nada ('stale') y el comprobante sigue válido.
+ * Un error de DB se propaga: quien llama reintenta el job y la
+ * Idempotency-Key de Resend evita duplicar el correo mientras la
+ * activación se reintenta con el mismo enlace determinista.
+ */
+async function activateEmailManageLink(
+  env: IntegrationEnv,
+  job: JobRow,
+  link: EmailManageLink,
+): Promise<'activated' | 'stale'> {
+  const res = await env.DB.prepare(
+    `UPDATE appointments SET manage_token_hash = ?
+      WHERE id = ? AND tenant_id = ? AND patient_id = ? AND starts_at = ?
+        AND status IN ('pending', 'reserved', 'confirmed', 'waiting')`,
+  )
+    .bind(
+      link.tokenHash,
+      job.appointment_id,
+      job.tenant_id,
+      link.patientId,
+      link.startsAt,
+    )
+    .run();
+  return (res.meta.changes ?? 0) > 0 ? 'activated' : 'stale';
 }
 
 /**
@@ -1460,14 +1677,44 @@ export async function processNotificationJobs(
     }
     // Sin reply_to: clinics.email es solo contacto, no remitente ni
     // reply_to hoy (ver cabecera). No se pasa replyTo a Resend.
+    // Enlace seguro: solo en el cuerpo del correo ya revalidado
+    // (finalCheck: consentimiento/canal/destinatario vigentes) y solo
+    // si Resend enviará de verdad; se activa tras el 'sent'. En
+    // Messenger/demo/sin secreto fuerte queda el texto honesto.
+    let manageLinkStale = false;
     let result: SendResult;
     if (job.channel === 'email') {
+      const manageLink = await prepareEmailManageLink(
+        env,
+        job,
+        finalCheck.state,
+        subject,
+        body,
+        now,
+      );
       result = await sendEmail(env, {
         to: job.recipient,
         subject,
-        text: body,
+        text: manageLink?.body ?? body,
         idempotencyKey: jobIdempotencyKey(job),
       });
+      if (result.status === 'sent' && manageLink) {
+        try {
+          manageLinkStale =
+            (await activateEmailManageLink(env, job, manageLink)) === 'stale';
+        } catch (err) {
+          // El correo salió pero el enlace aún no se activó: reintentar
+          // el job (misma Idempotency-Key y mismo enlace determinista,
+          // Resend no duplica) en vez de marcar sent con enlace muerto.
+          // Sin token ni cuerpo en el detail.
+          await retryOrFail(
+            job,
+            `Correo enviado pero no se pudo activar el enlace seguro (${safeErrorName(err)}); se reintentará sin duplicar el correo.`,
+            'resend',
+          );
+          continue;
+        }
+      }
     } else if (
       payload.messengerPsidPending === true ||
       !isValidMessengerPsid(job.recipient)
@@ -1553,27 +1800,66 @@ export async function processNotificationJobs(
         renderedEmailBody.missing.length === 0 &&
         renderedEmailSubject.missing.length === 0
       ) {
-        summary.fallbackEmail++;
-        const emailBody = redactManageTokens(renderedEmailBody.text);
-        const emailSubject =
-          redactManageTokens(renderedEmailSubject.text)
-            .replace(/[\u0000-\u001f\u007f]+/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim() || 'Aviso de tu cita';
-        const emailResult = await sendEmail(env, {
-          to: fallbackEmail,
-          subject: emailSubject,
-          text: emailBody,
-          // Tampoco en fallback: sin reply_to de contacto.
-          idempotencyKey: `${jobIdempotencyKey(job)}:fallback-email`,
-        });
-        result = {
-          ...emailResult,
-          detail:
-            `Messenger no disponible (${result.detail}) ` +
-            `Fallback a correo: ${emailResult.detail}`,
-        };
-        effectiveJob = { ...job, channel: 'email', recipient: fallbackEmail };
+        // Revalidación inmediata pre-envío del fallback (como el 3b del
+        // job primario): cargar la plantilla de correo tomó consultas y
+        // una revocación de consentimiento, un cambio de cita/paciente
+        // o un job correo hermano creado en el intervalo no debe
+        // recibir este correo ni su enlace seguro.
+        const recheck = await emailFallbackRecipient(env, job, now);
+        if (recheck.verifyError) {
+          await retryOrFail(
+            job,
+            'No se pudo verificar el fallback a correo; no se envió y se reintentará.',
+            'meta_messenger',
+          );
+          continue;
+        }
+        if (recheck.email && recheck.state) {
+          summary.fallbackEmail++;
+          const emailBody = redactManageTokens(renderedEmailBody.text);
+          const emailSubject =
+            redactManageTokens(renderedEmailSubject.text)
+              .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim() || 'Aviso de tu cita';
+          const manageLink = await prepareEmailManageLink(
+            env,
+            job,
+            recheck.state,
+            emailSubject,
+            emailBody,
+            now,
+          );
+          const emailResult = await sendEmail(env, {
+            to: recheck.email,
+            subject: emailSubject,
+            text: manageLink?.body ?? emailBody,
+            // Tampoco en fallback: sin reply_to de contacto.
+            idempotencyKey: `${jobIdempotencyKey(job)}:fallback-email`,
+          });
+          effectiveJob = { ...job, channel: 'email', recipient: recheck.email };
+          if (emailResult.status === 'sent' && manageLink) {
+            try {
+              manageLinkStale =
+                (await activateEmailManageLink(env, job, manageLink)) ===
+                'stale';
+            } catch (err) {
+              await retryOrFail(
+                job,
+                `Correo enviado pero no se pudo activar el enlace seguro (${safeErrorName(err)}); se reintentará sin duplicar el correo.`,
+                'resend',
+                effectiveJob,
+              );
+              continue;
+            }
+          }
+          result = {
+            ...emailResult,
+            detail:
+              `Messenger no disponible (${result.detail}) ` +
+              `Fallback a correo: ${emailResult.detail}`,
+          };
+        }
       }
     }
 
@@ -1588,11 +1874,20 @@ export async function processNotificationJobs(
         attempts: job.attempts + 1,
         sentAt: nowIso(),
         // Rastro del fallback en la fila del job (su channel sigue
-        // siendo 'messenger'); sin fallback, sent limpio como antes.
+        // siendo 'messenger') y, si la cita cambió entre el envío y la
+        // activación, del enlace no activado (sin token: el del
+        // comprobante sigue válido). Sin nada de eso, sent limpio.
         lastError:
-          effectiveJob.channel !== job.channel
-            ? 'Enviado por fallback a correo: Messenger fuera de la ventana de 24 h o sin PSID válido.'
-            : null,
+          [
+            effectiveJob.channel !== job.channel
+              ? 'Enviado por fallback a correo: Messenger fuera de la ventana de 24 h o sin PSID válido.'
+              : null,
+            manageLinkStale
+              ? 'La cita cambió tras el envío; el enlace seguro del correo no se activó y sigue válido el del comprobante.'
+              : null,
+          ]
+            .filter(Boolean)
+            .join(' ') || null,
       });
     } else if (result.status === 'test_logged' || result.status === 'not_configured') {
       // Adaptador de prueba: registrado, NO enviado. Terminal, sin reintento.

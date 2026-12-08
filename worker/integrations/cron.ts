@@ -5,7 +5,9 @@
  * external_busy_slots por doctora. Sin credenciales todo es no-op seguro
  * / adaptador de prueba. En demo explícito o con señales demo
  * contradictorias hay cero salidas externas: notificaciones caen a
- * test_logged y el sync de Google se omite por completo.
+ * test_logged y el sync de Google se omite por completo. Al final, y solo
+ * en su ventana diaria, corre el hook de respaldo cifrado (ver abajo):
+ * desactivado por defecto y aislado para no romper recordatorios.
  *
  * Confirmación inmediata (REVIEW-NOTIFICATIONS N-07): el cron es la red
  * de seguridad; sin despacho inmediato, la confirmación de una reserva
@@ -32,6 +34,49 @@
  * hereda las guardas de demo/contradicción (test_logged, cero salidas
  * externas) y el fallback a correo.
  *
+ * Respaldo programado (hook de backup.ts, DESACTIVADO por defecto):
+ * maybeRunScheduledBackup corre como última rama independiente del cron
+ * completo (nunca en el despacho inmediato processDueNotificationJobs) y
+ * jamás lanza ni altera el resumen de notificaciones: recordatorios y
+ * sync Google ya terminaron cuando el respaldo empieza, y un fallo de
+ * cualquiera de las ramas no bloquea a las demás. Solo actúa si se
+ * cumplen TODAS estas condiciones, en este orden fail-closed:
+ * (a) Ventana diaria 09:00–09:59 UTC (03:00–03:59 America/Mexico_City,
+ *     bajo tráfico): fuera de ella ni siquiera lee la configuración de
+ *     respaldo, así el cron de 15 min no exporta 96 veces al día.
+ * (b) Opt-in propio del cron BACKUP_CRON_ENABLED='true' (string exacto
+ *     salvo trim/mayúsculas): habilitar el respaldo manual/pre-migración
+ *     NO programa exportaciones diarias en este Worker; programarlas es
+ *     una decisión operativa aparte. Sin este flag, silencio total.
+ * (c) Sin señales demo contradictorias (bloqueo explícito aquí, además
+ *     del de backup.ts).
+ * (d) Configuración completa de exportación según
+ *     getBackupConfigurationStatus(env, 'export'): BACKUP_ENABLED='true',
+ *     BACKUP_PRIVATE_BUCKET_CONFIRMED='true', bindings DB y BACKUPS
+ *     (bucket R2 privado y dedicado, nunca MEDIA), clave pública
+ *     receptora RSA-OAEP 3072+ y BACKUP_KEY_ID, entorno coherente y
+ *     clave privada AUSENTE del entorno que exporta. Si falta algo, se
+ *     loguean solo los códigos de razón y no se lee D1 ni se toca R2.
+ * (e) En demo, doble opt-in: además de (b)+(d) se exige
+ *     BACKUP_ALLOW_DEMO_EXPORT='true' (revalidado aquí y en backup.ts);
+ *     sin él, cero lectura D1 y cero escritura R2 en demo.
+ * La exportación usa reason='scheduled' y un backupId determinista por
+ * ventana (SHA-256 de entorno+fecha UTC, formato UUID): reintentos y
+ * duplicados dentro de la hora caen en already_exists sin sobrescribir
+ * (head previo, sin leer D1 si el objeto ya está) y un fallo antes de
+ * subir se reintenta en el siguiente tick de la ventana con el mismo
+ * id. Si la clave receptora rota el mismo día, el objeto existente no
+ * coincide en metadatos y la exportación reporta colisión sin
+ * sobrescribir: se investiga y al día siguiente el id ya es otro.
+ * Logs del hook: solo estado/código saneados; nunca backupId, object
+ * key, detalle, filas ni secretos (backup.ts loguea sus conteos).
+ * Activación (fuera de este archivo, a cargo del coordinador): crear el
+ * bucket R2 privado dedicado y su binding BACKUPS, declarar las
+ * variables anteriores y el tipo en Env, generar el par de claves fuera
+ * de Cloudflare (privada solo en gestor/offline), definir
+ * lifecycle/retención y hacer un drill de restauración antes de confiar
+ * en el respaldo. Hasta entonces este hook es inerte.
+ *
  * Residuales documentados:
  * (1) Pre-lectura manage fallida: si resolveManageAppointment no
  * encuentra la cita o D1 falla, cancelar va sin filtro ni despacho
@@ -53,6 +98,13 @@
  * que nunca abrió el panel ni romper la reserva); un apagado real
  * solo manda cuando la lectura sí devuelve la regla guardada.
  */
+import {
+  exportEncryptedBackupToR2,
+  getBackupConfigurationStatus,
+  type BackupEnv,
+  type BackupEnvironment,
+  type BackupExportResult,
+} from './backup';
 import {
   isGoogleConfigured,
   syncBusySlots,
@@ -173,12 +225,169 @@ export async function processDueNotificationJobs(
   return summary;
 }
 
+/** Hora UTC de la ventana diaria de respaldo (09:00–09:59 UTC). */
+export const BACKUP_CRON_UTC_HOUR = 9;
+
+export interface ScheduledBackupResult {
+  status: 'skipped' | BackupExportResult['status'];
+  /** Código saneado (identificador simple), nunca detalle ni ids. */
+  code: string;
+}
+
+/** Flag explícito: solo string 'true' (trim/mayúsculas), sin coerción. */
+function flagIsTrue(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().toLowerCase() === 'true';
+}
+
+const SAFE_CODE = /^[a-z][a-z0-9_]{0,63}$/;
+const BACKUP_EXPORT_STATUSES: readonly BackupExportResult['status'][] = [
+  'stored',
+  'already_exists',
+  'disabled',
+  'not_configured',
+  'blocked_demo',
+  'blocked_contradictory_demo_signals',
+  'failed',
+];
+
+/**
+ * backupId determinista por ventana diaria y entorno (UUID v5-like desde
+ * SHA-256): el mismo día siempre pide el mismo objeto, así duplicados y
+ * reintentos del cron de 15 min no crean respaldos extra ni sobrescriben
+ * (backup.ts hace head previo y put con onlyIf). Si el digest falla, el
+ * caller omite el respaldo: nunca se cae a un id aleatorio, que rompería
+ * la idempotencia de la ventana.
+ */
+async function scheduledBackupId(
+  environment: BackupEnvironment,
+  now: Date,
+): Promise<string> {
+  const date = now.toISOString().slice(0, 10);
+  const digest = new Uint8Array(
+    await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(
+        `pandito-medical-ai:backup-cron:v1:${environment}:${date}`,
+      ),
+    ),
+  );
+  const bytes = digest.slice(0, 16);
+  bytes[6] = (bytes[6] & 0x0f) | 0x50;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return (
+    `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-` +
+    `${hex.slice(16, 20)}-${hex.slice(20)}`
+  );
+}
+
+/**
+ * Hook de respaldo programado: inerte salvo ventana diaria + opt-in del
+ * cron + configuración completa de backup.ts (+ doble opt-in en demo).
+ * Nunca lanza: cualquier error (getters del env, digest, exportador que
+ * lanzara pese a su contrato) se loguea saneado y se reporta 'failed',
+ * sin tocar el resumen de notificaciones. Solo estado/código en logs y
+ * en el retorno: backupId/objectKey/detalle del exportador no salen de
+ * aquí. `now` es inyectable para pruebas; el cron usa el reloj real.
+ */
+export async function maybeRunScheduledBackup(
+  env: IntegrationEnv,
+  now: Date = new Date(),
+): Promise<ScheduledBackupResult> {
+  try {
+    if (!env || typeof env !== 'object') {
+      return { status: 'skipped', code: 'invalid_env' };
+    }
+    if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+      return { status: 'skipped', code: 'invalid_clock' };
+    }
+    // Fuera de ventana no se lee ni la configuración de respaldo.
+    if (now.getUTCHours() !== BACKUP_CRON_UTC_HOUR) {
+      return { status: 'skipped', code: 'outside_window' };
+    }
+    const record = env as unknown as Record<string, unknown>;
+    // Sin opt-in propio del cron: silencio (estado por defecto inerte).
+    if (!flagIsTrue(record.BACKUP_CRON_ENABLED)) {
+      return { status: 'skipped', code: 'cron_not_enabled' };
+    }
+    // De aquí en adelante el operador pidió respaldo programado: los
+    // bloqueos sí se loguean (solo códigos) para que no fallen en mudo.
+    if (hasContradictoryDemoSignals(env)) {
+      console.error(
+        '[cron] respaldo programado omitido: contradictory_demo_signals',
+      );
+      return { status: 'skipped', code: 'contradictory_demo_signals' };
+    }
+    // Doble opt-in demo revalidado en el cron antes que cualquier otra
+    // config (backup.ts también lo exige): en demo sin
+    // BACKUP_ALLOW_DEMO_EXPORT no se lee D1 ni se escribe R2, aunque
+    // todo lo demás esté configurado.
+    if (isDemo(env) && !flagIsTrue(record.BACKUP_ALLOW_DEMO_EXPORT)) {
+      console.error(
+        '[cron] respaldo programado omitido: demo_export_not_allowed',
+      );
+      return { status: 'skipped', code: 'demo_export_not_allowed' };
+    }
+    const config = getBackupConfigurationStatus(
+      env as IntegrationEnv & BackupEnv,
+      'export',
+    );
+    if (!config.enabled || !config.environment) {
+      const reasons = (Array.isArray(config.reasons) ? config.reasons : [])
+        .filter((reason) => typeof reason === 'string' && SAFE_CODE.test(reason))
+        .join(',');
+      console.error(
+        '[cron] respaldo programado omitido: backup_not_configured',
+        reasons || 'sin_detalle',
+      );
+      return { status: 'skipped', code: 'backup_not_configured' };
+    }
+    // Cinturón extra: si el entorno resuelto por backup.ts es demo, el
+    // doble opt-in se exige igual aunque isDemo no lo hubiera visto.
+    if (
+      config.environment === 'demo' &&
+      !flagIsTrue(record.BACKUP_ALLOW_DEMO_EXPORT)
+    ) {
+      console.error(
+        '[cron] respaldo programado omitido: demo_export_not_allowed',
+      );
+      return { status: 'skipped', code: 'demo_export_not_allowed' };
+    }
+    const backupId = await scheduledBackupId(config.environment, now);
+    const result = await exportEncryptedBackupToR2(
+      env as IntegrationEnv & BackupEnv,
+      { backupId, now, reason: 'scheduled' },
+    );
+    const status = BACKUP_EXPORT_STATUSES.includes(result?.status)
+      ? result.status
+      : 'failed';
+    const code =
+      typeof result?.code === 'string' && SAFE_CODE.test(result.code)
+        ? result.code
+        : 'unknown';
+    console.log(
+      `[cron] respaldo programado: estado=${status} codigo=${code}`,
+    );
+    return { status, code };
+  } catch (err) {
+    console.error(
+      '[cron] respaldo programado falló:',
+      safeErrorName(err),
+    );
+    return { status: 'failed', code: 'backup_hook_failed' };
+  }
+}
+
 export async function processNotificationJobs(
   env: IntegrationEnv,
 ): Promise<ProcessSummary> {
-  // Notificaciones y sync de Google son independientes (N-16): si el
-  // procesador lanza, el sync igual corre (y viceversa); el error queda
-  // en el log y el resumen devuelto es el de lo que sí se procesó.
+  // Notificaciones, sync de Google y respaldo son ramas independientes
+  // (N-16): si una lanza, las demás igual corren; el error queda en el
+  // log y el resumen devuelto es el de notificaciones. El respaldo va
+  // último a propósito: aunque tarde o truene, los recordatorios y el
+  // sync ya terminaron y su resumen no cambia.
   let summary: ProcessSummary = { ...EMPTY_SUMMARY };
   try {
     summary = await processDueNotificationJobs(env);
@@ -190,6 +399,9 @@ export async function processNotificationJobs(
   }
   await syncAllGoogleBusySlots(env).catch((err) =>
     console.error('[cron] sync Google falló:', safeErrorName(err)),
+  );
+  await maybeRunScheduledBackup(env).catch((err) =>
+    console.error('[cron] respaldo programado falló:', safeErrorName(err)),
   );
   return summary;
 }

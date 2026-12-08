@@ -60,30 +60,50 @@ export interface DefaultTemplate {
  * notificaciones también provee alias appointment_code/appointment_date/
  * appointment_time. Sin datos clínicos, solo administrativos.
  *
- * Copy honesto (REVIEW-NOTIFICATIONS N-05): el enlace personal de
- * gestión no se persiste, así que ningún aviso por cron puede llevarlo;
- * {{booking_url}} es solo la página pública de reserva y NO cancela ni
- * reagenda esta cita. Por eso el texto deriva al enlace seguro que la
- * paciente recibió al reservar (comprobante web / chat) o, si lo
- * perdió, al consultorio con su folio. Nada de "Gestiona tu cita aquí"
- * apuntando al enlace genérico.
+ * Copy honesto (REVIEW-NOTIFICATIONS N-05): {{booking_url}} es solo la
+ * página pública de reserva y NO cancela ni reagenda esta cita; nada de
+ * "Gestiona tu cita aquí" apuntando al enlace genérico. En correo de
+ * confirmación/recordatorio/reagendado, notifications PUEDE agregar al
+ * final su propio enlace seguro de cancelar/reagendar (solo si la cita
+ * sigue futura y cancelable en línea y el envío real procede); esa
+ * línea agregada dice que el enlace del correo sustituye al del
+ * comprobante, y al activarse el del comprobante deja de valer. Por
+ * eso ningún default deriva al enlace del comprobante como si siguiera
+ * vigente ni promete un enlace en este aviso: si notifications no lo
+ * agrega (demo, sin envío real, cita no cancelable o canal Messenger),
+ * esa promesa sería falsa. El texto neutro «tu enlace seguro más
+ * reciente» es verdadero en ambos casos —con enlace agregado es ese;
+ * sin él, el último que la paciente tenga— y si no lo tiene a la mano
+ * deriva al consultorio con su folio. Ningún default usa
+ * {{manage_url}}: esa variable legada se resuelve a una frase sin URL
+ * en el procesador y, si apareciera, notifications sustituiría esa
+ * frase por la URL sin agregar la línea que avisa la sustitución.
+ *
+ * Tono cálido sin inventar políticas: nada de anticipación de llegada,
+ * documentos, ayuno, plazos ni costos de cancelar/reagendar, porque eso
+ * lo define cada consultorio. Solo variables administrativas que el
+ * procesador siempre provee o respalda con texto genérico
+ * (patient_name, service_name, doctor_name, clinic_name, date, time,
+ * code, booking_url); sin variables opcionales de contacto
+ * (clinic_phone/clinic_email/clinic_address), que al faltar bloquearían
+ * el aviso completo por `missing`.
  */
 export const DEFAULT_TEMPLATES: Record<string, DefaultTemplate> = {
   appointment_confirmation: {
-    subject: 'Tu cita quedó reservada · {{code}}',
-    body: 'Hola {{patient_name}}, tu cita de {{service_name}} con {{doctor_name}} quedó reservada para el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Guarda el enlace seguro que recibiste al reservar: con él puedes cancelar o reagendar. Si lo pierdes, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}}',
+    subject: '¡Listo! Tu cita quedó reservada · {{code}}',
+    body: 'Hola {{patient_name}}, ¡qué gusto saludarte! Tu cita de {{service_name}} con {{doctor_name}} quedó reservada para el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Te esperamos con gusto. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}}',
   },
   appointment_reminder: {
-    subject: 'Recordatorio: tu cita es pronto · {{code}}',
-    body: 'Hola {{patient_name}}, te recordamos tu cita de {{service_name}} el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Si necesitas cancelar o reagendar, usa el enlace seguro que recibiste al reservar; si lo perdiste, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}}',
+    subject: 'Recordatorio amable de tu cita · {{code}}',
+    body: 'Hola {{patient_name}}, esperamos que estés muy bien. Te recordamos con gusto tu cita de {{service_name}} con {{doctor_name}} el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}}',
   },
   appointment_cancelled: {
     subject: 'Tu cita fue cancelada · {{code}}',
-    body: 'Hola {{patient_name}}, tu cita del {{date}} a las {{time}} (folio {{code}}) fue cancelada. Puedes agendar de nuevo aquí: {{booking_url}}',
+    body: 'Hola {{patient_name}}, lamentamos avisarte que tu cita del {{date}} a las {{time}} en {{clinic_name}} (folio {{code}}) fue cancelada. Esperamos verte pronto; cuando quieras, puedes agendar de nuevo aquí: {{booking_url}}',
   },
   appointment_rescheduled: {
-    subject: 'Tu cita cambió de horario · {{code}}',
-    body: 'Hola {{patient_name}}, tu cita de {{service_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Guarda el enlace seguro que recibiste al reservar: con él puedes cancelar o reagendar. Si lo pierdes, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}}',
+    subject: 'Tu cita tiene un nuevo horario · {{code}}',
+    body: 'Hola {{patient_name}}, gracias por tu paciencia. Tu cita de {{service_name}} con {{doctor_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}}',
   },
   waitlist_available: {
     subject: 'Se liberó un espacio — {{clinic_name}}',

@@ -871,7 +871,7 @@ describe('QA worker-entry: montaje único en worker/index.ts, sin WhatsApp ni se
 
   it('sin automatización WhatsApp ni nombres de secretos de integración en el entry', () => {
     // El único WhatsApp permitido en el producto es el contacto
-    // público wa.me/529565091964 (956 509 1964) en la superficie
+    // público wa.me/19565091964 (956 509 1964) en la superficie
     // pública; el entry no monta ruta ni canal WhatsApp alguno.
     expect(index).not.toMatch(/whatsapp|wa\.me/i);
     expect(index).not.toMatch(

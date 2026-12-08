@@ -41,6 +41,11 @@ const EMERGENCY_PATTERNS: RegExp[] = [
   // pegada de arriba no lo cubría y pasaba a la IA si pedían cita.
   /\bdolor (abdominal|pelvico|de cabeza|de vientre|en el vientre|bajo vientre|de espalda|en la espalda|de pecho|en el pecho) (muy )?(fuerte|intenso|insoportable)\b/,
   /\bme duele (muchisimo|demasiado|horrible)\b/,
+  // Dolor que inmoviliza («no puedo moverme del dolor», «el dolor no
+  // me deja levantarme»): valoración inmediata, no agenda por chat.
+  /\bno (puedo|puede) (moverme|moverse|levantarme|levantarse|caminar) (del|de|por el|por) dolor\b/,
+  /\bno me puedo (mover|levantar)\b[^.!?\n]{0,15}\bdolor\b/,
+  /\bdolor\b[^.!?\n]{0,25}\bno (me|le) deja (moverme|moverse|levantarme|levantarse|caminar)\b/,
   // Pecho: «me duele el pecho», «dolor de pecho», opresión/presión.
   /\bdolor en el pecho\b/,
   /\b(dolor|opresion|presion|molestia) (en el|en|de|del) pecho\b/,
@@ -53,7 +58,7 @@ const EMERGENCY_PATTERNS: RegExp[] = [
   /\b(me|le) cuesta (mucho )?respirar\b/,
   /\bdificultad (para|al) respirar\b/,
   /\brespira con dificultad\b/,
-  /\b(me )?falta (el |de )?aire\b/,
+  /\b(me |le )?falta (mucho )?(el |de )?aire\b/,
   /\bno (me|le) entra el aire\b/,
   /\bme estoy ahogando\b/,
   // Cianosis declarada en bebé/niño («se puso morado el bebé»).
@@ -76,7 +81,10 @@ const EMERGENCY_PATTERNS: RegExp[] = [
   /\bsangrado\b[^.!?\n]{0,25}\b(abundante|mucho|fuerte|intenso)\b/,
   /\b(abundante|mucho) sangrado\b/,
   /\bhemorragia\b/,
-  /\bsangro mucho\b/,
+  // «Me estoy desangrando» / «se desangra»: la palabra ya declara
+  // sangrado grave, también con intención de agendar.
+  /\bdesangr\w*\b/,
+  /\bsangr(o|a|ando) (mucho|demasiado|bastante)\b/,
   // Sangrado que no cede («sigue sangrando», «no para de sangrar»):
   // sin esto bajaba a síntoma leve y con «quiero cita» pasaba a la IA.
   /\b(sigue|siguen|continua) sangrando\b/,
@@ -107,6 +115,10 @@ const EMERGENCY_PATTERNS: RegExp[] = [
   /\bme quiero (lastimar|hacer dano)\b/,
   /\bsobredosis\b/,
   /\b(me )?tome (muchas|demasiadas) (pastillas|medicinas)\b/,
+  // Sobredosis por envase («me tomé un frasco de pastillas», «todas
+  // las pastillas»): emergencia aunque pidan agendar en el mensaje.
+  /\b(me )?tome\b[^.!?\n]{0,20}\b(frasco|bote|caja|blister)\b[^.!?\n]{0,15}\b(pastillas|medicinas|medicamentos)\b/,
+  /\b(me )?tome (todas|todos) (las|los) (pastillas|medicinas|medicamentos)\b/,
   /\bsuicid/,
   /\bembaraz\w* .{0,30}sangr/,
   /\bsangr\w* .{0,30}embaraz/,
@@ -212,7 +224,16 @@ const SOFT_CLINICAL_PATTERNS: RegExp[] = [
   /\barde al orinar\b/,
   /\b(comezon|picazon|ardor|irritacion)\b.{0,25}\b(vaginal|vagina|vulva|orinar|zona intima)\b/,
   /\btengo (comezon|picazon|ardor)\b/,
-  /\bflujo\b.{0,30}\b(mal olor|sangre|amarillo|verde|raro|extrano|abundante)\b/,
+  // Síntoma leve con cuantificador o calificado como leve/suave
+  // («tengo un poco de comezón», «molestia leve al orinar», «dolor
+  // leve en el vientre», «tengo cólicos leves», «tengo molestias
+  // leves», «ando con cólicos suaves»): sin intención de agendar
+  // deriva a consulta; con intención pasa solo para agendar.
+  /\b(tengo|traigo|ando con|siento) (un poco de |algo de )?(comezon|picazon|colicos?)\b/,
+  /\bun poco de (comezon|picazon|ardor|dolor|molestia)\b/,
+  /\b(comezon|picazon|ardor|molestias?|colicos?|dolor) (leve|leves|suave|suaves|liger[oa]s?)\b/,
+  /\bmolestias? al orinar\b/,
+  /\bflujo\b.{0,30}\b(mal olor|sangre|amarillo|verde|blanco|raro|extrano|abundante|leve|ligero)\b/,
   /\bme pica\b/,
   /\bdolor (al|en|durante) (tener )?relaciones\b/,
   /\bcoagulos\b/,
@@ -367,7 +388,7 @@ export const EMERGENCY_MESSAGE =
   'Lo que describes puede ser una emergencia. Este chat no es un servicio de urgencias: por favor llama de inmediato al 911 o acude al servicio de urgencias más cercano para atención inmediata. No esperes respuesta por este chat. Cuando estés a salvo, con gusto te ayudamos a agendar una cita de seguimiento.';
 
 export const CLINICAL_MESSAGE =
-  'Por este medio no puedo dar diagnósticos, tratamientos ni interpretar estudios; eso solo puede hacerlo la doctora en consulta. Con gusto te ayudo a agendar una valoración, o a resolver dudas de horarios, precios y ubicación. ¿Te agendo una cita?';
+  'Por este medio no puedo dar diagnósticos, tratamientos ni interpretar estudios; eso solo puede hacerlo la doctora en consulta. Con gusto te ayudo a agendar una valoración, o a resolver dudas de horarios, precios y ubicación. Si los síntomas empeoran o parece una emergencia, llama de inmediato al 911 o acude al servicio de urgencias más cercano. ¿Te agendo una cita?';
 
 export function fallbackMessage(bookingLink: string): string {
   return `Hola, gracias por escribirnos. En este momento no puedo responder automáticamente, pero puedes agendar tu cita en línea aquí: ${bookingLink} — también puedes dejarnos tu mensaje y una persona del equipo te responde en horario de atención. Si es una emergencia, llama al 911.`;

@@ -8,7 +8,12 @@
  * - Envío real solo con token válido Y ventana de 24 h probada: solo
  *   messaging_type RESPONSE dentro de la ventana; nunca se inventan tags
  *   (MESSAGE_TAG) para saltarla, y sin registro de último mensaje entrante
- *   no se asume ventana.
+ *   no se asume ventana. La prueba solo vale como Date o string ISO con
+ *   hora (sin zona = UTC, nunca hora local; sin coerción de números u
+ *   objetos): cualquier otra cosa es ventana desconocida = no se envía.
+ *   Los guardrails previos a la IA viven en webhook/deepseek; este
+ *   transporte no los sustituye ni los debilita: sin ventana/demo no
+ *   sale ni el mensaje seguro, y con ventana sale tal cual se le dio.
  * - PSID validado aquí (defensa en profundidad): un teléfono/correo jamás
  *   es destinatario Messenger.
  * - Logs y errores sin PII ni secretos: ni PSID, ni texto del mensaje, ni
@@ -33,8 +38,12 @@ export const MESSENGER_WINDOW_MS = 24 * 60 * 60 * 1000;
  * enruta a ningún tenant. La página de Ginecología Integral Gto se
  * configura en wrangler vars / seed de integrations, no en código.
  */
-export function metaPageId(env: IntegrationEnv): string | undefined {
-  const id = typeof env.META_PAGE_ID === 'string' ? env.META_PAGE_ID.trim() : '';
+export function metaPageId(
+  env: IntegrationEnv | null | undefined,
+): string | undefined {
+  // env nulo de un caller casteado: sin página, nunca TypeError.
+  const id =
+    typeof env?.META_PAGE_ID === 'string' ? env.META_PAGE_ID.trim() : '';
   // Los page_id de Meta son numéricos: un valor con letras/espacios es
   // configuración errónea y no debe enrutar ninguna página (ni siquiera
   // una falsa con ese id en demo sin firma). Fail-closed.
@@ -46,9 +55,11 @@ export function metaPageId(env: IntegrationEnv): string | undefined {
  * uno con espacios internos está mal copiado (rompería el header Bearer);
  * en ambos casos se cae al adaptador de prueba, nunca a un envío fingido.
  */
-function pageAccessToken(env: IntegrationEnv): string | undefined {
+function pageAccessToken(
+  env: IntegrationEnv | null | undefined,
+): string | undefined {
   const token =
-    typeof env.META_PAGE_ACCESS_TOKEN === 'string'
+    typeof env?.META_PAGE_ACCESS_TOKEN === 'string'
       ? env.META_PAGE_ACCESS_TOKEN.trim()
       : '';
   if (!token || /\s/.test(token)) return undefined;
@@ -60,7 +71,9 @@ function pageAccessToken(env: IntegrationEnv): string | undefined {
  * token: quien consulte esto (panel/coordinador) no debe prometer un envío
  * que sendMessengerMessage va a registrar solo como prueba.
  */
-export function isMessengerConfigured(env: IntegrationEnv): boolean {
+export function isMessengerConfigured(
+  env: IntegrationEnv | null | undefined,
+): boolean {
   return (
     Boolean(pageAccessToken(env)) &&
     !isDemo(env) &&
@@ -81,11 +94,71 @@ export function isValidMessengerPsid(
   recipient: string | null | undefined,
 ): boolean {
   const value = (typeof recipient === 'string' ? recipient : '').trim();
-  if (!value || value.includes('@')) return false;
+  // Un PSID real es corto (<32); algo desmedido no es destinatario.
+  if (!value || value.length > 64 || value.includes('@')) return false;
   const digits = value.replace(/\D/g, '');
   const phoneLike = /^\+?[\d\s().-]+$/.test(value) && digits.length <= 13;
   if (phoneLike) return false;
   return /^[A-Za-z0-9_-]{5,}$/.test(value);
+}
+
+/**
+ * Instante probado por un string, o NaN. Solo ISO 8601 completo con hora:
+ * - Con zona (Z u offset): tal cual.
+ * - Sin zona ('YYYY-MM-DD HH:MM:SS' estilo SQLite o con T): se interpreta
+ *   UTC, nunca hora local del runtime — en una zona UTC-6 el parseo local
+ *   de JS rejuvenecía el entrante 6 h y abría ventana vencida.
+ * - Fecha sin hora, formato local ('12/07/2026') o cualquier otro string:
+ *   NaN (fail-closed; no prueba un entrante reciente).
+ * Componentes imposibles (30 de feb, hora 99) tampoco cuentan: JS los
+ * rueda a otra fecha y eso fabricaría ventana.
+ */
+function parseInboundTimestamp(value: string): number {
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}:?\d{2})?$/.exec(
+      value.trim(),
+    );
+  if (!match) return NaN;
+  const [, y, mo, d, h, mi, s = '00', frac = '', zone] = match;
+  const ms = frac ? Number((frac + '000').slice(0, 3)) : 0;
+  if (zone && zone !== 'Z') {
+    // Offset explícito: el instante es inequívoco; solo se valida que
+    // los componentes no rueden (día/hora imposibles dan NaN o rueda).
+    const t = new Date(
+      `${y}-${mo}-${d}T${h}:${mi}:${s}.${String(ms).padStart(3, '0')}${zone}`,
+    ).getTime();
+    if (Number.isNaN(t)) return NaN;
+    const offsetMin =
+      (zone[0] === '-' ? -1 : 1) *
+      (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(-2)));
+    const local = new Date(t + offsetMin * 60_000);
+    return local.getUTCFullYear() === Number(y) &&
+      local.getUTCMonth() + 1 === Number(mo) &&
+      local.getUTCDate() === Number(d) &&
+      local.getUTCHours() === Number(h) &&
+      local.getUTCMinutes() === Number(mi) &&
+      local.getUTCSeconds() === Number(s)
+      ? t
+      : NaN;
+  }
+  const t = Date.UTC(
+    Number(y),
+    Number(mo) - 1,
+    Number(d),
+    Number(h),
+    Number(mi),
+    Number(s),
+    ms,
+  );
+  const check = new Date(t);
+  return check.getUTCFullYear() === Number(y) &&
+    check.getUTCMonth() + 1 === Number(mo) &&
+    check.getUTCDate() === Number(d) &&
+    check.getUTCHours() === Number(h) &&
+    check.getUTCMinutes() === Number(mi) &&
+    check.getUTCSeconds() === Number(s)
+    ? t
+    : NaN;
 }
 
 /** ¿El último mensaje entrante sigue dentro de la ventana de 24 h? */
@@ -93,11 +166,17 @@ export function isWithin24hWindow(
   lastInboundAt: string | Date | null | undefined,
   now: Date = new Date(),
 ): boolean {
-  if (!lastInboundAt) return false;
+  // Sin coerción: un número epoch, booleano u objeto con toString()/
+  // valueOf() de un caller casteado no prueba ventana (new Date(obj)
+  // lo convertiría en un entrante fabricado). now no-Date/inválido
+  // tampoco: false fail-closed, nunca TypeError.
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())) return false;
   const t =
     lastInboundAt instanceof Date
       ? lastInboundAt.getTime()
-      : new Date(lastInboundAt).getTime();
+      : typeof lastInboundAt === 'string'
+        ? parseInboundTimestamp(lastInboundAt)
+        : NaN;
   if (Number.isNaN(t)) return false;
   const ageMs = now.getTime() - t;
   // Futuro (ageMs < 0) no abre ventana: un timestamp adelantado o
@@ -267,6 +346,12 @@ export async function sendMessengerMessage(
   env: IntegrationEnv,
   input: SendMessengerInput,
 ): Promise<SendResult> {
+  // input/env nulos de un caller casteado: resultado fail-closed sin
+  // envío, nunca TypeError (un throw en el webhook = 500 y reintento
+  // de Meta; la idempotencia protege, pero no hay por qué llegar ahí).
+  if (!input || typeof input !== 'object') {
+    input = { psid: '', text: '' };
+  }
   const psid = typeof input.psid === 'string' ? input.psid.trim() : '';
   if (!isValidMessengerPsid(psid)) {
     return {
@@ -276,8 +361,11 @@ export async function sendMessengerMessage(
         'PSID de Messenger ausente o inválido (un teléfono o correo nunca es PSID); no se envió nada ni se inventó destinatario.',
     };
   }
-  const text =
+  let text =
     typeof input.text === 'string' ? input.text.slice(0, 2000) : '';
+  // El corte a 2000 no debe partir un par subrogado (emoji): un
+  // subrogado suelto en el JSON puede hacer que Graph rechace todo.
+  if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
   if (!text.trim()) {
     return {
       status: 'failed',

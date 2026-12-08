@@ -17,11 +17,31 @@
  *    final envuelve todo el montaje: un throw no-Error (o un onError que
  *    a su vez truena) sale como el mismo 500 genérico en vez de escapar
  *    de app.fetch como excepción sin manejar (1101, sin JSON).
- * 2. Cabeceras para TODA la API: Cache-Control no-store (hay respuestas
+ * 2. Enrutamiento por hostname (lib/tenant-host, hostname de la URL de
+ *    la petición, nunca X-Forwarded-Host), listo sin apuntar DNS:
+ *    marca (raíz/www) solo health + SPA de marca; app. solo panel
+ *    (auth/admin/Google/webhooks) + SPA /admin, con raíz → /admin;
+ *    <slug>. solo superficie pública del consultorio + health, con la
+ *    navegación pública canonicalizada a ?tenant=<slug> tras validar
+ *    el slug contra la D1 (404 si no existe o está suspendido/
+ *    cancelado, 503 si la D1 no se puede consultar); citas. (solo
+ *    correo) y los subdominios reservados/anidados/inválidos bajo el
+ *    dominio raíz, localhost o workers.dev no sirven web alguna (404
+ *    genérico, health incluido). La demo (*.workers.dev/localhost) y
+ *    los hosts ajenos desconocidos pasan intactos: el hostname no
+ *    autentica nada, la sesión/firma/token siguen mandando en esas
+ *    superficies y cerrar un host ajeno rompería previews/dominios
+ *    legacy sin ganar aislamiento; el fail-closed de unknown se aplica
+ *    solo donde el namespace es nuestro y no hay uso legítimo. El
+ *    slug público efectivo lo sigue resolviendo routes/public (en host
+ *    consultorio manda el hostname); aquí solo se separa la superficie.
+ * 3. Cabeceras para TODA la API: Cache-Control no-store (hay respuestas
  *    con datos de pacientes y tokens de gestión que ningún navegador o
  *    proxy debe guardar) + nosniff. Va antes de las rutas para cubrir
- *    también health y los 404 de /api.
- * 3. GET /api/health: liveness + presencia de bindings, sin ping a D1
+ *    también health y los 404 de /api. Los 404/redirects del gate por
+ *    hostname llevan las mismas cabeceras (redirect 302 no-store: nada
+ *    de canonicalizaciones cacheadas antes de apuntar el DNS).
+ * 4. GET /api/health: liveness + presencia de bindings, sin ping a D1
  *    (no promete readiness de la base). `demo` usa la MISMA regla
  *    fail-closed que el login/sesión de cuentas demo (demo-guard): con
  *    APP_ENV=production o DEMO_MODE=false dice demo:false aunque la otra
@@ -39,18 +59,24 @@
  *    incluido un getter que truena al leer el binding o su método (503
  *    honesto, no 500). Si leer las vars truena, demo=false fail-closed
  *    (y env='unknown' si la que truena es APP_ENV), sin tumbar el
- *    liveness con un 500.
- * 4. CSRF (requireSameOrigin) solo en /api/auth y /api/admin, ANTES de
+ *    liveness con un 500. El kind del hostname va siempre en la
+ *    cabecera X-Pandito-Host-Kind y, en los hosts nuevos de marca/
+ *    app/consultorio, también como hostKind en el JSON; en demo y en
+ *    hosts ajenos el cuerpo conserva su forma exacta histórica. Solo
+ *    el kind: ni hostname, ni slug candidato (health no valida el
+ *    tenant contra la D1 ni promete que exista), ni estado de DNS o
+ *    integraciones.
+ * 5. CSRF (requireSameOrigin) solo en /api/auth y /api/admin, ANTES de
  *    los routers: cubre también /api/admin/google/* (mutaciones de
  *    conexión/sync). Público y webhooks quedan fuera a propósito: la
  *    reserva pública es cross-origin por diseño y el webhook se valida
  *    por firma del proveedor, no por cookie.
- * 5. googleRouter ANTES que adminRouter: su callback OAuth necesita su
+ * 6. googleRouter ANTES que adminRouter: su callback OAuth necesita su
  *    propio check de sesión con redirect; si adminRouter (requireAuth
  *    con 401 JSON) lo capturara primero, el callback moriría.
- * 6. 404 JSON para cualquier /api/* sin ruta (incluye /api exacto): la
+ * 7. 404 JSON para cualquier /api/* sin ruta (incluye /api exacto): la
  *    SPA nunca tapa la API.
- * 7. Fallback SPA solo para GET/HEAD fuera de /api, delegando en el
+ * 8. Fallback SPA solo para GET/HEAD fuera de /api, delegando en el
  *    binding ASSETS (not_found_handling single-page-application en
  *    wrangler). Mutaciones fuera de /api no existen: 404 JSON en vez de
  *    devolver index.html con 200. Sin binding ASSETS utilizable (ausente,
@@ -58,7 +84,7 @@
  *    no es Response): 503 genérico assets_unavailable. Que fetch lance
  *    o rechace sí es error no controlado: 500 genérico, sin eco.
  *    Los JSON de error fuera de /api también llevan no-store/nosniff.
- * 8. Cron (trigger cada 15 min en wrangler): scheduled procesa los
+ * 9. Cron (trigger cada 15 min en wrangler): scheduled procesa los
  *    notification_jobs vencidos y el sync de Google Calendar vía
  *    processNotificationJobs, que ya captura sus errores por rama; el
  *    catch de aquí es la última red (throw síncrono, promesa rechazada
@@ -80,6 +106,12 @@ import { ApiError } from './lib/errors';
 import { safeErrorName } from './lib/db';
 import { requireSameOrigin } from './auth/middleware';
 import { DEMO_EMAIL_SUFFIX, isDemoAccessBlocked } from './auth/demo-guard';
+import {
+  ROOT_DOMAIN,
+  resolveTenantHost,
+  type TenantHostResolution,
+} from './lib/tenant-host';
+import { getTenantBySlug } from './booking/appointments';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -166,6 +198,272 @@ app.use('*', async (c, next) => {
   }
 });
 
+/* ------------------------------------------------------------------ */
+/* Enrutamiento por hostname (sin DNS: solo separa superficies)       */
+/* ------------------------------------------------------------------ */
+
+type EntryContext = Context<{ Bindings: Env }>;
+
+/** 404/503 del gate: mismo JSON {error, code} y cabeceras que el resto
+ *  del entry, sin eco del hostname ni del slug candidato. */
+function hostGateJson(
+  c: EntryContext,
+  status: 404 | 503,
+  error: string,
+  code: string,
+): Response {
+  c.header('Cache-Control', 'no-store');
+  c.header('X-Content-Type-Options', 'nosniff');
+  return c.json({ error, code }, status);
+}
+
+function hostGateNotFound(c: EntryContext): Response {
+  return hostGateJson(c, 404, 'Ruta no encontrada', 'not_found');
+}
+
+/** Canonicalización 302 no-store: mientras el DNS no esté apuntado,
+ *  ningún redirect de host debe quedar cacheado en el navegador. */
+function hostGateRedirect(c: EntryContext, url: URL): Response {
+  c.header('Cache-Control', 'no-store');
+  c.header('X-Content-Type-Options', 'nosniff');
+  return c.redirect(url.toString(), 302);
+}
+
+/**
+ * Ruta normalizada solo para decidir la superficie: decodifica
+ * repetido, pasa \ a / y baja a minúsculas, espejo de esRutaAdmin del
+ * front, para que /%61dmin o /ADMIN no escapen del gate de panel.
+ * La ruta original no se toca: ASSETS y los redirects la conservan.
+ */
+function normalizedGatePath(pathname: string): string {
+  let path = pathname;
+  for (let i = 0; i < 5; i++) {
+    try {
+      const decoded = decodeURIComponent(path);
+      if (decoded === path) break;
+      path = decoded;
+    } catch {
+      break;
+    }
+  }
+  path = path.replace(/\\/g, '/').toLowerCase();
+  return path.startsWith('/') ? path : `/${path}`;
+}
+
+function isGatePath(path: string, prefix: string): boolean {
+  return path === prefix || path.startsWith(`${prefix}/`);
+}
+
+/** Activos estáticos conocidos de la SPA: pasan en marca/app/tenant
+ *  sin canonicalizar ni consultar la D1 (no llevan datos de tenant).
+ *  /index.html no está: es la navegación pública, no un activo. */
+const STATIC_ASSET_FILES = new Set([
+  '/favicon.svg',
+  '/manifest.webmanifest',
+  '/offline.html',
+  '/sw.js',
+]);
+function isStaticAssetPath(path: string): boolean {
+  return (
+    STATIC_ASSET_FILES.has(path) ||
+    path.startsWith('/assets/') ||
+    path.startsWith('/images/') ||
+    path.startsWith('/icons/')
+  );
+}
+
+/**
+ * Unknown dentro de un namespace nuestro (dominio raíz, localhost o
+ * workers.dev): reservado, anidado, punycode/inválido o workers.dev
+ * sin forma de Worker. No hay uso web legítimo y sí fail-closed. Un
+ * host ajeno desconocido no entra aquí y pasa intacto (legacy/preview;
+ * sesión, firma y token siguen mandando en cada superficie).
+ */
+function isKnownNamespaceUnknown(url: URL, host: TenantHostResolution): boolean {
+  if (host.kind !== 'unknown') return false;
+  const hostname = url.hostname.toLowerCase().replace(/\.$/, '');
+  return (
+    hostname.endsWith(`.${ROOT_DOMAIN}`) ||
+    hostname.endsWith('.localhost') ||
+    hostname === 'workers.dev' ||
+    hostname.endsWith('.workers.dev')
+  );
+}
+
+/** Clon para redirects del gate: nunca arrastra credenciales
+ *  embebidas en la URL de la petición a un Location. */
+function redirectUrl(url: URL): URL {
+  const target = new URL(url.toString());
+  target.username = '';
+  target.password = '';
+  return target;
+}
+
+/** URL canónica del panel para /admin pedido en marca/consultorio:
+ *  app.<raíz> en producción, app.localhost (mismo esquema/puerto) en
+ *  local. Fuera el ?tenant= público: el panel manda por sesión. */
+function appAdminUrl(url: URL): URL {
+  const target = redirectUrl(url);
+  target.searchParams.delete('tenant');
+  target.searchParams.delete('tenantSlug');
+  if (url.hostname.toLowerCase().endsWith('.localhost')) {
+    target.hostname = 'app.localhost';
+  } else {
+    target.protocol = 'https:';
+    target.hostname = `app.${ROOT_DOMAIN}`;
+    target.port = '';
+  }
+  return target;
+}
+
+/**
+ * El slug del hostname es solo candidato: antes de servir o
+ * canonicalizar la página pública del consultorio se valida contra
+ * la D1 con la misma regla que requireTenant (trial/active pasan;
+ * inexistente, suspendido o cancelado no). Si la D1 no se puede
+ * consultar, 503 fail-closed en vez de servir la SPA a ciegas: el
+ * fallback del front sin tenant confirmado es el consultorio demo.
+ */
+async function tenantPageGate(
+  c: EntryContext,
+  slug: string,
+): Promise<'ok' | 'not_found' | 'unavailable'> {
+  try {
+    const db: unknown = c.env?.DB;
+    if (
+      !db ||
+      (typeof db !== 'object' && typeof db !== 'function') ||
+      typeof (db as { prepare?: unknown }).prepare !== 'function'
+    ) {
+      return 'unavailable';
+    }
+    const tenant = await getTenantBySlug(db as Env['DB'], slug);
+    if (
+      !tenant ||
+      tenant.slug !== slug ||
+      (tenant.status !== 'trial' && tenant.status !== 'active')
+    ) {
+      return 'not_found';
+    }
+    return 'ok';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+app.use('*', async (c, next) => {
+  let url: URL;
+  try {
+    url = new URL(c.req.url);
+  } catch {
+    return hostGateNotFound(c);
+  }
+  // Hostname de la URL de la petición, nunca X-Forwarded-Host.
+  const host = resolveTenantHost(url.hostname);
+
+  // Demo intacta y host ajeno desconocido intacto (ver encabezado).
+  if (host.kind === 'demo') return next();
+  if (host.kind === 'unknown' && !isKnownNamespaceUnknown(url, host)) {
+    return next();
+  }
+  // citas. es solo correo; reservado/anidado/inválido en namespace
+  // nuestro no tiene superficie web: ni SPA, ni API, ni health.
+  if (host.kind === 'email' || host.kind === 'unknown') {
+    return hostGateNotFound(c);
+  }
+
+  const path = normalizedGatePath(url.pathname);
+
+  if (isGatePath(path, '/api')) {
+    if (path === '/api/health') return next();
+    // Marca: ninguna API de datos, solo health.
+    if (host.kind === 'brand') return hostGateNotFound(c);
+    // App: panel/auth/Google/webhooks; la pública vive en el
+    // subdominio del consultorio (o en la demo), no en el panel.
+    if (host.kind === 'app' && isGatePath(path, '/api/public')) {
+      return hostGateNotFound(c);
+    }
+    // Consultorio: solo su superficie pública; auth/admin/webhooks
+    // viven en app. El slug efectivo lo resuelve routes/public.
+    if (host.kind === 'tenant' && !isGatePath(path, '/api/public')) {
+      return hostGateNotFound(c);
+    }
+    return next();
+  }
+
+  // Mutaciones fuera de /api: el fallback final ya responde 404 JSON.
+  if (c.req.method !== 'GET' && c.req.method !== 'HEAD') return next();
+  if (isStaticAssetPath(path)) return next();
+
+  if (isGatePath(path, '/admin')) {
+    if (host.kind === 'app') return next();
+    return hostGateRedirect(c, appAdminUrl(url));
+  }
+
+  if (host.kind === 'app') {
+    if (path === '/') {
+      const target = redirectUrl(url);
+      target.pathname = '/admin';
+      target.searchParams.delete('tenant');
+      target.searchParams.delete('tenantSlug');
+      return hostGateRedirect(c, target);
+    }
+    // En app. no hay página pública ni manage: solo panel y activos.
+    return hostGateNotFound(c);
+  }
+
+  if (host.kind === 'brand') {
+    if (isGatePath(path, '/manage')) return hostGateNotFound(c);
+    // Sin ?tenant= en marca: el front actual caería en ese consultorio
+    // (o en la demo) en vez de en la landing de marca.
+    if (url.searchParams.has('tenant') || url.searchParams.has('tenantSlug')) {
+      const target = redirectUrl(url);
+      target.searchParams.delete('tenant');
+      target.searchParams.delete('tenantSlug');
+      return hostGateRedirect(c, target);
+    }
+    return next();
+  }
+
+  // Host de consultorio.
+  const slug = host.tenantSlug;
+  if (!slug) return hostGateNotFound(c);
+  const tenantValues = url.searchParams.getAll('tenant');
+  const tenantSlugValues = url.searchParams.getAll('tenantSlug');
+  const canonicalTenantQuery =
+    tenantValues.length === 1 &&
+    tenantValues[0] === slug &&
+    tenantSlugValues.length === 0;
+  if (isGatePath(path, '/manage')) {
+    // Manage manda por token y su cita; solo se canonicaliza un
+    // ?tenant= ajeno que el front usaría como fallback de consultorio.
+    if (
+      (tenantValues.length > 0 || tenantSlugValues.length > 0) &&
+      !canonicalTenantQuery
+    ) {
+      const target = redirectUrl(url);
+      target.searchParams.set('tenant', slug);
+      target.searchParams.delete('tenantSlug');
+      return hostGateRedirect(c, target);
+    }
+    return next();
+  }
+  const gate = await tenantPageGate(c, slug);
+  if (gate === 'not_found') {
+    return hostGateJson(c, 404, 'Consultorio no encontrado.', 'tenant_not_found');
+  }
+  if (gate === 'unavailable') {
+    return hostGateJson(c, 503, 'Servicio no disponible', 'tenant_unavailable');
+  }
+  if (!canonicalTenantQuery) {
+    const target = redirectUrl(url);
+    target.searchParams.set('tenant', slug);
+    target.searchParams.delete('tenantSlug');
+    return hostGateRedirect(c, target);
+  }
+  return next();
+});
+
 app.use('/api/*', async (c, next) => {
   try {
     await next();
@@ -223,12 +521,28 @@ app.get('/api/health', (c) => {
   } catch {
     demo = false;
   }
+  // Kind del hostname (URL de la petición, nunca X-Forwarded-Host):
+  // siempre en cabecera; en el JSON solo en los hosts nuevos de
+  // marca/app/consultorio, para que demo y hosts ajenos conserven el
+  // cuerpo exacto histórico. Solo el kind: health no consulta la D1,
+  // así que no promete que el tenant del subdominio exista, ni que el
+  // DNS esté apuntado, ni estado de integración alguna.
+  let hostKind: TenantHostResolution['kind'] = 'unknown';
+  try {
+    hostKind = resolveTenantHost(new URL(c.req.url).hostname).kind;
+  } catch {
+    hostKind = 'unknown';
+  }
+  c.header('X-Pandito-Host-Kind', hostKind);
   return c.json(
     {
       ok,
       service: 'pandito-medical-ai',
       env: KNOWN_ENVS.has(appEnv) ? appEnv : 'unknown',
       demo,
+      ...(hostKind === 'brand' || hostKind === 'app' || hostKind === 'tenant'
+        ? { hostKind }
+        : {}),
       bindings,
     },
     ok ? 200 : 503,

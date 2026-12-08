@@ -13,17 +13,34 @@
  * es solo contacto: hoy NO es remitente ni reply_to. reply_to está
  * RETIRADO por completo hasta autorización explícita de Pandito: un
  * caller que pase replyTo presente con cualquier valor (incluso vacío,
- * nulo o su alias snake_case del API, de buzón público o de dominio
- * propio) se rechaza fail-closed sin red, y el cuerpo a Resend nunca
- * lleva reply_to. Aquí no hay ningún remitente hardcodeado: el único
- * `from` posible es el que venga en RESEND_FROM_EMAIL, leído una sola
- * vez en un snapshot (un getter que cambia de valor entre la puerta
+ * nulo o un alias del API/HTTP o `headers`, de buzón público o de
+ * dominio propio) se rechaza fail-closed sin red, y el cuerpo a
+ * Resend nunca lleva reply_to. Aquí no hay ningún remitente
+ * hardcodeado: el único `from` posible es el que venga en
+ * RESEND_FROM_EMAIL, leído una sola vez en un snapshot (un getter
+ * que cambia de valor entre la puerta
  * parseResendFromEmail y el armado del cuerpo no puede colar otro
  * remitente; un getter que truena también es fail-closed).
  *
  * Demo explícito (DEMO_MODE='true' o APP_ENV='demo', ver isDemo; misma
  * política que Messenger): tampoco envía de verdad aunque existan key
  * y remitente válidos; test_logged honesto, sin fingir un envío.
+ *
+ * Remitente previsto de producción (2026-12-07, dominio
+ * recepcionmedica.com ya comprado): RESEND_FROM_EMAIL con
+ * avisos@citas.recepcionmedica.com, p. ej.
+ * "Ginecología Integral <avisos@citas.recepcionmedica.com>". Es solo
+ * el valor que debe traer el env: NO está hardcodeado como fallback
+ * ni como allowlist (otro consultorio SaaS usará su propio dominio),
+ * y este código NO puede saber si citas.recepcionmedica.com ya quedó
+ * Verified en Resend (SPF/DKIM/DMARC): "configurado" aquí significa
+ * key utilizable + remitente de dominio propio con formato válido +
+ * sin demo, nunca "dominio verificado". Si el subdominio aún no
+ * verifica, Resend responde 403 y el resultado es failed honesto,
+ * jamás sent. Como reply_to está retirado, una respuesta de la
+ * paciente iría al propio From (avisos@citas.…), buzón sin recepción
+ * configurada hoy: no prometer que ahí se leen respuestas; el
+ * contacto real va en el cuerpo del aviso.
  */
 import {
   hasContradictoryDemoSignals,
@@ -136,22 +153,30 @@ function isValidEmailAddress(email: string): boolean {
 }
 
 /**
- * Correo dentro de RESEND_FROM_EMAIL ("Nombre <correo@dominio>" o correo
- * solo), o null si no es un remitente aceptable: formato inválido,
- * inyección de encabezados (CR/LF u otros controles), remitente de
- * prueba de Resend o buzón público no verificable.
+ * Encabezado From dentro de RESEND_FROM_EMAIL ("Nombre <correo@dominio>"
+ * o correo solo), ya canónico (nombre con espacios colapsados, correo
+ * en minúsculas), o null si no es un remitente aceptable: formato
+ * inválido, inyección de encabezados (CR/LF u otros controles),
+ * remitente de prueba de Resend o buzón público no verificable.
+ * El cuerpo a Resend se arma desde esta forma canónica, no del string
+ * crudo del env: un "Nombre < AVISOS@CITAS.… >" con espacios dentro de
+ * los ángulos o mayúsculas no sale tal cual a la red (Resend podría
+ * rechazarlo o normalizarlo distinto a lo validado aquí).
  */
-export function parseResendFromEmail(raw: string | null | undefined): string | null {
+function parseResendFromHeader(
+  raw: string | null | undefined,
+): { displayName: string | null; email: string } | null {
   // Un caller JS/env mal tipado (número, objeto) es "sin remitente
   // válido", no un TypeError que tumbe al procesador de avisos.
   const value = typeof raw === 'string' ? raw.trim() : '';
   if (!value || value.length > 320 || CONTROL_RE.test(value)) return null;
 
   let email = value;
+  let displayName: string | null = null;
   if (value.includes('<') || value.includes('>')) {
     const match = value.match(/^([^<>]+)<([^<>]+)>$/);
     if (!match) return null;
-    const displayName = match[1].trim();
+    displayName = match[1].trim().replace(/\s+/g, ' ');
     // Nombre visible obligatorio y sin "@": evita remitentes ambiguos
     // tipo "otro@correo <real@dominio>" que engañan a la paciente.
     if (
@@ -172,7 +197,16 @@ export function parseResendFromEmail(raw: string | null | undefined): string | n
 
   if (!isValidEmailAddress(email)) return null;
   if (isPublicOrResendDomain(email)) return null;
-  return email.toLowerCase();
+  return { displayName, email: email.toLowerCase() };
+}
+
+/**
+ * Correo dentro de RESEND_FROM_EMAIL, o null si no es remitente
+ * aceptable (ver parseResendFromHeader). No afirma que el dominio
+ * esté verificado en Resend: eso solo lo confirma Resend.
+ */
+export function parseResendFromEmail(raw: string | null | undefined): string | null {
+  return parseResendFromHeader(raw)?.email ?? null;
 }
 
 /**
@@ -208,9 +242,13 @@ function isPublicOrResendDomain(email: string): boolean {
 }
 
 /**
- * ¿Configurado PARA ENVÍO REAL? En demo explícito es false aunque haya
- * key y remitente válidos: quien consulte esto (panel/UI) no debe
- * prometer un envío que sendEmail va a registrar solo como prueba.
+ * ¿Configurado PARA INTENTAR ENVÍO REAL? En demo explícito es false
+ * aunque haya key y remitente válidos: quien consulte esto (panel/UI)
+ * no debe prometer un envío que sendEmail va a registrar solo como
+ * prueba. Y true NO significa dominio verificado en Resend ni key
+ * vigente: sin llamar a la API (no se gasta ni se envía de prueba)
+ * eso no se puede saber; el panel debe decir "configurado, sin
+ * verificar" y un 403/401 de Resend queda failed honesto.
  */
 /**
  * Snapshot único de las señales/configuración que este adaptador lee:
@@ -315,11 +353,23 @@ function redactSecrets(
  * SHA-256 de la clave COMPLETA. Truncar a 256 colisionaba claves
  * distintas con el mismo prefijo (p. ej. el fallback `:fallback-email`
  * quedaba fuera y Resend suprimía un correo distinto como duplicado).
+ * El espacio `sha256:<64 hex minúsculas>` queda RESERVADO para las
+ * claves hasheadas: una clave literal con esa forma también se hashea
+ * (si pasara tal cual, colisionaría con la clave insegura/larga cuyo
+ * hash es exactamente ese valor y Resend suprimiría un correo
+ * distinto como duplicado). Estable entre reintentos del mismo job:
+ * misma entrada, mismo header; el caller debe reusar la misma clave
+ * al reintentar (si inventa una nueva, no hay dedupe que valga).
  */
 async function safeIdempotencyKey(raw: string | undefined): Promise<string | undefined> {
   const key = typeof raw === 'string' ? raw.trim() : undefined;
   if (!key) return undefined;
-  if (/^[A-Za-z0-9._~:\-]{1,256}$/.test(key)) return key;
+  if (
+    /^[A-Za-z0-9._~:\-]{1,256}$/.test(key) &&
+    !/^sha256:[0-9a-f]{64}$/.test(key)
+  ) {
+    return key;
+  }
   const digest = await crypto.subtle.digest(
     'SHA-256',
     new TextEncoder().encode(key),
@@ -342,7 +392,15 @@ export interface SendEmailInput {
    * fail-closed. El correo de contacto nunca es reply_to.
    */
   replyTo?: string;
-  /** Clave de idempotencia de Resend (evita duplicados en reintentos). */
+  /**
+   * Clave de idempotencia de Resend (evita duplicados en reintentos).
+   * Opcional por contrato, pero si viene presente debe ser un string
+   * no vacío de hasta 4096 caracteres: un valor mal tipado/vacío se
+   * rechaza fail-closed en vez de enviar SIN header en silencio (el
+   * caller creía tener dedupe y un reintento duplicaría el aviso).
+   * Sin clave no hay dedupe: los callers de producción (jobs/admin)
+   * siempre la pasan y la reusan estable entre reintentos.
+   */
   idempotencyKey?: string;
 }
 
@@ -376,8 +434,20 @@ export async function sendEmail(
   }
   let replyToAliasPresent = false;
   try {
-    replyToAliasPresent =
-      (input as unknown as Record<string, unknown>)['reply_to'] !== undefined;
+    // Alias del API/HTTP que un caller JS podría usar creyendo fijar
+    // el reply-to, más `headers` (donde cabría un Reply-To/Bcc de
+    // contrabando): hoy ninguno se aplica, así que presente con
+    // cualquier valor distinto de undefined es fail-closed, nunca
+    // ignorarlo en silencio mientras el caller cree que sí va.
+    const rawInput = input as unknown as Record<string, unknown>;
+    replyToAliasPresent = [
+      'reply_to',
+      'replyToEmail',
+      'reply_to_email',
+      'Reply-To',
+      'reply-to',
+      'headers',
+    ].some((alias) => rawInput[alias] !== undefined);
     input = {
       to: input.to,
       subject: input.subject,
@@ -416,6 +486,23 @@ export async function sendEmail(
       provider: 'resend',
       detail:
         'reply_to no está autorizado hoy (retirado hasta autorización explícita; el correo de contacto no se usa como reply-to); no se envió nada.',
+    };
+  }
+  if (
+    input.idempotencyKey !== undefined &&
+    (typeof input.idempotencyKey !== 'string' ||
+      !input.idempotencyKey.trim() ||
+      input.idempotencyKey.length > 4096)
+  ) {
+    // Presente pero inutilizable: enviar sin Idempotency-Key en
+    // silencio rompería la promesa de dedupe del caller (un reintento
+    // tras timeout duplicaría el aviso a la paciente). Fail-closed
+    // sin red y sin ecoar el valor.
+    return {
+      status: 'failed',
+      provider: 'resend',
+      detail:
+        'Clave de idempotencia inválida (presente pero vacía, no-string o demasiado larga); no se envió nada sin dedupe.',
     };
   }
   if (subject && CONTROL_RE.test(subject)) {
@@ -466,25 +553,54 @@ export async function sendEmail(
       status: 'test_logged',
       provider: 'resend',
       detail:
-        'Adaptador de prueba: correo registrado en log, NO enviado (falta RESEND_API_KEY).',
+        'Adaptador de prueba: correo NO enviado (falta RESEND_API_KEY; test_logged no es un envío ni queda en cola de Resend).',
     };
   }
   if (!parseResendFromEmail(env.RESEND_FROM_EMAIL)) {
     console.log(
-      '[resend:not-configured] NO enviado (falta RESEND_FROM_EMAIL válido con dominio verificado).',
+      '[resend:not-configured] NO enviado (falta RESEND_FROM_EMAIL válido de dominio propio).',
     );
     return {
       status: 'not_configured',
       provider: 'resend',
       detail:
-        'Resend no configurado: correo NO enviado (falta RESEND_FROM_EMAIL válido con dominio propio verificado; nunca se envía desde el remitente de prueba onboarding@resend.dev ni desde un buzón público de contacto).',
+        'Resend no configurado: correo NO enviado (falta RESEND_FROM_EMAIL válido de dominio propio, p. ej. avisos@citas.recepcionmedica.com ya verificado en Resend; nunca se envía desde el remitente de prueba onboarding@resend.dev ni desde un buzón público de contacto).',
     };
   }
   const from =
     typeof env.RESEND_FROM_EMAIL === 'string'
       ? env.RESEND_FROM_EMAIL.trim()
       : '';
-  const idempotencyKey = await safeIdempotencyKey(input.idempotencyKey);
+  // Forma canónica de lo ya validado por la puerta de arriba (mismo
+  // snapshot): nombre con espacios colapsados y correo en minúsculas.
+  // Inalcanzable que sea null tras la puerta; si pasara, fail-closed
+  // not_configured sin red en vez de mandar el string crudo del env.
+  const parsedFrom = parseResendFromHeader(from);
+  if (!parsedFrom) {
+    return {
+      status: 'not_configured',
+      provider: 'resend',
+      detail:
+        'Resend no configurado: correo NO enviado (RESEND_FROM_EMAIL no es un remitente válido de dominio propio).',
+    };
+  }
+  const canonicalFrom = parsedFrom.displayName
+    ? `${parsedFrom.displayName} <${parsedFrom.email}>`
+    : parsedFrom.email;
+  let idempotencyKey: string | undefined;
+  try {
+    idempotencyKey = await safeIdempotencyKey(input.idempotencyKey);
+  } catch {
+    // Hash imposible (crypto no disponible): sin header no hay
+    // dedupe, así que no sale nada en vez de enviar a ciegas o
+    // tronar el lote con una excepción sin estructura.
+    return {
+      status: 'failed',
+      provider: 'resend',
+      detail:
+        'No se pudo preparar la clave de idempotencia; no se envió nada sin dedupe.',
+    };
+  }
   try {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -494,7 +610,7 @@ export async function sendEmail(
         ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
       },
       body: JSON.stringify({
-        from,
+        from: canonicalFrom,
         to: [to],
         subject,
         ...(text.trim() ? { text } : {}),
@@ -547,7 +663,12 @@ export async function sendEmail(
     return {
       status: 'sent',
       provider: 'resend',
-      detail: 'Correo enviado por Resend.',
+      // Aceptado por la API (hay id), no "entregado": la entrega
+      // final la confirman los webhooks/logs de Resend, no esta
+      // respuesta. Un replay idempotente también cae aquí con el id
+      // original: un solo correo, marcado sent una vez por el caller.
+      detail:
+        'Correo aceptado por Resend (entrega final no confirmada por esta respuesta).',
       providerMessageId: data.id,
     };
   } catch (err) {
@@ -555,7 +676,11 @@ export async function sendEmail(
       status: 'failed',
       provider: 'resend',
       detail: redactSecrets(
-        `Error de red al llamar Resend: ${err instanceof Error ? err.message : 'desconocido'}`,
+        // Timeout/red caída puede ocurrir DESPUÉS de que Resend
+        // aceptó: no se afirma "no enviado". El reintento debe
+        // reusar la misma Idempotency-Key para que Resend suprima
+        // el duplicado; con clave nueva sí podría llegar dos veces.
+        `Error de red al llamar Resend (envío no confirmado; reintentar con la misma clave de idempotencia): ${err instanceof Error ? err.message : 'desconocido'}`,
         apiKey,
         to,
         subject,
