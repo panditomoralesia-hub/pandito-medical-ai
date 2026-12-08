@@ -539,7 +539,8 @@ export const FALLBACK_SITE: PublicSite = {
       heroSubtitle: 'Con la Dra. Blanca Carranza en Ginecología Integral Gto, Guanajuato. Incluye consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico.',
       heroCta: 'Agenda tu chequeo',
       about: 'Ginecología Integral Gto es el consultorio de la Dra. Blanca Carranza (Ginecología), en Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto. Su servicio principal es el chequeo ginecológico completo por $1,200 MXN, que incluye consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico.',
-      doctorName: 'Dra. Blanca Carranza', doctorTitle: 'Ginecología',
+      doctorName: 'Dra. Blanca Carranza Sánchez', doctorTitle: 'Ginecología y Obstetricia',
+      education: ['Ginecología y Obstetricia · Céd. Prof. 979408 · Céd. Esp. 3273113 · SSG 7413'],
       specialties: ['Ginecología', 'Chequeo ginecológico completo', 'Papanicolaou', 'Ultrasonido pélvico', 'Ultrasonido endovaginal'],
       featuredService: {
         id: 'service-chequeo-completo', name: 'Chequeo ginecológico completo', priceCents: 120000,
@@ -551,7 +552,7 @@ export const FALLBACK_SITE: PublicSite = {
       email: 'ginecologiaintegralgto@gmail.com',
       address: 'Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro', city: 'Guanajuato, Gto.',
       messengerUrl: 'https://m.me/1121622451045438', hoursConfirmed: true,
-      disclaimer: 'Consulta lunes a viernes, primera cita 4:40 p.m. y última 8:00 p.m.; chequeo de 40 minutos. Precio permanente: $1,200 MXN. Teléfono y WhatsApp: 956 509 1964. La constancia de tu cita se muestra en pantalla; en esta demo no se promete confirmación ni recordatorio por correo o Messenger. Cédula y formas de pago por confirmar.',
+      disclaimer: 'Consulta lunes a viernes, primera cita 4:40 p.m. y última 8:00 p.m.; chequeo de 40 minutos. Precio permanente: $1,200 MXN. Teléfono y WhatsApp: 956 509 1964. La constancia de tu cita se muestra en pantalla; en esta demo no se promete confirmación ni recordatorio por correo o Messenger. Formas de pago por confirmar.',
     },
     faq: null, privacy: null,
   },
@@ -561,7 +562,7 @@ export const FALLBACK_SITE: PublicSite = {
     durationMinutes: 40, priceCents: 120000, active: 1,
   }],
   clinics: [{ id: 'clinic-demo', name: 'Ginecología Integral Gto', address: 'Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro', city: 'Guanajuato, Gto.' }],
-  doctors: [{ id: 'doctor-demo', fullName: 'Dra. Blanca Carranza', title: 'Ginecología', clinicId: 'clinic-demo', photoUrl: DEMO_DOCTOR_PHOTO.webp }],
+  doctors: [{ id: 'doctor-demo', fullName: 'Dra. Blanca Carranza Sánchez', title: 'Ginecología y Obstetricia', clinicId: 'clinic-demo', photoUrl: DEMO_DOCTOR_PHOTO.webp }],
   businessHours: [1, 2, 3, 4, 5].map(dayOfWeek => ({ dayOfWeek, openTime: '16:40', closeTime: '20:40' })),
 };
 

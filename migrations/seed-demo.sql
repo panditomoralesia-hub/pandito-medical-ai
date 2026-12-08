@@ -126,8 +126,8 @@ INSERT OR IGNORE INTO doctors
    professional_license, bio, photo_url, email, color,
    slot_minutes, google_calendar_id, sort_order)
 VALUES ('doctor-demo', 'tenant-demo', 'clinic-demo', 'user-demo-doctor',
-        'Dra. Blanca Carranza', 'Ginecología',
-        NULL,
+        'Dra. Blanca Carranza Sánchez', 'Ginecología y Obstetricia',
+        'Céd. Prof. 979408 · Céd. Esp. 3273113 · SSG 7413',
         'Ginecóloga en Ginecología Integral Gto, en Guanajuato, Gto. Su servicio principal es el chequeo ginecológico completo.',
         '/images/dra-blanca-carranza-900x1100.webp',
         NULL, '#b76e79', 40, NULL, 1);
@@ -214,12 +214,12 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
   "heroSubtitle": "Con la Dra. Blanca Carranza en Ginecología Integral Gto, Guanajuato. Incluye consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico. Agenda tu cita en línea.",
   "heroCta": "Agenda tu chequeo",
   "about": "Ginecología Integral Gto es el consultorio de la Dra. Blanca Carranza (Ginecología), en Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto. Su servicio principal es el chequeo ginecológico completo por $1,200 MXN, que incluye consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico.",
-  "doctorName": "Dra. Blanca Carranza",
-  "doctorTitle": "Ginecología",
+  "doctorName": "Dra. Blanca Carranza Sánchez",
+  "doctorTitle": "Ginecología y Obstetricia",
   "doctorBio": "Ginecóloga en Ginecología Integral Gto, en Guanajuato, Gto. Su servicio principal es el chequeo ginecológico completo.",
   "doctorPhotoUrl": "/images/dra-blanca-carranza-900x1100.webp",
   "specialties": ["Ginecología", "Chequeo ginecológico completo", "Papanicolaou", "Ultrasonido pélvico", "Ultrasonido endovaginal"],
-  "education": [],
+  "education": ["Ginecología y Obstetricia · Céd. Prof. 979408 · Céd. Esp. 3273113 · SSG 7413"],
   "quote": "",
   "featuredService": {
     "id": "service-chequeo-completo",
@@ -242,8 +242,8 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
   "hoursNote": "Consulta de lunes a viernes, primera cita 4:40 p. m. y última 8:00 p. m. (termina 8:40 p. m.); chequeo de 40 minutos, 6 lugares por día.",
   "facebookPageId": "1121622451045438",
   "messengerUrl": "https://m.me/1121622451045438",
-  "pendingConfirmation": ["cédula profesional", "formas de pago"],
-  "disclaimer": "Consulta lunes a viernes, primera cita 4:40 pm y última 8:00 pm; chequeo de 40 minutos. Cédula y formas de pago por confirmar. Teléfono/WhatsApp de contacto: 956 509 1964. La constancia de tu cita se muestra en pantalla; por ahora no se promete confirmación ni recordatorio por correo."
+  "pendingConfirmation": ["formas de pago"],
+  "disclaimer": "Consulta lunes a viernes, primera cita 4:40 pm y última 8:00 pm; chequeo de 40 minutos. Formas de pago por confirmar. Teléfono/WhatsApp de contacto: 956 509 1964. La constancia de tu cita se muestra en pantalla; por ahora no se promete confirmación ni recordatorio por correo."
 }', 1),
 ('tenant-demo', 'faq', '[
   {"question": "¿Cuánto cuesta el chequeo ginecológico completo y qué incluye?", "answer": "Cuesta $1,200 MXN con la Dra. Blanca Carranza. Incluye consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico."},
@@ -496,10 +496,10 @@ VALUES
    'El chequeo cuesta $1,200 MXN. Todavía no tengo confirmadas las formas de pago ni si se requiere anticipo, así que permíteme pasarlo con el consultorio para que te den el dato correcto antes de agendar.',
    'Escalar. No afirmar que se acepta efectivo, tarjeta, transferencia, meses sin intereses, anticipo o facturación hasta confirmarlo. Nunca pedir datos de tarjeta por Messenger.',
    '["pago","pagar","tarjeta","efectivo","transferencia","anticipo","factura"]', 1, 60),
-  ('kb-cedula', 'tenant-demo', 'Consultorio', 'Cédula profesional — por confirmar',
+  ('kb-cedula', 'tenant-demo', 'Consultorio', 'Cédula profesional',
    '¿Cuál es la cédula profesional de la doctora?',
-   'La atención es con la Dra. Blanca Carranza. Todavía no tengo confirmado el número de cédula profesional para compartirlo por aquí; permíteme pasarlo con el consultorio para que te lo proporcionen correctamente.',
-   'Escalar. Nunca inventar ni buscar una cédula de otra persona con nombre parecido.',
+   'La atención es con la Dra. Blanca Carranza Sánchez, Ginecología y Obstetricia. Céd. Prof. 979408, Céd. Esp. 3273113, SSG 7413.',
+   'Dato confirmado por Pandito el 2026-12-07 desde la receta de la doctora. Compartir tal cual.',
    '["cedula","profesional","doctora","blanca carranza"]', 1, 70),
   ('kb-telefono-correo', 'tenant-demo', 'Contacto', 'Teléfono, WhatsApp y correo de contacto confirmados',
    '¿Cuál es su teléfono, WhatsApp o correo?',
@@ -992,7 +992,7 @@ UPDATE settings
 UPDATE settings
    SET value = replace(value,
      '"pendingConfirmation": ["cédula profesional", "telé' || 'fono", "formas de pago"]',
-     '"pendingConfirmation": ["cédula profesional", "formas de pago"]')
+     '"pendingConfirmation": ["formas de pago"]')
  WHERE tenant_id = 'tenant-demo' AND key = 'site'
    AND instr(value, '"pendingConfirmation": ["cédula profesional", "telé' || 'fono", "formas de pago"]') > 0;
 UPDATE settings
@@ -1010,7 +1010,7 @@ UPDATE settings
 UPDATE settings
    SET value = replace(value,
      'Cédula, telé' || 'fono y formas de pago por confirmar.',
-     'Cédula y formas de pago por confirmar. Teléfono/WhatsApp de contacto: 956 509 1964. La constancia de tu cita se muestra en pantalla; por ahora no se promete confirmación ni recordatorio por correo.')
+     'Formas de pago por confirmar. Teléfono/WhatsApp de contacto: 956 509 1964. La constancia de tu cita se muestra en pantalla; por ahora no se promete confirmación ni recordatorio por correo.')
  WHERE tenant_id = 'tenant-demo' AND key = 'site'
    AND instr(value, 'Cédula, telé' || 'fono y formas de pago por confirmar.') > 0;
 
@@ -1400,3 +1400,20 @@ UPDATE notification_templates
  WHERE id = 'tpl-demo-rescheduled-messenger' AND tenant_id = 'tenant-demo' AND channel = 'messenger'
    AND subject IS NULL
    AND body = 'Hola {{patient_name}}, tu cita de {{service_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Folio: {{code}}. Guarda el enlace seguro que recibiste al ' || 'reservar: con él puedes cancelar o reagendar. Si lo pierdes, el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}} (Mensaje demo)';
+
+
+-- Parche cédula confirmada 2026-12-07 (idempotente, DBs ya sembradas)
+UPDATE doctors SET full_name='Dra. Blanca Carranza Sánchez', specialty='Ginecología y Obstetricia',
+  professional_license='Céd. Prof. 979408 · Céd. Esp. 3273113 · SSG 7413'
+WHERE id='doctor-demo' AND tenant_id='tenant-demo';
+UPDATE settings SET value=json_set(value,
+  '$.doctorName','Dra. Blanca Carranza Sánchez',
+  '$.doctorTitle','Ginecología y Obstetricia',
+  '$.education', json('["Ginecología y Obstetricia · Céd. Prof. 979408 · Céd. Esp. 3273113 · SSG 7413"]'),
+  '$.pendingConfirmation', json('["formas de pago"]'),
+  '$.disclaimer','Consulta lunes a viernes, primera cita 4:40 pm y última 8:00 pm; chequeo de 40 minutos. Formas de pago por confirmar. Teléfono/WhatsApp de contacto: 956 509 1964. La constancia de tu cita se muestra en pantalla; por ahora no se promete confirmación ni recordatorio por correo.')
+WHERE tenant_id='tenant-demo' AND key='site';
+UPDATE knowledge_base SET title='Cédula profesional',
+  answer='La atención es con la Dra. Blanca Carranza Sánchez, Ginecología y Obstetricia. Céd. Prof. 979408, Céd. Esp. 3273113, SSG 7413.',
+  content='Dato confirmado por Pandito el 2026-12-07 desde la receta de la doctora. Compartir tal cual.'
+WHERE id='kb-cedula' AND tenant_id='tenant-demo';

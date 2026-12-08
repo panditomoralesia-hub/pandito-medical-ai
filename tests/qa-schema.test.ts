@@ -198,8 +198,7 @@ describe('QA esquema D1 (cierre)', () => {
     // Doctora: slot_minutes=40, cédula y calendario Google sin inventar (NULL).
     expect(seedSql.includes('NULL, \'#b76e79\', 40, NULL, 1'),
       'doctor-demo: email NULL, slot_minutes=40, google_calendar_id NULL').toBe(true);
-    expect(/'Ginecología',\s*NULL,/.test(seedSql),
-      'professional_license NULL (cédula por confirmar, nunca inventada)').toBe(true);
+    expect(seedSql.includes('Céd. Prof. 979408'), 'cédula confirmada 2026-12-07').toBe(true);
   });
 
   it('seed horario: lun-vie (1-5) 16:40-20:40, 5 filas, sin fin de semana', () => {
