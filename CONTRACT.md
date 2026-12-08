@@ -224,7 +224,7 @@ cambiarse/eliminarse antes de cualquier uso real.
   correos automáticos; `reply_to` está retirado y no se usa hasta
   autorización explícita (ver «Mensajería»).
 - Teléfono/WhatsApp de **contacto visible**: **956 509 1964**, con enlaces
-  `tel:+529565091964` y `https://wa.me/529565091964` en página pública,
+  `tel:+19565091964` y `https://wa.me/19565091964` en página pública,
   gestión y editor admin. Es solo contacto humano directo: **sin WhatsApp
   Cloud API, sin webhook, sin canal de notificaciones y sin automatización
   por WhatsApp**; nadie debe afirmar que un robot atiende ese número.
@@ -256,7 +256,7 @@ cambiarse/eliminarse antes de cualquier uso real.
   reserva solo acepta `email|messenger|both` (schema público, tipo
   `NotifyChannel` y CHECKs del esquema; `'whatsapp'` se rechaza). Lo único
   WhatsApp en UI/API es el **contacto visible** 956 509 1964 con enlace
-  `https://wa.me/529565091964` (y `tel:+529565091964`) para atención
+  `https://wa.me/19565091964` (y `tel:+19565091964`) para atención
   humana, validado desde `settings.site` en el backend.
 - **Regla demo de salidas externas** (`isDemo` /
   `hasContradictoryDemoSignals` en `worker/integrations/types.ts`,
@@ -486,8 +486,8 @@ Pública (`/api/public`; escrituras con rate limit 30/h por IP y errores
   en el backend); también va normalizado dentro de `settings.site`, con
   `settings.site.email` solo si tiene forma de correo. En `clinics[]`,
   `phone`/`email` salen validados o `null`, nunca crudos. Con el seed:
-  `phone/whatsapp="956 509 1964"`, `phoneUrl="tel:+529565091964"`,
-  `whatsappUrl="https://wa.me/529565091964"`.
+  `phone/whatsapp="956 509 1964"`, `phoneUrl="tel:+19565091964"`,
+  `whatsappUrl="https://wa.me/19565091964"`.
   Foto de la doctora: `settings.site.doctorPhotoUrl` sale tal cual esté
   guardado en el JSON público (la validación es al guardar, ver admin; con
   el seed es `/images/dra-blanca-carranza-900x1100.webp`) y `doctors[]`

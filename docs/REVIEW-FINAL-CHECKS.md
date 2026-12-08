@@ -143,8 +143,8 @@ la puerta final (suite + typecheck + build + smoke **15/15**) sigue
 Patrón: `whatsapp|wa\.me|api\.whatsapp|WHATSAPP_` (insensible a mayúsculas).
 
 - **Contacto visible autorizado (sí existe, a propósito):** teléfono/
-  WhatsApp **956 509 1964** con enlaces `tel:+529565091964` y
-  `https://wa.me/529565091964` en página pública, reserva, gestión y
+  WhatsApp **956 509 1964** con enlaces `tel:+19565091964` y
+  `https://wa.me/19565091964` en página pública, reserva, gestión y
   editor admin (`src/public/data.ts`, `PublicApp.tsx`,
   `BookingFlow.tsx`, `ManageView.tsx`, `src/admin/views/SiteEditor.tsx`),
   editable vía `settings.site.phone`/`settings.site.whatsapp` con

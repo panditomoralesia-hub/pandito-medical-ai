@@ -1,9 +1,10 @@
 # PWA, accesibilidad y móvil — PANDITO MEDICAL AI
 
-Alcance de esta sincronización: solo se editaron `docs/PWA.md` y
-`docs/REVIEW-SUITE.md`; se leyó el código vigente de `public/sw.js`,
-`index.html`, `public/offline.html`, `public/manifest.webmanifest` y
-`tests/qa-pwa.test.ts` como referencia, sin tocarlos. **No se reconstruyó `dist/`, no se desplegó nada y no
+Alcance de esta sincronización: solo se editó `docs/PWA.md`; se leyó
+el código vigente de `public/sw.js`, `index.html`,
+`public/offline.html`, `public/manifest.webmanifest`,
+`src/public/PublicApp.tsx` y `tests/qa-pwa.test.ts` como referencia,
+sin tocarlos. **No se reconstruyó `dist/`, no se desplegó nada y no
 se afirma repositorio, despliegue ni URL pública alguna** (sin repo,
 sin D1/R2/Worker creados y sin URL viva; ver `docs/DEPLOY.md`):
 cualquier rebuild anterior queda como registro histórico y la puerta
@@ -15,16 +16,66 @@ pendiente** sobre el árbol congelado. Esto no afirma repositorio,
 despliegue ni URL.
 
 **Sincronización 2026-12-07** (lectura contra el código vigente de
-`public/sw.js` e `index.html`, sobre la sincronización previa de
-`public/offline.html`, `public/manifest.webmanifest`, `public/images/`
-y `src/main.tsx`; **sin rebuild en esta pasada y sin afirmar ningún
-cierre activo, despliegue ni URL**):
+`public/sw.js`, `index.html`, `public/manifest.webmanifest` y
+`src/public/PublicApp.tsx`, sobre la sincronización previa de
+`public/offline.html`, `public/images/` y `src/main.tsx`; **sin
+rebuild en esta pasada y sin afirmar ningún cierre activo, despliegue
+ni URL**):
 
 - **Demo no indexable:** `index.html` y `public/offline.html` traen
   `<meta name="robots" content="noindex,nofollow" />` porque la
   disponibilidad mostrada es de ejemplo. Retirarlo **solo** en
   producción validada, tras validar datos y disponibilidad reales;
   mientras sea demo se queda en ambas (§1/§4/§5).
+- **Atajo «Agenda demo» a `/?reservar=1`:** es el **primer** shortcut
+  del manifest: `name: «Agenda tu cita (demo)»`,
+  `short_name: «Agenda demo»`, descripción «Abre la agenda de ejemplo
+  de la demo; no confirma citas reales», icono PNG 192 y URL exacta
+  `/?reservar=1`, sin tenant, servicio ni token quemados. Le siguen
+  «Servicios» (`/#servicios`) y «Preguntas» (`/#faq`). La pública ya
+  entiende ese deep link (`src/public/PublicApp.tsx`:
+  `reservar=1` abre el modal de reserva al cargar los datos; al cerrar
+  limpia `reservar`/`serviceId` de la URL para que recargar o
+  compartir no lo reabra). Es un atajo de **demo**: la disponibilidad
+  sigue siendo de ejemplo y abrirlo no confirma ninguna cita real.
+  Con el SW v6, esa navegación (query no sensible) solo refresca la
+  cáscara bajo la clave `/` **sin query** —ninguna clave de caché
+  contiene `reservar` ni `?`—; sin red sirve la cáscara cacheada si
+  existe o `/offline.html` si no, y agendar sigue necesitando red/API
+  (§2/§5). Que Android muestre el atajo al mantener presionado el
+  icono instalado **no** está probado en celular real (§4).
+- **Guía de instalación ya en `index.html`:** ya no es un pendiente de
+  código. Vive fuera de `#root` y de `src/*`: `<style
+  data-install-guide>` en `<head>` + `<script data-install-guide>` al
+  final del `<body>`, y solo actúa en la pública exacta `/` (nunca en
+  `/admin` ni `/manage/<token>`; con `/?reservar=1` se oculta mientras
+  el modal de reserva esté abierto). Dos caminos reales, sin botón
+  muerto: si el navegador dispara `beforeinstallprompt`, lo guarda
+  (`preventDefault`, sin duplicar el aviso nativo) y muestra «Instala
+  la demo «Gineco Gto demo»» con botón «Instalar demo» que abre el
+  diálogo nativo; aceptar (o `appinstalled`) retira la guía y guarda
+  el descarte, rechazar en el diálogo la retira esa vez sin guardar
+  descarte permanente. En Safari de iOS/iPadOS (excluye
+  Chrome/Firefox/Edge/Opera de iOS) muestra tras la carga los pasos
+  Compartir → «Añadir a pantalla de inicio». En cualquier otro
+  navegador no muestra nada: no promete instalación donde no la hay.
+  Se oculta si ya está instalada (`display-mode`
+  standalone/minimal-ui/fullscreen o `navigator.standalone`, también
+  por CSS), si la persona pulsa «Ahora no» (queda
+  `localStorage['pandito-install-guide-dismissed'] = '1'`), mientras
+  haya un diálogo modal visible o el aviso de actualización de
+  `src/main.tsx`. En móvil sube por encima del CTA fijo con safe-area,
+  botones ≥44px y foco visible; el texto se etiqueta como demo
+  («la disponibilidad es de ejemplo y no confirma citas reales»). No
+  hace red, no lee query/hash y solo guarda la clave de descarte.
+  Hoy no hay CSP que la bloquee; si se añade una, su `<style>` y su
+  `<script>` necesitan hash propio en `style-src`/`script-src` sin
+  `'unsafe-inline'` global, recalculados sobre el `dist/index.html`
+  servido (sobre el fuente actual, 2026-12-07: style
+  `'sha256-6P8Sk2LNLPP6HGTSsC0yaiywyiSFprIKyqWA3qYyMRU='`, script
+  `'sha256-lDfu8SrYZd1PBWZ4qH4OYsrFzc0TeZI2emFqWCfLyVY='`). Que la
+  guía exista en código **no** prueba instalabilidad: falta la prueba
+  en celular real (§4).
 - **Service worker `VERSION = 'v6'`** (`pandito-medical-static-v6` /
   `pandito-medical-runtime-v6`; assets sin versión). Ningún subrecurso con
   query —cualquiera, no solo sensible— entra a caché; `/api`, `/manage/<token>`
@@ -77,7 +128,7 @@ cierre activo, despliegue ni URL**):
   la URL actual: funciona **sin JavaScript**, reintenta la misma URL
   —p. ej. `/manage/<token>`— sin guardar el token en caché; ningún
   botón muerto), botón «Llamar al 956 509 1964»
-  (`tel:+529565091964`, teléfono de contacto del consultorio) e «Ir al
+  (`tel:+19565091964`, teléfono de contacto del consultorio) e «Ir al
   inicio», sin enlace ni botón de WhatsApp, y la nota «Demo de
   Ginecología Integral Gto: la disponibilidad es de ejemplo y esta
   página no confirma citas reales. Si necesitas contactar al
@@ -96,9 +147,11 @@ cierre activo, despliegue ni URL**):
   disponibilidad de ejemplo y datos ficticios; rosa palo
   (`theme_color: #b76e79`), loto abstracto **sin personas**, sin la
   foto de la doctora y **sin `screenshots`** (no se inventan capturas;
-  manifest demo completo en lo demás, §1). La instalabilidad sigue
-  **no probada** en dispositivo/navegador real ni sobre HTTPS (§4): no
-  afirmar «instalable».
+  manifest demo completo en lo demás, §1). Shortcuts: primero «Agenda
+  demo» → `/?reservar=1`, luego «Servicios» (`/#servicios`) y
+  «Preguntas» (`/#faq`). La instalabilidad sigue **no probada** en
+  celular/dispositivo real ni sobre HTTPS (§4): no afirmar
+  «instalable» ni que el atajo se vea en el lanzador.
 - **Foto de la doctora (4 variantes same-origin, §1):**
   `public/images/dra-blanca-carranza-{720x880,900x1100}.{webp,jpg}`. El SW
   **no la precachea** (no está en `PRECACHE_URLS` ni entra como asset de la
@@ -110,9 +163,12 @@ cierre activo, despliegue ni URL**):
   imagen falla (§5).
 - **Rebuild de `dist/` pendiente de re-verificar:** hubo un rebuild
   registrado el 2026-12-07, pero cambios posteriores en `index.html`
-  (robots de demo) y `public/sw.js` (SW v6: allowlist/esencia-MIME-exacta/purga, exclusión de chunks lazy del panel, segmento sensible en cualquier posición y validez runtime de `/offline.html`) reabren la
+  (robots de demo y guía de instalación `data-install-guide`),
+  `public/manifest.webmanifest` (atajo «Agenda demo» a
+  `/?reservar=1`) y `public/sw.js` (SW v6: allowlist/esencia-MIME-exacta/purga, exclusión de chunks lazy del panel, segmento sensible en cualquier posición y validez runtime de `/offline.html`) reabren la
   puerta: en esta pasada **no** se reconstruyó `dist/` ni se afirma que
-  el `dist/` existente refleje el código vigente. Antes de cualquier
+  el `dist/` existente refleje el código vigente (incluidos el atajo
+  `/?reservar=1` y la guía de instalación). Antes de cualquier
   despliegue: rebuild y re-verificación completos (§4), sin afirmar
   despliegue ni URL.
 
@@ -123,7 +179,7 @@ corregir fuera de este alcance (otro agente) · ⏳ pendiente de decisión o de 
 
 | Archivo | Qué es |
 |---|---|
-| `public/manifest.webmanifest` | Verificado 2026-12-07: `id`/`scope`/`start_url` `/`, `display: standalone` con `display_override: [standalone, minimal-ui]`, `lang: es-MX`, `dir: ltr`, `orientation: any`, `theme_color: #b76e79` (rosa palo), `background_color: #fffaf7`, `name: «Ginecología Integral Gto (demo)»`, `short_name: «Gineco Gto demo»`, descripción honesta de demo con datos ficticios, categorías `medical/health/productivity`, `prefer_related_applications: false`, iconos `any`/`maskable`/`monochrome` (SVG + PNG 192/512 + maskable 512 declarados) y shortcuts a `/#servicios` y `/#faq`. Que esas anclas existan en la pública no se re-verificó en esta pasada (vive en `PublicApp`, fuera de la revisión). Sin `screenshots` (no se inventan capturas; ver §4). |
+| `public/manifest.webmanifest` | Verificado 2026-12-07: `id`/`scope`/`start_url` `/`, `display: standalone` con `display_override: [standalone, minimal-ui]`, `lang: es-MX`, `dir: ltr`, `orientation: any`, `theme_color: #b76e79` (rosa palo), `background_color: #fffaf7`, `name: «Ginecología Integral Gto (demo)»`, `short_name: «Gineco Gto demo»`, descripción honesta de demo con datos ficticios, categorías `medical/health/productivity`, `prefer_related_applications: false`, iconos `any`/`maskable`/`monochrome` (SVG + PNG 192/512 + maskable 512 declarados) y tres shortcuts en este orden: «Agenda tu cita (demo)» / `short_name: «Agenda demo»` → `/?reservar=1` exacto (descripción de demo que no confirma citas reales, icono PNG 192, sin tenant/servicio/token), «Ver servicios» / «Servicios» → `/#servicios` y «Preguntas frecuentes» / «Preguntas» → `/#faq`. `qa-pwa` verifica estáticamente que las anclas `#servicios`/`#faq` existen en `PublicApp` y que la única query permitida en un shortcut es `reservar`; que Android los muestre al mantener presionado el icono no está probado en celular real (§4). Sin `screenshots` (no se inventan capturas; ver §4). |
 | `public/icons/icon.svg` | Icono principal vectorial: loto abstracto de 5 pétalos rosa palo/blush (`#b76e79`) con arco dorado, **sin personas** (igual que el resto de iconos y el manifest rosa palo). `purpose: any`, `sizes: any`. |
 | `public/icons/icon-maskable.svg` | Mismo loto a sangre completa, arte al 76 % dentro de la zona segura maskable. |
 | `public/icons/icon-monochrome.svg` | Silueta negra transparente (`purpose: monochrome` y `mask-icon` de Safari). |
@@ -132,9 +188,9 @@ corregir fuera de este alcance (otro agente) · ⏳ pendiente de decisión o de 
 | `public/icons/apple-touch-icon.png` | 180×180 para iOS (Safari no usa SVG como apple-touch-icon). |
 | `public/favicon.svg` | Favicon vectorial (mismo loto). |
 | `public/sw.js` | Service worker seguro `VERSION = 'v6'` (ver §2). Runtime con allowlist (`PRECACHE_URLS` sin `/` + 4 variantes de la foto), esencia MIME exacta por extensión y purga 401/403/404/410. No precachea la foto de la doctora ni ningún chunk lazy del panel (`AdminApp`, `fullcalendar`, `Agenda`, `Dashboard`, `Patients`, `Services`, `Hours`, `Finance`, `SiteEditor`, `Conversations`, `System`), ni aunque el HTML público los referencie como `modulepreload`. Rutas sensibles por segmento exacto `api`/`manage`/`admin`/`..` en cualquier posición de la ruta decodificada. Validez de `/offline.html` (install y runtime): marcador «Estás sin conexión» + MIME exacto + sin redirección. |
-| `public/offline.html` | Página offline autocontenida (sin assets externos; con su script inline solo de aviso `online`, cuyo hash CSP —si se añade CSP— está en la sincronización de arriba), es-MX, con `<meta name="robots" content="noindex,nofollow" />` y título «Sin conexión — Ginecología Integral Gto (demo)»: «Reintentar» como enlace `href=""` que recarga la URL actual y funciona sin JS, sin guardar token en caché (al volver la señal solo avisa; **no recarga sola**), botón «Llamar al 956 509 1964» (`href="tel:+529565091964"`) e «Ir al inicio». **Sin WhatsApp offline** (ningún enlace `wa.me`) y **sin la foto de la doctora** (solo el loto SVG inline): la página offline no promete foto. Nota visible: «Demo de Ginecología Integral Gto: la disponibilidad es de ejemplo y esta página no confirma citas reales. Si necesitas contactar al consultorio, llama al 956 509 1964» (§5). |
+| `public/offline.html` | Página offline autocontenida (sin assets externos; con su script inline solo de aviso `online`, cuyo hash CSP —si se añade CSP— está en la sincronización de arriba), es-MX, con `<meta name="robots" content="noindex,nofollow" />` y título «Sin conexión — Ginecología Integral Gto (demo)»: «Reintentar» como enlace `href=""` que recarga la URL actual y funciona sin JS, sin guardar token en caché (al volver la señal solo avisa; **no recarga sola**), botón «Llamar al 956 509 1964» (`href="tel:+19565091964"`) e «Ir al inicio». **Sin WhatsApp offline** (ningún enlace `wa.me`) y **sin la foto de la doctora** (solo el loto SVG inline): la página offline no promete foto. Nota visible: «Demo de Ginecología Integral Gto: la disponibilidad es de ejemplo y esta página no confirma citas reales. Si necesitas contactar al consultorio, llama al 956 509 1964» (§5). |
 | `public/images/dra-blanca-carranza-720x880.webp` (35,490 B), `-720x880.jpg` (76,206 B), `-900x1100.webp` (49,120 B), `-900x1100.jpg` (111,228 B) | Foto real de la Dra. Blanca Carranza, 4 variantes same-origin verificadas 2026-12-07 (dimensiones reales 720×880 y 900×1100; sin original pesado en `public/`). La pública la sirve con `<picture>`: WebP `720w/900w` y JPG de respaldo `720w/900w`, `alt` con el nombre de la doctora y caída a iniciales si la imagen falla (`DoctorPhoto` en `src/public/PublicApp.tsx`; rutas en `DEMO_DOCTOR_PHOTO`, `src/public/data.ts`). **No precacheada por el SW**: solo entra a caché runtime la variante pedida con red, sin query y con esencia MIME exacta por extensión; una revalidación 401/403/404/410 purga la copia (§2). Que existan en `public/images/` no afirma build vigente ni despliegue (§4). |
-| `index.html` | `lang="es-MX"`, **robots de demo `noindex,nofollow`** (retirar solo en producción validada, con datos y disponibilidad reales validados; mientras la disponibilidad sea de ejemplo no se indexa como consultorio real), viewport con `viewport-fit=cover` **sin** bloquear zoom, `theme-color #b76e79` y `color-scheme: light` iniciales (el script inline `data-admin-theme-init` los cambia a `#171210`/`#fffaf7` y `dark`/`light` **solo en `/admin`** según tema guardado o del sistema, para el primer paint sin destello; pública y `/manage` siempre claras; hoy sin CSP que lo bloquee y con hash `script-src` documentado arriba si se añade una), metas Apple/mobile-web-app (título iOS «Gineco Gto demo», alineado con el manifest), preload WebP de la foto solo en escritorio (`media="(min-width: 1024px)"`, `imagesrcset` 720w/900w), OG/Twitter con `og:image`/`twitter:image` = JPG 900×1100 same-origin, JSON-LD con `telephone: 956 509 1964` e `image` de la foto, favicon + apple-touch + mask-icon, `<noscript>` en español. |
+| `index.html` | `lang="es-MX"`, **robots de demo `noindex,nofollow`** (retirar solo en producción validada, con datos y disponibilidad reales validados; mientras la disponibilidad sea de ejemplo no se indexa como consultorio real), viewport con `viewport-fit=cover` **sin** bloquear zoom, `theme-color #b76e79` y `color-scheme: light` iniciales (el script inline `data-admin-theme-init` los cambia a `#171210`/`#fffaf7` y `dark`/`light` **solo en `/admin`** según tema guardado o del sistema, para el primer paint sin destello; pública y `/manage` siempre claras; hoy sin CSP que lo bloquee y con hash `script-src` documentado arriba si se añade una), metas Apple/mobile-web-app (título iOS «Gineco Gto demo», alineado con el manifest), preload WebP de la foto solo en escritorio (`media="(min-width: 1024px)"`, `imagesrcset` 720w/900w), OG/Twitter con `og:image`/`twitter:image` = JPG 900×1100 same-origin, JSON-LD con `telephone: 956 509 1964` e `image` de la foto, favicon + apple-touch + mask-icon, `<noscript>` en español y **guía de instalación** (`<style>` + `<script data-install-guide>` fuera de `#root`, solo en `/`): botón «Instalar demo» desde `beforeinstallprompt` donde el navegador lo ofrece, pasos Compartir → «Añadir a pantalla de inicio» en Safari iOS/iPadOS, nada en otros navegadores; oculta si ya está instalada, tras «Ahora no» (descarte en `localStorage`), con modal abierto o con el aviso de actualización; texto honesto de demo y hashes CSP de su style/script en la sincronización inicial. |
 
 Regenerar los PNG tras cambiar un SVG (sin instalar nada; `sharp` ya viene
 transitivo en `node_modules` — no es dependencia declarada, solo herramienta local):
@@ -209,7 +265,7 @@ panel ni de la API.
 | Navegación a `/admin` o `/admin/*` | Igual: el HTML nunca se cachea; sin red → `/offline.html` (o el `503` de texto si no estuviera cacheado), **aunque** el chunk `AdminApp-*.js` ya esté en la caché de assets. El panel no abre offline por navegación. |
 | Subrecurso bajo ruta sensible (`/api/*`, `/manage/*`, `/admin/*` sin ser navegación, **o con segmento exacto `api`/`manage`/`admin`/`..` en cualquier posición**: `/foo/admin/…`, `/assets/..%2fmanage%2f<token>.js`) | Red directa sin caché, sin `respondWith`. Ojo: el chunk del admin no vive bajo `/admin` sino en `/assets/*` y su nombre (`AdminApp-…`) no es el segmento exacto `admin`, por eso entra por la rama de assets (código público con hash). |
 | **Cualquier subrecurso con query** (`url.search` no vacío, sea cual sea el parámetro: sensible o inocente tipo `?next=`/`?v=`) | Red directa sin caché: ningún token —en la clave o escondido en el valor de un parámetro inocente— puede quedar guardado en una clave de Cache Storage; los assets con hash e iconos no necesitan query. La migración de `activate` tampoco rescata `/assets/*` con query. |
-| Navegación a `/` con query | Con query sensible (`token`/`manageToken`/`access_token`/cualquier clave con `token`, `secret`, `signature`, `session`, `password`, `apikey`/`api_key`, más `code`/`auth`/`sig`/`jwt`/`key` exactos) **no** refresca la cáscara. Con query no sensible (p. ej. `utm…`) sí la refresca, guardada bajo la clave `/` sin query. |
+| Navegación a `/` con query | Con query sensible (`token`/`manageToken`/`access_token`/cualquier clave con `token`, `secret`, `signature`, `session`, `password`, `apikey`/`api_key`, más `code`/`auth`/`sig`/`jwt`/`key` exactos) **no** refresca la cáscara. Con query no sensible (p. ej. `utm…` o el atajo de agenda `/?reservar=1`) sí la refresca, guardada bajo la clave `/` sin query: ninguna clave contiene `reservar` ni `?`. Sin red, `/?reservar=1` recibe la cáscara cacheada si existe o `/offline.html` si no (o el `503` de texto si tampoco estuviera); abrir el modal desde la cáscara no agenda offline, porque `/api/*` no se cachea. |
 | Ruta sensible disfrazada (`/ADMIN`, `/%61dmin`, `/api%2F…`, `/x/..%2fadmin`, `/assets/%2e%2e%2fapi%2f…`) | La ruta se normaliza (barras invertidas a `/`, decodificación repetida con tope 3, minúsculas) y cuenta como sensible si **algún segmento exacto** es `api`, `manage`, `admin` o `..`, en cualquier posición —no solo como prefijo—. Aplica en el fetch de subrecursos (red directa), en la navegación offline (se sirve `/offline.html`, nunca la cáscara), al detectar assets de la cáscara (esos `src`/`href` se descartan del precache) y en la migración de cachés viejas (no se rescatan). Falla cerrado: una ruta pública con `%2F` en el nombre simplemente no se cachea. |
 | No-GET, cross-origin, `Authorization`, `Range` | No se tocan. |
 | Respuesta no-200, opaca o con `Set-Cookie` | No se cachea. Cáscara/precache además exigen respuesta **sin redirección**. |
@@ -338,7 +394,7 @@ panel ni de la API.
   navegación sí trajo el HTML pero el chunk falla (deploy nuevo, red que se
   cae a mitad, `504` del SW).
 
-Verificación automática vigente (2026-12-07): **`qa-pwa` 32/32**
+Verificación automática vigente (2026-12-07): **`qa-pwa` 46/46**
 (`tests/qa-pwa.test.ts`, harness Node con Cache Storage/fetch
 simulados y lectura estática; **no es prueba en navegador/dispositivo
 real**, que sigue pendiente, §4). Cubre, entre otros: `VERSION = 'v6'`
@@ -360,11 +416,19 @@ cáscara); revalidación runtime de `/offline.html` exigiendo su
 marcador, no solo `text/html`; offline honesto con «Reintentar» como
 enlace a la URL actual (funciona sin JS), `noindex,nofollow`, llamada
 al 956 509 1964 y sin WhatsApp/`wa.me`; manifest demo completo sin
-`screenshots`. El harness anterior de 19/19 + 2/2 queda como registro
-**histórico** de su momento, ya no vigente. La instalabilidad sigue
-**no probada** en navegador/dispositivo real ni sobre HTTPS (§4).
+`screenshots`, con el atajo «Agenda demo» primero y URL exacta
+`/?reservar=1` (sin tenant/servicio/token, anclas de los otros
+shortcuts existentes), y ese atajo con red refrescando solo la
+cáscara `/` sin query y sin red cayendo a cáscara u offline honesto
+sin guardar la query. La guía de instalación de `index.html` **no**
+tiene cobertura en `qa-pwa`: quedó verificada solo por lectura de
+código en esta pasada. El harness anterior de 32/32 (y antes 19/19 +
+2/2) queda como registro **histórico** de su momento, ya no vigente.
+La instalabilidad, la guía y el atajo siguen **no probados** en
+celular/dispositivo real ni sobre HTTPS (§4).
 **Sin rebuild en esta pasada:** no se afirma que el `dist/` existente
-refleje el `index.html` con `noindex,nofollow`, el `public/sw.js` v6
+refleje el `index.html` con `noindex,nofollow` y guía de instalación,
+el manifest con el atajo `/?reservar=1`, el `public/sw.js` v6
 ni el `public/offline.html` con «Reintentar» enlace; rebuild y
 re-verificación quedan pendientes antes de cualquier despliegue (§4),
 y no se afirma despliegue ni URL.
@@ -388,7 +452,16 @@ Prueba del aviso de actualización: con una pestaña controlada abierta y una
 versión nueva en espera, debe aparecer «Hay una versión nueva» con
 «Actualizar»/«Ahora no»; «Ahora no» lo cierra sin recargar (la reserva en
 curso sigue intacta) y «Actualizar» envía `SKIP_WAITING` y recarga solo esa
-pestaña. Sin probar aún en navegador real.
+pestaña. Prueba de instalación/atajo en celular real (pendiente, §4): en
+Android, que la guía ofrezca «Instalar demo» solo si el navegador dispara
+`beforeinstallprompt`, que al instalar y mantener presionado el icono
+aparezca «Agenda demo» y abra `/?reservar=1` con el modal de reserva (y
+«Servicios»/«Preguntas» a sus anclas); en iOS Safari, que la guía dé los
+pasos Compartir → «Añadir a pantalla de inicio» y que ya instalada
+(standalone) no vuelva a mostrarse; en ambos, «Ahora no» no resucita, la
+guía no tapa el modal de reserva ni el aviso de actualización y no
+aparece en `/admin` ni `/manage/<token>`. Sin probar aún en navegador ni
+celular real.
 
 ## 3. Checklist de accesibilidad (WCAG 2.2 AA como meta)
 
@@ -404,6 +477,13 @@ pestaña. Sin probar aún en navegador real.
 - [x] Iconos con `<title>`/`aria-label` en el SVG; el loto es decorativo en offline
       (`aria-hidden="true"`, `focusable="false"`).
 - [x] `<noscript>` con explicación en español.
+- [x] Guía de instalación (`data-install-guide` en `index.html`):
+      `role="region"` con `aria-label`, botones ≥44px con foco visible
+      (`:focus-visible` 3px), sin animación que apagar con
+      `prefers-reduced-motion`, safe-areas con `env()` y sobre el CTA
+      fijo móvil sin tapar el modal de reserva (se oculta con diálogo
+      abierto). Verificado en código, no con lector de pantalla ni en
+      celular real (§4).
 
 ### Contraste medido (sobre fondo `#fffaf7`, calculado 2026-12-07)
 | Color | Uso | Ratio | Veredicto |
@@ -501,7 +581,7 @@ pestaña. Sin probar aún en navegador real.
       `/offline.html` exige marcador «Estás sin conexión» + MIME
       exacto + sin redirección al leer y al guardar (§2).
 - [x] `VERSION = 'v6'` en `public/sw.js`
-      (`pandito-medical-static-v6`/`-runtime-v6`); `qa-pwa` **32/32**
+      (`pandito-medical-static-v6`/`-runtime-v6`); `qa-pwa` **46/46**
       en harness simulado (2026-12-07), sin prueba en navegador real
       (§2/§4).
 - [x] Script inline de tema del admin en `index.html`
@@ -520,7 +600,7 @@ pestaña. Sin probar aún en navegador real.
 - [x] Offline con llamada y sin WhatsApp: `noindex,nofollow`,
       «Reintentar» enlace `href=""` (sin JS, reintenta la URL actual
       sin guardar token en caché), «Llamar al 956 509 1964»
-      (`tel:+529565091964`), sin `wa.me`, y nota de demo que no
+      (`tel:+19565091964`), sin `wa.me`, y nota de demo que no
       confirma citas reales (§5).
 - [x] Manifest demo/iconos rosa palo (`#b76e79`): nombre y descripción
       de demo con datos ficticios, loto abstracto sin personas y sin la
@@ -544,10 +624,13 @@ pestaña. Sin probar aún en navegador real.
       segmento sensible en cualquier posición y validez de
       `/offline.html` igual a `public/sw.js`, `dist/images/` con
       las 4 variantes, `dist/offline.html` con «Reintentar» enlace
-      `href=""`, `tel:+529565091964`, sin WhatsApp ni foto,
+      `href=""`, `tel:+19565091964`, sin WhatsApp ni foto,
       `dist/manifest.webmanifest` demo
       («Ginecología Integral Gto (demo)» / «Gineco Gto demo», sin
-      `screenshots`), y
+      `screenshots`, primer shortcut «Agenda demo» → `/?reservar=1`
+      exacto y luego `/#servicios`/`/#faq`), `dist/index.html` con la
+      guía de instalación (`data-install-guide` style + script) y, si
+      hay CSP, sus hashes `style-src`/`script-src` recalculados, y
       `dist/index.html` con sus assets `/assets/…` sin chunks del
       panel (`AdminApp-*`, `fullcalendar-*`, `Agenda-*`, etc.), con el
       956 509 1964 presente y con
@@ -555,13 +638,15 @@ pestaña. Sin probar aún en navegador real.
       trae); si para entonces hay CSP, su hash `script-src` recalculado
       sobre ese `dist/` y primer paint del admin verificado.
 - [ ] 🔎 Instalabilidad real: el manifest declara lo necesario (iconos
-      192/512/maskable, `standalone`, `start_url`/`scope` `/`) y el SW tiene
-      fetch handler, pero en esta pasada **no** se comprobó en navegador ni
-      dispositivo que Chrome/Android ofrezca instalar, ni HTTPS en un
-      despliegue futuro, ni que los PNG midan lo declarado.
-      Instalabilidad **no probada** en dispositivo/navegador real ni sobre
-      HTTPS: no afirmar «instalable» ni ningún despliegue hasta la prueba en
-      dispositivo/Lighthouse de abajo.
+      192/512/maskable, `standalone`, `start_url`/`scope` `/`), el SW tiene
+      fetch handler y `index.html` ya trae la guía de instalación, pero en
+      esta pasada **no** se comprobó en navegador ni celular que
+      Chrome/Android ofrezca instalar (que dispare
+      `beforeinstallprompt`), que Safari iOS complete «Añadir a pantalla
+      de inicio», ni HTTPS en un despliegue futuro, ni que los PNG midan
+      lo declarado. Instalabilidad **no probada** en celular/dispositivo
+      real ni sobre HTTPS: no afirmar «instalable» ni ningún despliegue
+      hasta la prueba en dispositivo/Lighthouse de abajo.
 - [x] iOS: `apple-touch-icon` 180, `apple-mobile-web-app-capable`, título corto
       «Gineco Gto demo» (verificado en `index.html` 2026-12-07, alineado con el
       `short_name` del manifest: la PWA instalada en iOS también se presenta
@@ -569,9 +654,25 @@ pestaña. Sin probar aún en navegador real.
       `black-translucent` porque la app aún no aplica safe-area arriba; ver
       abajo).
 - [x] `viewport-fit=cover` para notch/gestos; `offline.html` ya usa `env(safe-area-inset-*)`.
-- [x] Shortcuts declarados en el manifest: Servicios (`/#servicios`) y
-      Preguntas frecuentes (`/#faq`); que las anclas existan y que Android los
-      muestre no se re-verificó en esta pasada.
+- [x] Shortcuts declarados en el manifest, en orden: «Agenda demo»
+      («Agenda tu cita (demo)», descripción honesta de demo) →
+      `/?reservar=1` exacto, sin tenant/servicio/token; «Servicios» →
+      `/#servicios`; «Preguntas» → `/#faq`. `qa-pwa` verifica el orden,
+      la URL exacta, el icono 192 y que las anclas existen en
+      `PublicApp`, y que con el SW v6 el atajo solo refresca la cáscara
+      `/` sin query (sin red: cáscara u offline honesto). Que Android
+      los muestre al mantener presionado el icono instalado sigue sin
+      probar en celular real.
+- [x] Guía de instalación en `index.html` (`data-install-guide`, fuera
+      de `#root`, solo en `/`): «Instalar demo» desde
+      `beforeinstallprompt` donde el navegador lo ofrece; pasos
+      Compartir → «Añadir a pantalla de inicio» en Safari iOS/iPadOS;
+      nada en otros navegadores. Oculta si ya está instalada, tras
+      «Ahora no» (descarte persistente), con modal abierto (incluido
+      `/?reservar=1`) o con el aviso de actualización; nunca en
+      `/admin` ni `/manage/<token>`. Texto de demo honesto, sin red y
+      sin leer query/hash. Verificada por lectura de código, sin
+      cobertura en `qa-pwa` y sin prueba en celular real.
 - [x] Sin orientación forzada en el manifest (`orientation: any`).
 
 ### A verificar / pendiente fuera de este alcance
@@ -589,27 +690,34 @@ pestaña. Sin probar aún en navegador real.
       del panel, segmento sensible y validez de `/offline.html`
       igual a `public/sw.js`,
       `dist/manifest.webmanifest` demo igual a
-      `public/manifest.webmanifest`, `dist/offline.html` igual a
+      `public/manifest.webmanifest` (primer shortcut «Agenda demo» →
+      `/?reservar=1`), `dist/offline.html` igual a
       `public/offline.html` (con «Reintentar» enlace `href=""`,
-      `tel:+529565091964`, sin WhatsApp, sin foto y con la nota de demo),
+      `tel:+19565091964`, sin WhatsApp, sin foto y con la nota de demo),
       `dist/index.html` referenciando sus assets de entrada como
       `src/href="/assets/…"` (sin chunks lazy del panel en el HTML
-      público), el teléfono presente en el build y el script inline
-      `data-admin-theme-init` presente (ausente en el `dist/` viejo),
-      con su hash CSP recalculado sobre el servido si se añadió CSP.
+      público), el teléfono presente en el build, el script inline
+      `data-admin-theme-init` presente (ausente en el `dist/` viejo) y
+      la guía de instalación `data-install-guide` (style + script)
+      presente, con los hashes CSP de los tres inline recalculados
+      sobre el servido si se añadió CSP.
       No desplegar un `dist/` anterior al último cambio.
 - [ ] 🔎 Safe-areas en la app: CTA fijo inferior de la pública y header sticky deben
-      sumar `env(safe-area-inset-bottom/top)` ahora que hay `viewport-fit=cover`.
+      sumar `env(safe-area-inset-bottom/top)` ahora que hay `viewport-fit=cover`
+      (la guía de instalación y `offline.html` ya usan `env()`; falta la app).
 - [ ] 🔎 Inputs con `font-size ≥ 16px` para que iOS no haga zoom al enfocar
       (hoy `text-base` = 16px en `ui.tsx` ✅; revisar inputs del admin).
 - [ ] 🔎 Teclado móvil no tapa el botón de continuar en la reserva (probar iOS Safari
       y Chrome Android con `100dvh` ya en uso en `/manage`).
 - [ ] 🔎 320–430px de ancho: chips de fecha con scroll horizontal sin cortar el foco,
       tablas admin → tarjetas o scroll con sombra indicadora.
-- [ ] ⏳ UI de instalación (`beforeinstallprompt` en Android + instrucciones
-      «Añadir a pantalla de inicio» en iOS): no hay rastro de ella en
-      `src/main.tsx` ni `src/App.tsx` (verificado 2026-12-07); requiere código
-      en `src/*`. No mostrarla en `/manage/<token>` ni a media reserva.
+- [x] UI de instalación: ya está en `index.html`
+      (`data-install-guide`: `beforeinstallprompt` con botón «Instalar
+      demo» + instrucciones «Añadir a pantalla de inicio» en Safari
+      iOS/iPadOS), fuera de `src/*`, solo en `/` y oculta con modal
+      abierto, así que no aparece en `/manage/<token>` ni a media
+      reserva (verificado por lectura 2026-12-07). Pendiente solo la
+      prueba en celular real de abajo; sin cobertura en `qa-pwa`.
 - [x] Aviso de «nueva versión disponible»: hecho en `src/main.tsx`
       («Actualizar» envía `SKIP_WAITING`; «Ahora no» sin recargar; §2).
       Falta solo probarlo en navegador/dispositivo real.
@@ -628,8 +736,19 @@ pestaña. Sin probar aún en navegador real.
 - [ ] 🔎 Lighthouse (PWA + Accessibility) en móvil sobre un despliegue futuro
       (ninguno afirmado aquí) y guardar el reporte;
       meta: instalable sin errores, a11y ≥ 95.
-- [ ] 🔎 Prueba en dispositivo real: instalar en Android, añadir en iOS, abrir sin red,
-      abrir un enlace `/manage/<token>` desde Messenger/correo dentro y fuera de la PWA.
+- [ ] 🔎 **Prueba en celular real (pendiente):** en Android/Chrome,
+      que la guía aparezca solo con `beforeinstallprompt`, instale la
+      demo, no reaparezca ya instalada ni tras «Ahora no», y que al
+      mantener presionado el icono salgan «Agenda demo» (abre
+      `/?reservar=1` con el modal de reserva), «Servicios» y
+      «Preguntas»; en iOS/Safari, que la guía dé Compartir → «Añadir a
+      pantalla de inicio», abra en standalone sin volver a mostrarse y
+      respete safe-areas/CTA; en ambos, abrir sin red (cáscara u
+      offline honesto, atajo incluido, sin agendar offline), que la
+      guía no tape modal ni aviso de actualización ni aparezca en
+      `/admin`/`/manage/<token>`, y abrir un enlace
+      `/manage/<token>` desde Messenger/correo dentro y fuera de la
+      PWA. Hasta entonces no afirmar instalable ni atajo visible.
 
 ## 5. Notas y límites honestos
 
@@ -670,7 +789,7 @@ pestaña. Sin probar aún en navegador real.
     `offline.html` ni siquiera la referencia (solo loto + llamada).
 - Teléfono de contacto y offline (verificado 2026-12-07): `public/offline.html`
   trae `noindex,nofollow` y sí muestra botón «Llamar al 956 509 1964»
-  con `href="tel:+529565091964"`, junto a «Reintentar» (enlace
+  con `href="tel:+19565091964"`, junto a «Reintentar» (enlace
   `href=""`: recarga la URL actual sin necesitar JS y sin guardar el
   token en caché) e «Ir al
   inicio», y la nota «Demo de Ginecología Integral Gto: la
@@ -687,6 +806,18 @@ pestaña. Sin probar aún en navegador real.
   offline, porque `/api/*` no se cachea. El número en `offline.html` también
   es fijo en el archivo: cambiarlo exige editarlo, subir `VERSION` y
   reconstruir `dist/` antes de desplegar.
+- Atajo y guía no cambian los límites de la demo: «Agenda demo»
+  (`/?reservar=1`) e instalar desde la guía solo abren la misma demo
+  con disponibilidad de ejemplo; no confirman citas reales, no
+  convierten la demo en producción y no habilitan agendar sin red
+  (`/api/*` nunca se cachea; sin conexión el atajo cae a la cáscara
+  cacheada o a `/offline.html`). La guía no promete instalación
+  donde el navegador no la ofrece (sin `beforeinstallprompt` y fuera
+  de Safari iOS/iPadOS no se muestra) y su descarte «Ahora no» es
+  solo una clave en `localStorage`, sin datos de paciente. Todo ello
+  sigue **sin probar en celular real** (§4): no afirmar que Android
+  muestre el atajo ni que la instalación funcione en un teléfono
+  concreto hasta esa prueba.
 - Robots de demo: `index.html` y `public/offline.html` traen
   `noindex,nofollow` y así se quedan mientras la disponibilidad sea de
   ejemplo; retirarlo **solo** en producción validada, tras validar

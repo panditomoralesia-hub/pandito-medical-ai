@@ -10,8 +10,8 @@
 > Integral Gto, page_id `1121622451045438`; datos de cualquier otra página
 > parecida están descartados y no deben reintroducirse ni usarse. El teléfono/WhatsApp
 > **956 509 1964** está confirmado y autorizado como contacto visible para
-> atención humana: [llamar](tel:+529565091964) ·
-> [WhatsApp](https://wa.me/529565091964). No es un canal de automatización:
+> atención humana: [llamar](tel:+19565091964) ·
+> [WhatsApp](https://wa.me/19565091964). No es un canal de automatización:
 > sin WhatsApp Cloud API, sin robot y sin notificaciones por WhatsApp. Los
 > correos automáticos (Resend) están en modo prueba, sin clave cargada ni
 > dominio verificado y con `reply_to` no usado (el correo de contacto
@@ -96,7 +96,7 @@
    facturación, preparación para estudios, tiempos de entrega de resultados,
    otros servicios, otros precios ni políticas de cancelación. El
    teléfono/WhatsApp confirmado y publicable es **956 509 1964**
-   (`tel:+529565091964` · `https://wa.me/529565091964`), solo como contacto
+   (`tel:+19565091964` · `https://wa.me/19565091964`), solo como contacto
    visible para atención humana. El correo de contacto confirmado es
    `ginecologiaintegralgto@gmail.com`, **editable** en el editor de la
    página: es el único correo que puede compartirse, tal cual; si se
@@ -134,8 +134,8 @@
    puede darse el horario general, preguntar el día preferido y escalar para
    que el consultorio confirme la disponibilidad real por Messenger, por el
    correo de contacto `ginecologiaintegralgto@gmail.com` o por el contacto
-   humano **956 509 1964** (`tel:+529565091964` ·
-   `https://wa.me/529565091964`). Ese número puede compartirse como contacto
+   humano **956 509 1964** (`tel:+19565091964` ·
+   `https://wa.me/19565091964`). Ese número puede compartirse como contacto
    visible, pero la automatización sigue solo por Messenger: no afirmar que
    un robot atiende el WhatsApp ni prometer notificaciones por ese canal.
 10. **Nunca ofrecer un horario concreto sin consultar el sistema** en ese
@@ -181,8 +181,8 @@
     escalar si necesita constancia.
 16. **Teléfono/WhatsApp visible; mensajería automatizada solo Messenger
     (+ correo Resend en modo prueba).** El número
-    **956 509 1964** (`tel:+529565091964` ·
-    `https://wa.me/529565091964`) está confirmado y autorizado para
+    **956 509 1964** (`tel:+19565091964` ·
+    `https://wa.me/19565091964`) está confirmado y autorizado para
     publicarse y compartirse cuando pidan teléfono, WhatsApp o hablar con
     una persona. Es solo contacto para atención humana: la mensajería
     automatizada opera solo por Messenger y el correo automatizado solo
@@ -273,8 +273,8 @@
 | Lugares por día | Máximo 6 en la parrilla general; no implica que estén libres |
 | Última cita | Inicia 20:00 (8:00 p. m.) y termina 20:40 (8:40 p. m.) |
 | Teléfono/WhatsApp de contacto | 956 509 1964 — confirmado y autorizado como contacto visible para atención humana |
-| Enlace telefónico | tel:+529565091964 |
-| Enlace WhatsApp | https://wa.me/529565091964 |
+| Enlace telefónico | tel:+19565091964 |
+| Enlace WhatsApp | https://wa.me/19565091964 |
 | Canal de automatización | Solo Messenger + correo Resend (modo prueba); sin WhatsApp Cloud API, cliente, plantillas, robot ni notificaciones por WhatsApp |
 | Correo de contacto | ginecologiaintegralgto@gmail.com |
 | Correo de contacto (nota interna) | Editable en el editor de la página; si cambia, actualizar KB/FAQ/respuestas; nunca remitente de Resend ni `reply_to` (`reply_to` retirado hasta autorización explícita) |
@@ -344,7 +344,7 @@
 
 El precio de $1,200 MXN **no** está pendiente: es permanente, sin fecha de
 término, y editable en el panel admin. El teléfono/WhatsApp
-(**956 509 1964**, `tel:+529565091964` · `https://wa.me/529565091964`)
+(**956 509 1964**, `tel:+19565091964` · `https://wa.me/19565091964`)
 tampoco está pendiente: está confirmado y autorizado como contacto visible
 para atención humana, mientras la automatización sigue solo por Messenger.
 El correo de contacto (`ginecologiaintegralgto@gmail.com`) tampoco está
@@ -478,7 +478,7 @@ Cada entrada se carga con estos campos:
   no presentarla como libre ni apartable, no mencionar demo/OAuth/calendario
   interno a la paciente y escalar para que el consultorio confirme por
   Messenger, por `ginecologiaintegralgto@gmail.com` o por el contacto humano
-  956 509 1964 (`tel:+529565091964` · `https://wa.me/529565091964`), sin
+  956 509 1964 (`tel:+19565091964` · `https://wa.me/19565091964`), sin
   automatizar WhatsApp. Al
   conectar el espejo, las citas existentes —frecuentemente de 30 minutos con
   10 minutos de separación— bloquean por empalme todo chequeo de 40 minutos
@@ -643,13 +643,13 @@ Cada entrada se carga con estos campos:
 - **Respuesta para la paciente:**
 
 > Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al
-> **956 509 1964**: [llamar](tel:+529565091964) ·
-> [WhatsApp](https://wa.me/529565091964). Nuestro correo de contacto es
+> **956 509 1964**: [llamar](tel:+19565091964) ·
+> [WhatsApp](https://wa.me/19565091964). Nuestro correo de contacto es
 > **ginecologiaintegralgto@gmail.com** y por Messenger también te atendemos
 > con gusto. ¿En qué te puedo ayudar?
 
 - **Regla interna:** El teléfono/WhatsApp **956 509 1964**
-  (`tel:+529565091964` · `https://wa.me/529565091964`) está confirmado y
+  (`tel:+19565091964` · `https://wa.me/19565091964`) está confirmado y
   autorizado como contacto visible para atención humana; compartirlo si
   piden teléfono, WhatsApp o hablar con una persona. La automatización
   sigue solo por Messenger: sin WhatsApp Cloud API, sin robot y sin
@@ -745,7 +745,7 @@ Cada entrada se carga con estos campos:
 > ¡Claro! Paso tu conversación con una persona del consultorio. Gracias por tu
 > paciencia; en cuanto revisen tu mensaje te responden por aquí. También
 > puedes llamar o escribir por WhatsApp al **956 509 1964**:
-> [llamar](tel:+529565091964) · [WhatsApp](https://wa.me/529565091964).
+> [llamar](tel:+19565091964) · [WhatsApp](https://wa.me/19565091964).
 
 - **Regla interna:** Pausar la IA en la conversación y escalar. El número es
   contacto humano visible; no prometer respuesta automática por WhatsApp ni
@@ -823,15 +823,15 @@ disponibilidad de cada día se confirma en el sistema al momento de reservar.
 Elige el chequeo, el día y uno de los horarios que el sistema te muestre como
 disponibles en el enlace de reservas, escribe por Messenger de la página, al
 correo ginecologiaintegralgto@gmail.com o llama/escribe por WhatsApp al
-[956 509 1964](tel:+529565091964) ([WhatsApp](https://wa.me/529565091964)).
+[956 509 1964](tel:+19565091964) ([WhatsApp](https://wa.me/19565091964)).
 La cita queda apartada solo
 cuando el sistema te muestre la confirmación en pantalla; guárdala, porque
 por ahora no se promete esa confirmación por correo.
 
 ### ¿Cuál es el teléfono, WhatsApp y correo de contacto?
 
-Teléfono y WhatsApp: [956 509 1964](tel:+529565091964) ·
-[escribir por WhatsApp](https://wa.me/529565091964). Es contacto directo
+Teléfono y WhatsApp: [956 509 1964](tel:+19565091964) ·
+[escribir por WhatsApp](https://wa.me/19565091964). Es contacto directo
 para atención humana; la automatización de citas es solo por Messenger.
 
 Correo de contacto: ginecologiaintegralgto@gmail.com
@@ -840,7 +840,7 @@ Correo de contacto: ginecologiaintegralgto@gmail.com
 
 Usa el enlace personal de gestión que te mostró el sistema al confirmar,
 escribe por Messenger o llama/escribe por WhatsApp al
-[956 509 1964](tel:+529565091964) ([WhatsApp](https://wa.me/529565091964)).
+[956 509 1964](tel:+19565091964) ([WhatsApp](https://wa.me/19565091964)).
 El cambio o la cancelación quedan hechos cuando el sistema los confirma.
 
 ### ¿El precio de $1,200 MXN tiene fecha de término?
@@ -992,13 +992,13 @@ Usar etiquetas cortas para los botones de respuesta rápida:
 > el consultorio. Mientras
 > tanto, te puedo ayudar por este Messenger, por nuestro correo de contacto
 > ginecologiaintegralgto@gmail.com o en el teléfono/WhatsApp
-> **956 509 1964**: [llamar](tel:+529565091964) ·
-> [WhatsApp](https://wa.me/529565091964).
+> **956 509 1964**: [llamar](tel:+19565091964) ·
+> [WhatsApp](https://wa.me/19565091964).
 
 ### QR-21 — Teléfono, WhatsApp y correo de contacto
 
 > Puedes llamar o escribir por WhatsApp al **956 509 1964**:
-> [llamar](tel:+529565091964) · [WhatsApp](https://wa.me/529565091964).
+> [llamar](tel:+19565091964) · [WhatsApp](https://wa.me/19565091964).
 > Nuestro correo de contacto es **ginecologiaintegralgto@gmail.com** y por
 > Messenger también te atendemos con gusto. ¿En qué te puedo ayudar?
 
@@ -1026,8 +1026,8 @@ formación: eso se escala (QR-14). -->
 
 > ¡Claro! Paso tu conversación con una persona del consultorio para que te
 > ayude directamente. Gracias por tu paciencia. También puedes llamar o
-> escribir por WhatsApp al **956 509 1964**: [llamar](tel:+529565091964) ·
-> [WhatsApp](https://wa.me/529565091964).
+> escribir por WhatsApp al **956 509 1964**: [llamar](tel:+19565091964) ·
+> [WhatsApp](https://wa.me/19565091964).
 
 ### QR-17 — Pregunta médica o síntomas
 
@@ -1125,7 +1125,7 @@ Mensaje de escalación:
       antes de crear D1/R2/Worker, `APP_BASE_URL` solo tras URL real y
       `SESSION_SECRET` sin exponer.
 - [x] Teléfono/WhatsApp confirmado y autorizado como contacto visible:
-      956 509 1964 (`tel:+529565091964` · `https://wa.me/529565091964`);
+      956 509 1964 (`tel:+19565091964` · `https://wa.me/19565091964`);
       automatización solo por Messenger, sin WhatsApp Cloud API ni
       notificaciones por WhatsApp.
 - [ ] Confirmar formas de pago, anticipo y facturación (KB-09).
@@ -1186,7 +1186,7 @@ Mensaje de escalación:
       sistema, horario ocupado sin nombres de pacientes, disponibilidad demo
       tratada como ejemplo y no como real, cancelación, reagenda, pago,
       cédula, teléfono/WhatsApp visible 956 509 1964 con enlaces
-      `tel:+529565091964` y `https://wa.me/529565091964`, correo de contacto,
+      `tel:+19565091964` y `https://wa.me/19565091964`, correo de contacto,
       automatización solo por Messenger sin robot ni notificaciones por
       WhatsApp, ausencia de promesa de correo automático real (Resend en
       modo prueba, sin clave ni dominio verificado), foto de la doctora solo

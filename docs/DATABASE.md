@@ -561,8 +561,8 @@ ver doctora abajo); sin ese activo, el seed no debería sembrar URL alguna.
   propio verificado**; no se promete correo de confirmación/recordatorio).
   Teléfono/WhatsApp de **contacto** confirmado y publicable (2026-12-07):
   **956 509 1964** (`clinics.phone = '956 509 1964'`; en `settings.site`:
-  `phone`/`whatsapp` = `956 509 1964`, `phoneUrl` = `tel:+529565091964`,
-  `whatsappUrl` = `https://wa.me/529565091964`; también en la KB). Es solo
+  `phone`/`whatsapp` = `956 509 1964`, `phoneUrl` = `tel:+19565091964`,
+  `whatsappUrl` = `https://wa.me/19565091964`; también en la KB). Es solo
   contacto visible para atención humana: la automatización sigue solo por
   Messenger, sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp.
   El parche del seed solo rellena `clinics.phone` si está NULL, sin pisar

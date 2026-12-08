@@ -62,7 +62,7 @@ Sin datos reales; todo demo/ficticio.
 **Teléfono de contacto: 956 509 1964, solo visible.** Es el número público
 autorizado de la Dra. Blanca Carranza (`CONFIRMED_PHONE` en
 `src/public/data.ts:39`, espejado en `SiteEditor.tsx:44,318`): se muestra como
-contacto directo con enlaces `tel:+529565091964` y `https://wa.me/529565091964`
+contacto directo con enlaces `tel:+19565091964` y `https://wa.me/19565091964`
 (editable vía `settings.site.phone`/`settings.site.whatsapp`, con ese número
 como fallback confirmado). **No es un canal de automatización**: no hay
 WhatsApp Cloud API ni avisos/recordatorios por teléfono o WhatsApp, y un
