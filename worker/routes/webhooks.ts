@@ -593,12 +593,14 @@ async function processEvent(
     // manda el 911, pausa y escala; nunca cae al fallback comercial.
     const guardrail = text ? detectAssistantGuardrail(text) : null;
     const humanHandling = conversation.ai_paused === 1;
-    if (guardrail) {
-      // Emergencia/clínico escala a humano (regla KB-14/KB-15): pausar
-      // la IA en ESTA conversación, tenant-scoped e idempotente, igual
-      // que la tool transfer_to_human pero sin duplicar unread (el
-      // entrante ya lo incrementó si era nuevo). Antes solo se mandaba
-      // el mensaje seguro y el siguiente mensaje volvía a la IA.
+    if (guardrail === 'emergency') {
+      // Solo EMERGENCIA escala a humano y pausa la IA en ESTA
+      // conversación, tenant-scoped e idempotente, igual que la tool
+      // transfer_to_human pero sin duplicar unread (el entrante ya lo
+      // incrementó si era nuevo). Lo clínico NO pausa: se manda el
+      // mensaje seguro y el siguiente mensaje (p. ej. «quiero cita»)
+      // lo sigue atendiendo Inés; pausarlo dejaba a la paciente en
+      // silencio justo cuando pedía agendar (2026-12-15).
       // Se pausa antes de enviar: si la actualización falla, propaga
       // -> failed + 500 y Meta reintenta sin haber respondido aún; si
       // el envío falla después, la conversación ya quedó escalada y
@@ -889,7 +891,7 @@ async function loadHistory(
       `SELECT direction, body FROM messages
         WHERE tenant_id = ? AND conversation_id = ? AND body != '' AND id != ?
           AND (external_message_id IS NULL OR external_message_id != ?)
-        ORDER BY created_at DESC LIMIT 10`,
+        ORDER BY created_at DESC LIMIT 20`,
     )
       .bind(tenantId, conversationId, excludeMessageId, excludeExternalId ?? '')
       .all<{ direction: string; body: string }>();

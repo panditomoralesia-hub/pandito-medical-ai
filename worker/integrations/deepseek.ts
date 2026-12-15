@@ -2986,7 +2986,7 @@ export function extractVisitTypeFromText(text: string): string | null {
     return 'Recurrente';
   }
   if (
-    /\b(primera vez|primer vez|soy nueva|paciente nueva|nunca he (ido|venido|consultado)|no he ido antes|es mi primera)\b/.test(t)
+    /\b(primera ve[sz]|primer ve[sz]|primera ocasion|soy nueva|paciente nueva|nunca he (ido|venido|consultado)|no he ido antes|es mi primera)\b/.test(t)
   ) {
     return 'Primera vez';
   }
@@ -4537,13 +4537,38 @@ export async function runAssistant(
     };
   }
 
+  // Estado de datos ya recolectados (servidor, sin valores PII): el
+  // historial que ve el modelo va redactado y recortado, así que sin
+  // esto Inés olvida nombre/teléfono/correo ya dados y los vuelve a
+  // pedir en loop. Solo booleanos + categorías no sensibles.
+  const collected = await contactFromConversation(env, ctx).catch(() => null);
+  const has = {
+    nombre: Boolean(collected?.fullName || extractFullNameFromText(userText)),
+    telefono: Boolean(collected?.phone || extractPhoneFromText(userText)),
+    correo: Boolean(collected?.email || extractEmailFromText(userText)),
+    cobertura: collected?.coverage ?? extractCoverageFromText(userText),
+    visita: collected?.visitType ?? extractVisitTypeFromText(userText),
+  };
+  const collectedNote =
+    `DATOS YA RECOLECTADOS EN ESTA CONVERSACIÓN (verificado en servidor): ` +
+    `nombre completo ${has.nombre ? '✓ YA LO DIO' : '✗ falta'}, ` +
+    `teléfono ${has.telefono ? '✓ YA LO DIO' : '✗ falta'}, ` +
+    `correo ${has.correo ? '✓ YA LO DIO' : '✗ falta'}, ` +
+    `RED MEDICA/particular ${has.cobertura ? `✓ YA LO DIO (${has.cobertura})` : '✗ falta'}, ` +
+    `recurrente/primera vez ${has.visita ? `✓ YA LO DIO (${has.visita})` : '✗ falta'}. ` +
+    `PROHIBIDO volver a pedir un dato marcado ✓, aunque no veas su valor ` +
+    `(va redactado por privacidad). Pide SOLO el primer dato ✗ que falte. ` +
+    `Si todos están ✓ y la paciente ya confirmó horario y aviso de ` +
+    `privacidad en la conversación, llama request_appointment DE ` +
+    `INMEDIATO sin pedir ningún dato más ni reconfirmar datos.`;
   const messages: ChatMessage[] = [
     { role: 'system', content: systemPrompt(ctx, env, settings) },
+    { role: 'system', content: collectedNote },
     // Minimización clínica: mensajes previos de emergencia/clínicos no
     // se reenvían al modelo en turnos administrativos posteriores.
     ...history
       .filter((h) => detectAssistantGuardrail(h.content) === null)
-      .slice(-10)
+      .slice(-16)
       .map((h) => ({
         role: h.role,
         content: sanitizeTextForDeepSeek(h.content),

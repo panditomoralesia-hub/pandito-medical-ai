@@ -289,6 +289,7 @@ describe('correo de Messenger guardado en la cita', () => {
     expect(extractCoverageFromText('particular')).toBe('Particular');
     expect(extractCoverageFromText('en particular quiero el chequeo')).toBeNull();
     expect(extractVisitTypeFromText('es mi primera vez')).toBe('Primera vez');
+    expect(extractVisitTypeFromText('Primera ves')).toBe('Primera vez');
     expect(extractVisitTypeFromText('ya soy paciente, recurrente')).toBe('Recurrente');
     expect(extractVisitTypeFromText('no es mi primera vez')).toBe('Recurrente');
     expect(extractEmailDeclinedFromText('no tengo correo')).toBe(true);
