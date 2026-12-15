@@ -1134,7 +1134,8 @@ describe('QA PWA: cáscara dinámica por tenant real (fail-closed demo)', () => 
   it('wrangler manda la cáscara por el Worker (run_worker_first)', () => {
     const wrangler = read('wrangler.jsonc');
     for (const path of ['"/api/*"', '"/"', '"/index.html"', '"/manifest.webmanifest"',
-      '"/offline.html"', '"/manage/*"', '"/admin/*"']) {
+      '"/offline.html"', '"/manage/*"', '"/admin/*"', '"/privacidad"', '"/terminos"',
+      '"/eliminar-datos"']) {
       expect(wrangler, `run_worker_first sin ${path}`).toContain(path);
     }
   });

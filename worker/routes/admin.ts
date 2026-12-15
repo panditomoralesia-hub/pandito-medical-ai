@@ -18,12 +18,14 @@ import {
   type NotifyChannel,
   type PlannedJob,
 } from '../booking/appointments';
+import { checkAdminSchedule } from '../booking/admin-schedule-guard';
 import { GRID_SLOT_MINUTES, slotStartsFor } from '../booking/availability';
 import { isResendConfigured, parseResendFromEmail } from '../integrations/resend';
 import { runRetention } from '../integrations/retention';
 import { DEFAULT_TEMPLATES as MOTOR_DEFAULT_TEMPLATES } from '../integrations/templates';
 import { hasContradictoryDemoSignals, isDemo } from '../integrations/types';
 import { audit as auditLog, safeErrorName } from '../lib/db';
+import { PRIVACY_NOTICE_VERSION } from '../lib/legal-version';
 import type { AppEnv, AuthUser } from '../lib/types';
 
 export const adminRouter = new Hono<AppEnv>();
@@ -91,6 +93,14 @@ function requireTenant(c: Ctx): string | Response {
     : fail(c, 403, 'Tu usuario no tiene un consultorio asignado.', 'no_tenant');
 }
 const isAdmin = (c: Ctx) => user(c)?.role === 'clinic_admin' || user(c)?.role === 'superadmin';
+/**
+ * Override consciente de fuera de business_hours (cita extraordinaria):
+ * solo clinic_admin/superadmin y solo el booleano true explícito. Nunca
+ * salta la frescura Google stale, bloqueos ni traslapes (ver
+ * booking/admin-schedule-guard.ts); su uso queda en la auditoría.
+ */
+const outsideHoursOverride = (c: Ctx, b: Row): boolean =>
+  isAdmin(c) && (b.allowOutsideBusinessHours === true || b.allow_outside_business_hours === true);
 
 // ---------- Introspección de esquema (tolerante a variantes de columnas) ----------
 const colCache = new Map<string, string[]>();
@@ -978,6 +988,32 @@ adminRouter.post('/appointments', async (c) => {
   const comboError = appointmentComboError(service, clinic, doctor, clinicId, doctorId,
     (statusIn || 'confirmed') !== 'completed');
   if (comboError) return fail(c, comboError.status, comboError.error, comboError.code);
+  // FK de paciente ajena = 404 antes de horario: si no, un horario fuera
+  // de agenda respondía 422 y revelaba el orden de validación entre
+  // tenants. Solo existencia acotada al tenant; no se crea nada aquí.
+  const explicitPatientId = str(b.patientId ?? b.patient_id) || null;
+  if (explicitPatientId
+    && !(await first(db, 'SELECT id FROM patients WHERE tenant_id=? AND id=?', tenant, explicitPatientId))) {
+    return fail(c, 404, 'Paciente no encontrada en este consultorio.');
+  }
+
+  // Frescura Google + business_hours, igual que la ruta pública (el
+  // panel podía agendar domingo/03:00 o sobre un ocupado aún no
+  // sincronizado). Antes de crear paciente: un rechazo no deja
+  // huérfanos. El walk-in completed pasado es registro histórico y no
+  // se valida contra la agenda vigente.
+  const duration = Math.max(15, num(service.duration_minutes, 30) + num(service.buffer_after_minutes) + num(service.buffer_before_minutes));
+  const startIso = new Date(startMs).toISOString();
+  const endIso = new Date(startMs + duration * 60000).toISOString();
+  const allowOutside = outsideHoursOverride(c, b);
+  if ((statusIn || 'confirmed') !== 'completed') {
+    const scheduleError = await checkAdminSchedule(c.env, {
+      tenantId: tenant, clinicId, doctorId,
+      startMs, endMs: startMs + duration * 60000,
+      allowOutsideBusinessHours: allowOutside,
+    });
+    if (scheduleError) return fail(c, scheduleError.status, scheduleError.error, scheduleError.code);
+  }
 
   // Paciente: existente o nuevo (sin expediente clínico, solo contacto)
   let patientId = str(b.patientId ?? b.patient_id) || null;
@@ -1016,9 +1052,6 @@ adminRouter.post('/appointments', async (c) => {
     ?? validNotifyChannel(patientRow?.preferred_channel) ?? 'email';
   const consent = explicitConsent(b, patientIn);
 
-  const duration = Math.max(15, num(service.duration_minutes, 30) + num(service.buffer_after_minutes) + num(service.buffer_before_minutes));
-  const startIso = new Date(startMs).toISOString();
-  const endIso = new Date(startMs + duration * 60000).toISOString();
   if (await checkBlocked(db, tenant, doctorId, clinicId, startIso, endIso)) {
     return fail(c, 409, 'Ese horario está bloqueado en la agenda.', 'blocked');
   }
@@ -1050,12 +1083,24 @@ adminRouter.post('/appointments', async (c) => {
     })
     : { stmts: [], scheduled: [] };
   const consentStmts: D1PreparedStatement[] = [];
-  if (consent === true && (await columns(db, 'consents')).length) {
+  const consentColumns = consent === true ? await columns(db, 'consents') : [];
+  if (consent === true && consentColumns.length) {
+    // version = aviso vigente aceptado; solo si la columna existe en
+    // esta DB (esquemas viejos sin ella no deben tronar la reserva).
+    const withVersion = consentColumns.includes('version');
     consentStmts.push(db.prepare(
-      `INSERT INTO consents
-         (id, tenant_id, patient_id, appointment_id, type, granted, granted_at, created_at)
-       VALUES (?, ?, ?, ?, 'notifications', 1, ?, ?)`,
-    ).bind(uid(), tenant, patientId, id, now.toISOString(), now.toISOString()));
+      withVersion
+        ? `INSERT INTO consents
+             (id, tenant_id, patient_id, appointment_id, type, granted, version, granted_at, created_at)
+           VALUES (?, ?, ?, ?, 'notifications', 1, ?, ?, ?)`
+        : `INSERT INTO consents
+             (id, tenant_id, patient_id, appointment_id, type, granted, granted_at, created_at)
+           VALUES (?, ?, ?, ?, 'notifications', 1, ?, ?)`,
+    ).bind(
+      uid(), tenant, patientId, id,
+      ...(withVersion ? [PRIVACY_NOTICE_VERSION] : []),
+      now.toISOString(), now.toISOString(),
+    ));
   }
   try {
     await db.batch([apptStmt, ...slots, ...jobs.stmts, ...consentStmts]); // atómico: UNIQUE de slots evita sobreventa
@@ -1067,6 +1112,7 @@ adminRouter.post('/appointments', async (c) => {
   await statusHistory(db, tenant, id, null, status, user(c)?.id);
   await audit(c, tenant, 'appointment.create', 'appointment', id, {
     status, startAt: startIso, notifyChannel, notificationsScheduled: jobs.scheduled.length,
+    ...(allowOutside && status !== 'completed' ? { outsideBusinessHoursOverride: true } : {}),
   });
   return c.json({
     appointment: camelRow(await getAppointment(db, tenant, id)),
@@ -1287,6 +1333,21 @@ adminRouter.patch('/appointments/:id', async (c) => {
     if (Number.isNaN(startMs)) return fail(c, 400, 'Horario no válido.');
     const startIso = new Date(startMs).toISOString();
     const endIso = new Date(startMs + duration * 60000).toISOString();
+    // Frescura Google + business_hours del horario destino (misma
+    // guarda que al crear): reagendar/reactivar/cambiar doctora o
+    // servicio no puede caer domingo/03:00 ni sobre un ocupado de
+    // Google aún no sincronizado. Cancelar/cerrar/editar notas no
+    // pasa por aquí (movesSlots/willBeActive), así que nunca rebota
+    // por la agenda. El override fuera de horario es solo admin y
+    // jamás salta el stale.
+    if (willBeActive) {
+      const scheduleError = await checkAdminSchedule(c.env, {
+        tenantId: tenant, clinicId, doctorId,
+        startMs, endMs: startMs + duration * 60000,
+        allowOutsideBusinessHours: outsideHoursOverride(c, b),
+      });
+      if (scheduleError) return fail(c, scheduleError.status, scheduleError.error, scheduleError.code);
+    }
     // excludeAppointmentId solo si la cita estaba activa: su espejo Google
     // (google_event_id) se resta del ocupado externo para no bloquearse a
     // sí misma al reagendar traslapando su horario actual. Una terminal
@@ -1363,6 +1424,8 @@ adminRouter.patch('/appointments/:id', async (c) => {
   }
   await audit(c, tenant, rescheduling ? 'appointment.reschedule' : 'appointment.update', 'appointment', id, {
     status: newStatus, notificationsScheduled,
+    ...(movesSlots && willBeActive && outsideHoursOverride(c, b)
+      ? { outsideBusinessHoursOverride: true } : {}),
   });
   return c.json({
     appointment: camelRow(await getAppointment(db, tenant, id)), notificationsScheduled,
@@ -2434,29 +2497,51 @@ adminRouter.put('/settings/:key', adminOnly, async (c) => {
 // y auditar cada apertura/refresco inundaría audit_logs.
 // patient_id solo si la paciente es del mismo tenant: una conversación
 // contaminada no expone el id ajeno (patrón waitlist).
+// Cola humana (punto 1): «esperando persona» = derivada/pausada que aún
+// nadie atendió. status='pending' es la marca que ponen transfer_to_human,
+// la emergencia y pause-ai; una pausada con un entrante SIN respuesta
+// humana enviada también espera (filas viejas pausadas sin pending, o un
+// entrante nuevo mientras una persona llevaba el hilo). Antes esa segunda
+// rama miraba unread_count: abrir el hilo lo limpiaba y la paciente salía
+// de la cola sin que nadie le respondiera. Ahora manda el hecho, no el
+// badge: leer no atiende. Una pausada ya respondida por una persona
+// (saliente human 'sent' posterior al último entrante) NO cuenta aunque
+// quede sin-leer residual: la atiende la persona y el badge no debe
+// quedarse encendido hasta devolverla a Inés.
+// waiting_since = PRIMER entrante aún sin respuesta humana enviada: un
+// «¿hola?» de seguimiento no reinicia la antigüedad (antes era el último
+// entrante y la espera se veía recién empezada). Sin entrante sin
+// responder (pause-ai tras respuesta de Inés), el updated_at de la
+// derivación. Límite conocido sin columna nueva: en un hilo largo que
+// Inés atendió y luego derivó, el primer entrante tras la última
+// respuesta humana puede ser anterior a la derivación; la hora exacta de
+// derivación exige columna waiting_since sellada en cada transición.
+const LAST_HUMAN_SENT_SQL = `(SELECT MAX(h.created_at) FROM messages h
+    WHERE h.tenant_id = conv.tenant_id AND h.conversation_id = conv.id
+      AND h.direction = 'outbound' AND h.sender_type = 'human'
+      AND h.status = 'sent')`;
+const UNANSWERED_INBOUND_SQL = `EXISTS (
+  SELECT 1 FROM messages m
+   WHERE m.tenant_id = conv.tenant_id AND m.conversation_id = conv.id
+     AND m.direction = 'inbound'
+     AND m.created_at > COALESCE(${LAST_HUMAN_SENT_SQL}, ''))`;
+const WAITING_HUMAN_SQL = `(conv.status = 'pending'
+  OR (conv.ai_paused = 1 AND conv.status != 'closed' AND ${UNANSWERED_INBOUND_SQL}))`;
+const WAITING_SINCE_SQL = `COALESCE(
+  (SELECT MIN(m.created_at) FROM messages m
+    WHERE m.tenant_id = conv.tenant_id AND m.conversation_id = conv.id
+      AND m.direction = 'inbound'
+      AND m.created_at > COALESCE(${LAST_HUMAN_SENT_SQL}, '')),
+  conv.updated_at, conv.created_at)`;
 const CONV_SELECT = `SELECT conv.id, conv.tenant_id,
        CASE WHEN p.id IS NOT NULL THEN conv.patient_id END AS patient_id,
        conv.channel, conv.status, conv.ai_enabled, conv.ai_paused,
-       conv.unread_count, conv.last_message_at, conv.created_at, conv.updated_at
+       conv.unread_count, conv.last_message_at, conv.created_at, conv.updated_at,
+       CASE WHEN ${WAITING_HUMAN_SQL} THEN 1 ELSE 0 END AS waiting_human,
+       CASE WHEN ${WAITING_HUMAN_SQL} THEN ${WAITING_SINCE_SQL} END AS waiting_since
   FROM conversations conv
   LEFT JOIN patients p ON p.id = conv.patient_id AND p.tenant_id = conv.tenant_id
   WHERE conv.tenant_id=? AND conv.id=?`;
-// Cola humana (punto 1): «esperando persona» = derivada/pausada que aún
-// nadie atendió. status='pending' es la marca que ponen transfer_to_human,
-// la emergencia y pause-ai; una pausada con mensajes sin leer también
-// espera (p. ej. filas viejas pausadas sin pending, o un entrante nuevo
-// mientras una persona llevaba el hilo). Una pausada ya respondida por
-// una persona (status='open', sin sin-leer) NO cuenta: la atiende la
-// persona y el badge no debe quedarse encendido hasta devolverla a Inés.
-// waiting_since = último mensaje entrante de la paciente (dato seguro,
-// sin columna nueva); si no hay entrante, el updated_at de la derivación.
-const WAITING_HUMAN_SQL = `(conv.status = 'pending'
-  OR (conv.ai_paused = 1 AND conv.unread_count > 0 AND conv.status != 'closed'))`;
-const WAITING_SINCE_SQL = `COALESCE(
-  (SELECT MAX(m.created_at) FROM messages m
-    WHERE m.tenant_id = conv.tenant_id AND m.conversation_id = conv.id
-      AND m.direction = 'inbound'),
-  conv.updated_at, conv.created_at)`;
 /** Resta solo el unread observado al abrir: si un entrante llega en
  *  carrera (webhook incrementa entre la lectura y este UPDATE), su
  *  sin-leer sobrevive en vez de borrarse sin haberse visto. Devuelve la
@@ -2497,13 +2582,16 @@ adminRouter.get('/conversations', async (c) => {
 });
 // Contador de la cola humana para el badge fuera de Conversaciones:
 // solo conteo y antigüedad de la más vieja, SIN nombres ni mensajes
-// (el shell del panel lo consulta seguido y no necesita PII).
+// (el shell del panel lo consulta seguido y no necesita PII). Un error
+// de DB propaga (500 saneado de onError): responder 0 con la DB caída
+// apagaba el badge como si nadie esperara, y el shell ya conserva el
+// último conteo conocido cuando la consulta falla.
 adminRouter.get('/conversations/human-queue', async (c) => {
   const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
   const row = await first(c.env.DB,
     `SELECT COUNT(*) AS waiting_count, MIN(${WAITING_SINCE_SQL}) AS oldest_waiting_since
        FROM conversations conv
-      WHERE conv.tenant_id = ? AND ${WAITING_HUMAN_SQL}`, tenant).catch(() => null);
+      WHERE conv.tenant_id = ? AND ${WAITING_HUMAN_SQL}`, tenant);
   return c.json({
     waitingCount: num(row?.waiting_count),
     oldestWaitingSince: (row?.oldest_waiting_since as string | null) ?? null,
@@ -2554,12 +2642,37 @@ async function setAiPaused(c: Ctx, paused: boolean) {
   if (String(conv.status) === 'closed') {
     return fail(c, 409, 'Esta conversación está cerrada; pausar o reactivar la IA no la reabre.', 'conversation_closed');
   }
+  // Devolver a Inés revisa el mensaje nuevo: si la paciente escribió y
+  // ninguna persona le ha respondido (p. ej. escribió mientras atendías
+  // o justo antes de pulsar), devolverla la dejaba fuera de la cola y
+  // Inés no contesta mensajes ya guardados, solo el siguiente entrante:
+  // quedaba varada. Se frena con 409 y la UI pide confirmación explícita
+  // (force) solo para «ya la atendí fuera del panel» (teléfono/presencial);
+  // ese override queda en la auditoría.
+  let forceResume = false;
+  if (!paused) {
+    const b = await body(c);
+    forceResume = b.force === true;
+    if (!forceResume) {
+      // Sin catch: si no se puede revisar, no se devuelve a ciegas (500).
+      const unanswered = await first(db,
+        `SELECT ${UNANSWERED_INBOUND_SQL} AS unanswered
+           FROM conversations conv WHERE conv.tenant_id=? AND conv.id=?`,
+        tenant, id);
+      if (num(unanswered?.unanswered) === 1) {
+        return fail(c, 409,
+          'Hay un mensaje de la paciente sin respuesta de una persona en este hilo. Respóndele desde aquí antes de devolverla a Inés (Inés no contesta mensajes ya guardados), o confirma que ya la atendiste fuera del panel para devolverla igual.',
+          'unanswered_message');
+      }
+    }
+  }
   const cols = await columns(db, 'conversations');
   const data: Row = {};
   if (cols.includes('ai_paused')) data.ai_paused = paused ? 1 : 0;
   if (cols.includes('status')) data.status = paused ? 'pending' : 'open';
   await updateRow(db, 'conversations', id, tenant, data);
-  await audit(c, tenant, paused ? 'conversation.pause_ai' : 'conversation.resume_ai', 'conversation', id);
+  await audit(c, tenant, paused ? 'conversation.pause_ai' : 'conversation.resume_ai', 'conversation', id,
+    forceResume ? { force: true, unanswered_override: true } : undefined);
   // «Ya atendí · devolver a Inés» (resume-ai): quita la pausa y limpia el
   // pendiente SOLO en esta conversación. Devolverla no diagnostica ni
   // valora síntomas: Inés retoma recepción/información para agendar y
@@ -2734,9 +2847,9 @@ adminRouter.post('/conversations/:id/reply', async (c) => {
   }
   await audit(c, tenant, 'conversation.reply', 'conversation', id, { channel, delivery, providerStatus: result.status });
   const freshConv = await first(db, CONV_SELECT, tenant, id).catch(() => null);
-  const waitingHuman = !!freshConv && String(freshConv.status) !== 'closed'
-    && (String(freshConv.status) === 'pending'
-      || (num(freshConv.ai_paused) === 1 && num(freshConv.unread_count) > 0));
+  // Misma definición de cola que lista/human-queue (waiting_human del
+  // SELECT), no una recalculada aquí que pueda divergir.
+  const waitingHuman = !!freshConv && num(freshConv.waiting_human) === 1;
   return c.json({
     ok: sent, sent, delivery, providerStatus: result.status,
     aiPaused: true, waitingHuman,

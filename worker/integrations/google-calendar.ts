@@ -158,6 +158,34 @@ export function isValidGoogleCalendarId(value: unknown): value is string {
     !/[\s/\\?#]/.test(value)
   );
 }
+/**
+ * Clave de identidad de un calendario: Google resuelve la
+ * capitalización al id real (freeBusy responde con la clave real), así
+ * que dos ids que solo difieren en mayúsculas son EL MISMO calendario.
+ * Pedir ambos en freeBusy dejaba el sync fail-closed para siempre: la
+ * respuesta trae una sola entrada y la segunda pedida no empareja.
+ * El alias solo existe en minúsculas: 'Primary' se normaliza a
+ * 'primary' en vez de viajar como id inventado.
+ */
+export function googleCalendarIdKey(id: string): string {
+  return id.toLowerCase();
+}
+function canonicalSpelling(id: string): string {
+  return googleCalendarIdKey(id) === 'primary' ? 'primary' : id;
+}
+function dedupeCalendarIds(ids: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids) {
+    const id = canonicalSpelling(raw);
+    const key = googleCalendarIdKey(id);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(id);
+  }
+  return out;
+}
+
 export function normalizeGoogleCalendarSelection(
   raw: unknown,
 ): GoogleCalendarSelection {
@@ -167,15 +195,73 @@ export function normalizeGoogleCalendarSelection(
     : Array.isArray(obj.busyCalendarIds)
       ? obj.busyCalendarIds
       : [];
-  const busy = [...new Set(busyRaw.filter(isValidGoogleCalendarId))].slice(
-    0,
-    MAX_BUSY_CALENDARS,
-  );
   const writeRaw = obj.write_calendar_id ?? obj.writeCalendarId;
+  const writeCalendarId = isValidGoogleCalendarId(writeRaw)
+    ? canonicalSpelling(writeRaw)
+    : 'primary';
+  let busy = dedupeCalendarIds(busyRaw.filter(isValidGoogleCalendarId));
+  // Invariante: el destino de escritura SIEMPRE bloquea. Si los
+  // espejos caen en un calendario fuera de busy, freeBusy no los ve y
+  // la agenda externa de ese calendario tampoco frena reservas. Se
+  // agrega (al frente si hay que recortar al tope) en vez de dejar la
+  // selección coja guardada en config o llegada de una config vieja.
+  if (!busy.some((id) => googleCalendarIdKey(id) === googleCalendarIdKey(writeCalendarId))) {
+    busy = busy.length < MAX_BUSY_CALENDARS
+      ? [...busy, writeCalendarId]
+      : [writeCalendarId, ...busy.slice(0, MAX_BUSY_CALENDARS - 1)];
+  }
   return {
-    busyCalendarIds: busy.length ? busy : ['primary'],
-    writeCalendarId: isValidGoogleCalendarId(writeRaw) ? writeRaw : 'primary',
+    busyCalendarIds: busy.slice(0, MAX_BUSY_CALENDARS),
+    writeCalendarId,
   };
+}
+
+/**
+ * Canonicaliza una selección contra la lista real de la cuenta:
+ * 'primary' y el id real del principal (el correo) son el mismo
+ * calendario, pero normalize (sin lista) no puede saberlo. Pedir
+ * ambos en freeBusy rompía el sync fail-closed para siempre (una sola
+ * entrada en la respuesta, dos pedidas) y cambiar la representación
+ * del destino (primary -> correo, como hacía la UI al resolver el
+ * alias) registraba el alias como destino viejo: la reconciliación
+ * creaba el espejo y luego lo borraba del "viejo", que es el mismo
+ * calendario y el mismo event id.
+ *
+ * Se elige UNA representación para el principal: la del destino
+ * vigente si ya era el principal (cero migración fantasma), si no
+ * 'primary' si la selección lo usa, si no su id real. El resto se
+ * mapea a la ortografía exacta de la lista (capitalización).
+ */
+export function canonicalizeGoogleCalendarSelection(
+  selection: GoogleCalendarSelection,
+  calendars: { id: string; primary?: boolean }[],
+  previous?: GoogleCalendarSelection | null,
+): GoogleCalendarSelection {
+  const primaryId = calendars.find((cal) => cal.primary)?.id ?? null;
+  const isPrimary = (id: string): boolean =>
+    googleCalendarIdKey(id) === 'primary' ||
+    (primaryId !== null &&
+      googleCalendarIdKey(id) === googleCalendarIdKey(primaryId));
+  const previousWrite = previous?.writeCalendarId;
+  const primaryToken =
+    previousWrite && isPrimary(previousWrite)
+      ? canonicalSpelling(previousWrite)
+      : [selection.writeCalendarId, ...selection.busyCalendarIds].some(
+            (id) => googleCalendarIdKey(id) === 'primary',
+          )
+        ? 'primary'
+        : (primaryId ?? 'primary');
+  const listedByKey = new Map(
+    calendars.map((cal) => [googleCalendarIdKey(cal.id), cal.id]),
+  );
+  const mapId = (id: string): string =>
+    isPrimary(id)
+      ? primaryToken
+      : (listedByKey.get(googleCalendarIdKey(id)) ?? canonicalSpelling(id));
+  return normalizeGoogleCalendarSelection({
+    busy_calendar_ids: selection.busyCalendarIds.map(mapId),
+    write_calendar_id: mapId(selection.writeCalendarId),
+  });
 }
 export interface GoogleCalendarSelectionState {
   selection: GoogleCalendarSelection;
@@ -186,10 +272,25 @@ const MAX_PREVIOUS_WRITE_CALENDARS = 5;
 function normalizePreviousWriteCalendarIds(
   raw: unknown,
   currentWriteCalendarId: string,
+  primaryCalendarId?: string | null,
 ): string[] {
   if (!Array.isArray(raw)) return [];
-  return [...new Set(raw.filter(isValidGoogleCalendarId))]
-    .filter((id) => id !== currentWriteCalendarId)
+  // Un "destino viejo" que es el mismo calendario que el vigente
+  // (capitalización distinta, o alias primary vs su id real cuando se
+  // conoce) jamás debe limpiarse: borraría los espejos vigentes.
+  const sameAsCurrent = (id: string): boolean => {
+    if (googleCalendarIdKey(id) === googleCalendarIdKey(currentWriteCalendarId)) {
+      return true;
+    }
+    if (!primaryCalendarId) return false;
+    const primaryKey = googleCalendarIdKey(primaryCalendarId);
+    const isPrimary = (value: string) =>
+      googleCalendarIdKey(value) === 'primary' ||
+      googleCalendarIdKey(value) === primaryKey;
+    return isPrimary(id) && isPrimary(currentWriteCalendarId);
+  };
+  return dedupeCalendarIds(raw.filter(isValidGoogleCalendarId))
+    .filter((id) => !sameAsCurrent(id))
     .slice(0, MAX_PREVIOUS_WRITE_CALENDARS);
 }
 function selectionStateFromConfigJson(
@@ -256,6 +357,7 @@ export async function saveGoogleCalendarSelection(
   tenantId: string,
   doctorId: string,
   selection: GoogleCalendarSelection,
+  options?: { primaryCalendarId?: string | null },
 ): Promise<boolean> {
   const clean = normalizeGoogleCalendarSelection({
     busy_calendar_ids: selection.busyCalendarIds,
@@ -282,14 +384,29 @@ export async function saveGoogleCalendarSelection(
       doctorId,
     );
     const previousSelection = previousState.selection;
+    // Identidad alias-aware: 'primary' y el id real del principal (si
+    // la ruta lo conoce de la lista) son el mismo calendario, igual
+    // que dos capitalizaciones. Cambiar solo la representación no es
+    // migración: no registra destino viejo (la reconciliación
+    // borraría el espejo del mismo calendario/event id) ni invalida
+    // la frescura busy.
+    const primaryCalendarId = options?.primaryCalendarId ?? null;
+    const identityKey = (id: string): string =>
+      primaryCalendarId &&
+      (googleCalendarIdKey(id) === 'primary' ||
+        googleCalendarIdKey(id) === googleCalendarIdKey(primaryCalendarId))
+        ? 'primary'
+        : googleCalendarIdKey(id);
+    const cleanBusyKeys = new Set(clean.busyCalendarIds.map(identityKey));
     const sameBusy =
       previousSelection.busyCalendarIds.length ===
         clean.busyCalendarIds.length &&
       previousSelection.busyCalendarIds.every((id) =>
-        clean.busyCalendarIds.includes(id),
+        cleanBusyKeys.has(identityKey(id)),
       );
     const writeChanged =
-      previousSelection.writeCalendarId !== clean.writeCalendarId;
+      identityKey(previousSelection.writeCalendarId) !==
+      identityKey(clean.writeCalendarId);
     const selectionChanged = writeChanged || !sameBusy;
     // Outbox de destinos viejos: el anterior se registra ANTES de
     // migrar, así un fallo a mitad lo reintenta la reconciliación del
@@ -297,11 +414,13 @@ export async function saveGoogleCalendarSelection(
     let previousWriteCalendarIds = normalizePreviousWriteCalendarIds(
       previousState.previousWriteCalendarIds,
       clean.writeCalendarId,
+      primaryCalendarId,
     );
     if (writeChanged) {
       previousWriteCalendarIds = normalizePreviousWriteCalendarIds(
         [...previousWriteCalendarIds, previousSelection.writeCalendarId],
         clean.writeCalendarId,
+        primaryCalendarId,
       );
     }
     calendars[doctorId] = {

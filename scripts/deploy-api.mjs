@@ -576,7 +576,7 @@ function validateLocal(bundlePath) {
       // manifest, offline, /manage/*, /admin*) siempre pasan por el
       // Worker; sin esto un asset taparía una ruta /api/* y la
       // cáscara dinámica DEMO/noindex por tenant nunca correría.
-      const expectedRunWorkerFirst = ["/api/*", "/", "/index.html", "/manifest.webmanifest", "/offline.html", "/offline", "/manage", "/manage/*", "/admin", "/admin/*"];
+      const expectedRunWorkerFirst = ["/api/*", "/", "/index.html", "/manifest.webmanifest", "/offline.html", "/offline", "/manage", "/manage/*", "/admin", "/admin/*", "/privacidad", "/privacidad/*", "/terminos", "/terminos/*", "/eliminar-datos", "/eliminar-datos/*"];
       if (
         Array.isArray(config.assets?.run_worker_first) &&
         config.assets.run_worker_first.length === expectedRunWorkerFirst.length &&

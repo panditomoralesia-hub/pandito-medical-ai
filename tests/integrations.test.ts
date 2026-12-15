@@ -334,7 +334,9 @@ describe('Messenger: firma X-Hub-Signature-256', () => {
         text: 'Mensaje de prueba',
         lastInboundAt: new Date(),
       });
-      expect(result.status).toBe('failed');
+      // OK sin id: pudo entregar -> unknown_maybe_sent terminal, no
+      // failed reintentable (reintentar duplicaría el mensaje).
+      expect(result.status).toBe('unknown_maybe_sent');
       expect(result.providerMessageId).toBeUndefined();
       expect(result.detail).toContain('sin message_id');
     }

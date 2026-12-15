@@ -1,0 +1,182 @@
+/**
+ * Landing pública de marca de Recepcion Medica (recepcionmedica.com y
+ * www). HTML estático servido por el Worker, sin JS ni datos de tenant:
+ * es la homepage que Google/Meta revisan para verificar la marca, así
+ * que nombra la app, explica para qué sirve y enlaza privacidad,
+ * términos y eliminación de datos. Solo responde en host de marca;
+ * en consultorio/app/demo pasa de largo y manda la superficie de cada
+ * host (worker/index.ts).
+ */
+import { Hono, type Context } from 'hono';
+import type { Env } from '../lib/types';
+import { resolveTenantHost } from '../lib/tenant-host';
+
+const CONTACT_EMAIL = 'panditomoralesia@gmail.com';
+
+export const BRAND_HTML = `<!doctype html>
+<html lang="es-MX">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Recepcion Medica es la secretaria con inteligencia artificial para consultorios: atiende por Messenger, agenda citas, envía confirmaciones y recordatorios por correo y sincroniza la agenda con Google Calendar.">
+<meta name="referrer" content="no-referrer">
+<link rel="canonical" href="https://recepcionmedica.com/">
+<title>Recepcion Medica · Secretaria IA para consultorios</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:Georgia,'Times New Roman',serif;color:#2b2320;background:#fdfaf7;margin:0;line-height:1.6}
+header,main,footer{max-width:880px;margin:0 auto;padding:0 1.25rem}
+header{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding-top:1.5rem}
+.logo{font-size:1.35rem;font-weight:700;letter-spacing:.02em;color:#2b2320;text-decoration:none}
+.logo span{color:#a55e6a}
+nav a{margin-left:1rem;color:#8a4b58;text-decoration:none;font-size:.98rem}
+nav a:hover{text-decoration:underline}
+.hero{padding:3.5rem 0 2rem;text-align:left}
+.eyebrow{text-transform:uppercase;letter-spacing:.18em;font-size:.8rem;color:#a55e6a;margin:0 0 .75rem}
+h1{font-size:clamp(2.1rem,6vw,3.4rem);line-height:1.12;margin:0 0 1rem;font-weight:600}
+.lead{font-size:1.18rem;color:#5b4a44;max-width:42rem;margin:0 0 1.75rem}
+.cta{display:flex;flex-wrap:wrap;gap:.75rem;margin-bottom:1rem}
+.btn{display:inline-block;padding:.85rem 1.5rem;border-radius:999px;background:#a55e6a;color:#fff;text-decoration:none;font-size:1.02rem}
+.btn.secondary{background:transparent;color:#8a4b58;border:1px solid #d9a7a0}
+.note{color:#7a655e;font-size:.95rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:1rem;padding:2rem 0}
+.card{background:#fff;border:1px solid #eadfd8;border-radius:16px;padding:1.4rem}
+.card h2{font-size:1.2rem;margin:0 0 .5rem}
+.card p{margin:0;color:#5b4a44}
+section.wide{padding:1rem 0 2rem}
+section.wide h2{font-size:1.6rem;margin:0 0 .75rem}
+section.wide p{color:#5b4a44;max-width:44rem}
+footer{border-top:1px solid #eadfd8;padding-top:1.5rem;padding-bottom:2.5rem;color:#7a655e;font-size:.95rem}
+footer a{color:#8a4b58;margin-right:1rem}
+@media (max-width:560px){nav a{margin-left:.6rem;font-size:.92rem}.hero{padding-top:2.25rem}}
+</style>
+</head>
+<body>
+<header>
+<a class="logo" href="/">Recepcion <span>Medica</span></a>
+<nav>
+<a href="#como-funciona">Cómo funciona</a>
+<a href="/privacidad">Privacidad</a>
+<a href="mailto:${CONTACT_EMAIL}">Contacto</a>
+</nav>
+</header>
+<main>
+<div class="hero">
+<p class="eyebrow">Recepcion Medica</p>
+<h1>La secretaria con inteligencia artificial para tu consultorio</h1>
+<p class="lead"><strong>Recepcion Medica</strong> atiende a tus pacientes por
+Facebook Messenger, les ofrece horarios reales de tu agenda, reserva la cita
+y les manda la confirmación y los recordatorios por correo y Messenger.
+Tu consultorio deja de perder pacientes por no contestar a tiempo.</p>
+<div class="cta">
+<a class="btn" href="mailto:${CONTACT_EMAIL}?subject=Quiero%20Recepcion%20Medica%20para%20mi%20consultorio">Quiero Recepcion Medica</a>
+<a class="btn secondary" href="https://ginecologia.recepcionmedica.com/">Ver la página de un consultorio</a>
+</div>
+<p class="note">Escríbenos a <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>
+y te contamos cómo se activa en tu consultorio.</p>
+</div>
+
+<div class="grid" id="como-funciona">
+<div class="card">
+<h2>💬 Atiende por Messenger</h2>
+<p>La asistente de Recepcion Medica responde en la página de Facebook de tu
+consultorio con trato amable y de usted: informa servicios y precios que tú
+defines, y pasa la conversación a una persona cuando hace falta. No
+diagnostica ni atiende urgencias.</p>
+</div>
+<div class="card">
+<h2>🗓️ Agenda sin empalmes</h2>
+<p>Ofrece solo horarios disponibles de tu agenda real y reserva con
+protección contra doble cita. Pide nombre completo, teléfono y correo antes
+de confirmar, y guarda todo en el panel de tu consultorio.</p>
+</div>
+<div class="card">
+<h2>📧 Confirmación y recordatorios</h2>
+<p>Cada cita se confirma por correo y Messenger, con recordatorios 24 horas
+y 2 horas antes, para que tus pacientes no falten ni lleguen sin los
+requisitos de su estudio.</p>
+</div>
+<div class="card">
+<h2>🔗 Google Calendar espejo</h2>
+<p>Si conectas tu Google Calendar, Recepcion Medica consulta tus horarios
+ocupados para no ofrecerlos y copia cada cita nueva a tu calendario.
+Solo con tu autorización, y puedes desconectarlo cuando quieras.</p>
+</div>
+<div class="card">
+<h2>🖥️ Panel para tu consultorio</h2>
+<p>Agenda, conversaciones, pacientes, servicios y horarios en un panel
+privado, instalable en el celular como app. Cada consultorio ve solo sus
+propios datos.</p>
+</div>
+<div class="card">
+<h2>🌐 Página pública de reservas</h2>
+<p>Tu consultorio tiene su propia página para que las pacientes vean
+servicios, horarios y reserven en línea, con la misma agenda que atiende
+por Messenger.</p>
+</div>
+</div>
+
+<section class="wide">
+<h2>Cómo usa Recepcion Medica tu Google Calendar</h2>
+<p>Solo si tú conectas tu cuenta de Google desde el panel. Recepcion Medica
+pide tres permisos de calendario: ver la lista de tus calendarios para que
+elijas cuáles bloquean horarios (<em>calendar.calendarlist.readonly</em>),
+consultar intervalos ocupado/libre sin leer títulos de tus eventos
+(<em>calendar.freebusy</em>) y crear, actualizar o cancelar el evento espejo
+de las citas que se agendan en la plataforma (<em>calendar.events</em>).
+Esos datos se usan únicamente para operar tu agenda: no se venden, no se
+usan para publicidad y puedes revocar el acceso en cualquier momento desde
+tu cuenta de Google o desconectando el calendario en el panel. El detalle
+completo está en nuestro <a href="/privacidad">aviso de privacidad</a>.</p>
+</section>
+
+<section class="wide">
+<h2>¿Para quién es Recepcion Medica?</h2>
+<p>Para consultorios que reciben pacientes por Facebook y pierden citas
+porque nadie contesta a tiempo: ginecología, odontología, psicología,
+nutrición, fisioterapia y demás especialidades que agendan por horario.
+Recepcion Medica no es un servicio médico ni un expediente clínico: es la
+recepción que atiende, agenda y recuerda.</p>
+<p><a class="btn" href="mailto:${CONTACT_EMAIL}?subject=Quiero%20Recepcion%20Medica%20para%20mi%20consultorio">Hablar con Recepcion Medica</a></p>
+</section>
+</main>
+<footer>
+<p><strong>Recepcion Medica</strong> · Secretaria IA para consultorios ·
+<a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a></p>
+<p><a href="/privacidad">Aviso de privacidad</a>
+<a href="/terminos">Términos del servicio</a>
+<a href="/eliminar-datos">Eliminar mis datos</a></p>
+</footer>
+</body>
+</html>`;
+
+export const brandRouter = new Hono<{ Bindings: Env }>();
+
+async function serveBrand(
+  c: Context<{ Bindings: Env }>,
+  next: () => Promise<void>,
+): Promise<Response | void> {
+  let hostname = '';
+  try {
+    hostname = new URL(c.req.url).hostname;
+  } catch {
+    hostname = '';
+  }
+  if (resolveTenantHost(hostname).kind !== 'brand') return next();
+  c.header('Content-Type', 'text/html; charset=utf-8');
+  c.header('Cache-Control', 'public, max-age=300');
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header(
+    'Content-Security-Policy',
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; " +
+      "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  );
+  c.header('X-Frame-Options', 'DENY');
+  c.header('Referrer-Policy', 'no-referrer');
+  c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+  return c.body(BRAND_HTML);
+}
+
+brandRouter.get('/', serveBrand);
+brandRouter.get('/index.html', serveBrand);

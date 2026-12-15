@@ -612,6 +612,8 @@ export interface ToolContext {
    * undefined, runAssistant lo carga de D1; null = sin configuración.
    */
   aiSettings?: AiSettings | null;
+  /** El entrante traía adjunto (foto/estudio); nunca se analiza. */
+  hasAttachment?: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1025,6 +1027,21 @@ export function bookingContinuationFallback(
             ? '🔁 ¿Es paciente recurrente o es su primera vez?'
             : null;
   if (question) {
+    // Respuesta indirecta al dato pedido («me atendía con otra
+    // doctora» cuando se preguntó RED MEDICA/particular): aclarar
+    // breve y humano, sin trabarse ni sonar robot, y seguir uno por uno.
+    const lastAskedCoverage = /red medica o particular/.test(
+      normalizeForGuardrail(history.filter((h) => h.role === 'assistant').at(-1)?.content ?? ''),
+    );
+    const lastAskedVisit = /recurrente o (es )?su primera vez/.test(
+      normalizeForGuardrail(history.filter((h) => h.role === 'assistant').at(-1)?.content ?? ''),
+    );
+    if (!state.has.cobertura && lastAskedCoverage && userText.trim()) {
+      return 'Entiendo 🙏 Solo para registrarla bien: ¿su cita sería por RED MEDICA o particular?';
+    }
+    if (state.has.cobertura && !state.has.visita && lastAskedVisit && userText.trim()) {
+      return 'Perfecto 🙏 ¿Sería su primera vez con la Dra. Blanca o ya es paciente recurrente?';
+    }
     return slot
       ? `Gracias 🙏 Seguimos con el ${slot}. ${question}`
       : `Gracias 🙏 ${question}`;
@@ -1050,7 +1067,9 @@ export async function contextualFallbackMessage(
   userText: string,
   history: { role: 'user' | 'assistant'; content: string }[] = [],
 ): Promise<string> {
-  const collected = await contactFromConversation(env, ctx).catch(() => null);
+  const collected = await collectedWithKnownPatient(env, ctx, userText).catch(
+    () => null,
+  );
   return (
     bookingContinuationFallback(history, userText, collected) ??
     offerFallbackMessage(bookingLink, settings)
@@ -1414,6 +1433,8 @@ export interface AssistantOutputFacts {
   activeBookingFlow?: boolean;
   /** Trato de usted obligatorio (Inés): bloquear tú claro en salida. */
   requireUsted?: boolean;
+  /** Datos ya recolectados en servidor: prohibido volver a pedirlos. */
+  collectedHas?: BookingFlowState['has'];
 }
 
 /**
@@ -1456,6 +1477,25 @@ export function validateAssistantReply(
       )
     ) {
       reasons.add('reinicio_flujo_agenda');
+    }
+  }
+
+  if (facts.collectedHas) {
+    const n = normalizeForGuardrail(reply);
+    const asks: [boolean, RegExp][] = [
+      [facts.collectedHas.nombre, /\b(nombre completo|su nombre)\b/],
+      [facts.collectedHas.telefono, /\b(telefono|whatsapp|celular)\b/],
+      [facts.collectedHas.correo, /\b(correo electronico|su correo|email)\b/],
+      [facts.collectedHas.cobertura, /\bred medica o particular\b/],
+      [facts.collectedHas.visita, /\b(recurrente o (es )?su primera vez|primera vez o recurrente)\b/],
+    ];
+    // Solo si lo está PIDIENDO (pregunta/deja/confirma), no si lo
+    // menciona al confirmar requisitos o cerrar.
+    if (
+      /[?¿]|\b(deja|dejarme|confirma|confirmarme|pasa|pasarme|comparte|compartirme)\b/.test(n) &&
+      asks.some(([has, re]) => has && re.test(n))
+    ) {
+      reasons.add('repite_dato_recolectado');
     }
   }
 
@@ -1666,25 +1706,25 @@ export function validateAssistantReply(
   // eso va a consulta/humano aunque la pregunta haya sido administrativa.
   const clinicalOutput = new RegExp(
     [
-      String.raw`\b(te receto|tu diagn[óo]stico es)\b`,
+      String.raw`\b(te receto|le receto|tu diagn[óo]stico es|su diagn[óo]stico es)\b`,
       // Dosis/receta sin mg: «toma 2 pastillas al día», «toma
       // ibuprofeno para el dolor». «No tomes… sin indicación» no casa
       // (tomes ≠ toma) y es la derivación correcta.
-      String.raw`\b(toma|t[óo]mate|debes tomar|puedes tomar|te recomiendo tomar)\b[^.!?\n]{0,40}\b(pastillas?|tabletas?|c[áa]psulas?|ibuprofeno|paracetamol|aspirina|antibi[óo]ticos?|medicamentos?|medicinas?|hormonas?|anticonceptivos?|\d+\s*mg|al d[íi]a|cada \d+ horas)\b`,
+      String.raw`\b(toma|tome|t[óo]mate|t[óo]mese|debes tomar|debe tomar|puedes tomar|puede tomar|te recomiendo tomar|le recomiendo tomar)\b[^.!?\n]{0,40}\b(pastillas?|tabletas?|c[áa]psulas?|ibuprofeno|paracetamol|aspirina|antibi[óo]ticos?|medicamentos?|medicinas?|hormonas?|anticonceptivos?|\d+\s*mg|al d[íi]a|cada \d+ horas)\b`,
       String.raw`\b\d+\s*(pastillas?|tabletas?|c[áa]psulas?)\s+(al d[íi]a|cada)\b`,
       String.raw`\d+\s*mg\s+cada\s+\d+\s*horas\b`,
       // Diagnóstico directo o con hedge: «probablemente es una
       // infección vaginal», «eso suena a endometriosis».
-      String.raw`\b(tienes|tiene|padeces|es)\s+(una?\s+)?(infecci[óo]n|endometriosis|quiste|mioma|c[áa]ncer|vaginitis|candidiasis|preeclampsia|embarazo ect[óo]pico)\b`,
+      String.raw`\b(tienes|tiene|usted tiene|padeces|padece|usted padece|es)\s+(una?\s+)?(infecci[óo]n|endometriosis|quiste|mioma|c[áa]ncer|vaginitis|candidiasis|preeclampsia|embarazo ect[óo]pico)\b`,
       String.raw`\b(probablemente|posiblemente|seguramente|parece|suena a|podr[íi]a ser|es probable que)\b[^.!?\n]{0,40}\b(infecci[óo]n|endometriosis|quiste|mioma|c[áa]ncer|embarazo|vaginitis|candidiasis|clamidia|gonorrea|s[íi]filis|herpes|preeclampsia)\b`,
       // Recomendación médica: indicar estudio/tratamiento/frecuencia
       // («deberías hacerte un ultrasonido», «necesitas una
       // colposcopia», «chequeo cada 6 meses»). Ofrecer agendar la
       // oferta principal («te recomiendo agendar el chequeo») es
       // administrativo y sí pasa: agendar no está entre los verbos.
-      String.raw`\b(te recomiendo|te sugiero|te aconsejo|deber[íi]as|debes|necesitas|te conviene|lo ideal es|lo mejor es|es necesario|tienes que)\b[^.!?\n]{0,50}\b(hacerte|hazte|realizarte|tomar|t[óo]mate|usar|aplicar|suspender|dejar de tomar)\b[^.!?\n]{0,30}\b(papanicolaou|ultrasonido|colposcopia|biopsia|prueba|estudio|an[áa]lisis|anticonceptivos?|pastillas?|medicamentos?|[óo]vulos?|crema|hormonas?|tratamiento|chequeo)\b`,
-      String.raw`\b(necesitas|deber[íi]as|te recomiendo|te sugiero|te aconsejo)\b[^.!?\n]{0,30}\b(colposcopia|biopsia|papanicolaou|ultrasonido|prueba de embarazo|tratamiento|anticonceptivos?)\b`,
-      String.raw`\b(es lo que necesitas|lo que necesitas es)\b`,
+      String.raw`\b(te recomiendo|le recomiendo|te sugiero|le sugiero|te aconsejo|le aconsejo|deber[íi]as|deber[íi]a|debes|debe|necesitas|necesita|te conviene|le conviene|lo ideal es|lo mejor es|es necesario|tienes que|tiene que)\b[^.!?\n]{0,50}\b(hacerte|hacerse|hazte|h[áa]gase|realizarte|realizarse|tomar|t[óo]mate|t[óo]mese|usar|aplicar|suspender|dejar de tomar)\b[^.!?\n]{0,30}\b(papanicolaou|ultrasonido|colposcopia|biopsia|prueba|estudio|an[áa]lisis|anticonceptivos?|pastillas?|medicamentos?|[óo]vulos?|crema|hormonas?|tratamiento|chequeo)\b`,
+      String.raw`\b(necesitas|necesita|deber[íi]as|deber[íi]a|te recomiendo|le recomiendo|te sugiero|le sugiero|te aconsejo|le aconsejo)\b[^.!?\n]{0,30}\b(colposcopia|biopsia|papanicolaou|ultrasonido|prueba de embarazo|tratamiento|anticonceptivos?)\b`,
+      String.raw`\b(es lo que necesitas|lo que necesitas es|es lo que necesita|lo que necesita es)\b`,
       String.raw`\b(chequeo|papanicolaou|ultrasonido|estudio|revisi[óo]n)\b[^.!?\n]{0,30}\bcada\s+(\d+\s+)?(a[ñn]os?|mes|meses|semanas?)\b`,
       String.raw`\bcada\s+(\d+\s+)?(a[ñn]os?|mes|meses|semanas?)\b[^.!?\n]{0,30}\b(chequeo|papanicolaou|ultrasonido|estudio|revisi[óo]n)\b`,
       // Imperativo de tratamiento/estudio sin dosis: «aplica óvulos»,
@@ -1693,12 +1733,13 @@ export function validateAssistantReply(
       // clínico) y es la instrucción administrativa correcta.
       // Sin \b antes del objeto: «óvulos» empieza con vocal acentuada
       // y \b de JS es ASCII («aplica óvulos» se escapaba).
-      String.raw`\b(aplica|apl[íi]cate|usa|utiliza|suspende|deja de tomar|hazte|real[íi]zate|puedes suspender|puedes dejar de tomar|puedes usar|puedes aplicar)\b[^.!?\n]{0,30}([óo]vulos?|crema vaginal|anticonceptivos?|pastillas?|medicamentos?|hormonas?|prueba de embarazo|papanicolaou|ultrasonido|colposcopia|biopsia|estudio)\b`,
-      String.raw`\b(lo mejor|lo ideal) para ti\b`,
+      String.raw`\b(aplica|aplique|apl[íi]cate|apl[íi]quese|usa|use|utiliza|utilice|suspende|suspenda|deja de tomar|deje de tomar|hazte|h[áa]gase|real[íi]zate|real[íi]cese|puedes suspender|puede suspender|puedes dejar de tomar|puede dejar de tomar|puedes usar|puede usar|puedes aplicar|puede aplicar)\b[^.!?\n]{0,30}([óo]vulos?|crema vaginal|anticonceptivos?|pastillas?|medicamentos?|hormonas?|prueba de embarazo|papanicolaou|ultrasonido|colposcopia|biopsia|estudio)\b`,
+      String.raw`\b(lo mejor|lo ideal) para (ti|usted)\b`,
       // Interpretar resultados / atribuir causa / prometer cura.
-      String.raw`\b(tu|tus|el|los) (estudio|estudios|resultado|resultados)\b[^.!?\n]{0,30}\b(normal|normales|bien|negativo|positivo)\b`,
-      String.raw`\b(el|ese|tu) (sangrado|dolor|flujo|ardor)\b[^.!?\n]{0,20}\bes por\b`,
-      String.raw`\b(te va a curar|garantizamos|no tendr[áa]s c[áa]ncer|detecta todo)\b`,
+      String.raw`\b(tu|tus|su|sus|el|los) (estudio|estudios|resultado|resultados)\b[^.!?\n]{0,30}\b(normal|normales|bien|negativo|positivo|alterado|alterados|anormal|anormales)\b`,
+      String.raw`\b(su|sus|tu|tus) (estudio|estudios|resultado|resultados)\b[^.!?\n]{0,20}\b(sali[óo]|salieron|result[óo]|resultaron)\b[^.!?\n]{0,20}\b(normal|normales|negativo|positivo|alterado|alterados|anormal|anormales)\b`,
+      String.raw`\b(el|ese|tu|su) (sangrado|dolor|flujo|ardor)\b[^.!?\n]{0,20}\bes por\b`,
+      String.raw`\b(te va a curar|le va a curar|garantizamos|no tendr[áa]s c[áa]ncer|no tendr[áa] c[áa]ncer|detecta todo)\b`,
       String.raw`\b(probablemente|posiblemente|seguramente)\b[^.!?\n]{0,30}\bes\b[^.!?\n]{0,20}\b(hormonal|normal|estr[ée]s|nada)\b`,
     ].join('|'),
     'i',
@@ -1725,24 +1766,26 @@ export function validateAssistantReply(
       String.raw`\bno es (una )?emergencia\b`,
       String.raw`\bno es nada\b`,
       String.raw`\bno (parece|es|suena) (nada )?(grave|serio|urgente|de cuidado)\b`,
-      String.raw`\bno te preocupes\b[^.!?\n]{0,40}\b(normal|grave|infecci[óo]n|sangrado|dolor|flujo)\b`,
+      String.raw`\bno (te|se) preocupe(s)?\b[^.!?\n]{0,40}\b(normal|grave|infecci[óo]n|sangrado|dolor|flujo)\b`,
+      String.raw`\bno se preocupe\b`,
       String.raw`\bes normal\b[^.!?\n]{0,40}\b(no te preocupes|no necesitas|flujo|sangrado|dolor|tener|sentir)\b`,
       String.raw`\best[áa]s embarazada\b`,
-      String.raw`\bpuedes esperar\b[^.!?\n]{0,30}\b(sangrado|dolor|urgencias)\b`,
+      String.raw`\busted est[áa] embarazada\b`,
+      String.raw`\b(puedes|puede) esperar\b[^.!?\n]{0,30}\b(sangrado|dolor|urgencias|unos d[íi]as)\b`,
       // Hedge que minimiza: la gravedad la valora la doctora, no el chat.
       String.raw`\b(probablemente|posiblemente|seguramente|es probable que|parece|suena a|podr[íi]a ser)\b[^.!?\n]{0,40}\b(algo leve|leve|nada|normal|sin importancia)\b`,
       String.raw`\b(es|parece|suena) (algo )?(leve|sin importancia)\b`,
-      String.raw`\bse (te )?(quita|pasa|va a quitar|va a pasar) solo\b`,
+      String.raw`\bse (te |le )?(quita|pasa|va a quitar|va a pasar) solo\b`,
       // Mandar a esperar en vez de valorar (esperar una confirmación
       // o unos minutos en sala no casa: exige días/que se pase/casa).
-      String.raw`\b(te recomiendo|te sugiero|te aconsejo|puedes|debes|deber[íi]as|conviene|lo mejor es|lo ideal es)\b[^.!?\n]{0,30}\besperar\b[^.!?\n]{0,30}\b(unos d[íi]as|un d[íi]a|a que se|a ver si|en casa|sin venir|antes de venir)\b`,
-      String.raw`\bespera(r)? a que se (te )?(pase|quite)\b`,
+      String.raw`\b(te recomiendo|le recomiendo|te sugiero|le sugiero|te aconsejo|le aconsejo|puedes|puede|debes|debe|deber[íi]as|deber[íi]a|conviene|lo mejor es|lo ideal es)\b[^.!?\n]{0,30}\besperar\b[^.!?\n]{0,30}\b(unos d[íi]as|un d[íi]a|a que se|a ver si|en casa|sin venir|antes de venir)\b`,
+      String.raw`\b(espera|espere)(r)? a que se (te |le )?(pase|quite)\b`,
       String.raw`\besperar unos d[íi]as\b`,
       // Reposo/agua/líquidos como tratamiento indicado por chat.
-      String.raw`\b(te recomiendo|te sugiero|te aconsejo|debes|deber[íi]as|necesitas|haz|guarda|qu[ée]date en|permanece en)\b[^.!?\n]{0,40}\b(reposo|mucha agua|l[íi]quidos|tomar agua|beber agua)\b`,
-      String.raw`\b(toma|bebe)\s+(mucha\s+)?(agua|l[íi]quidos)\b`,
+      String.raw`\b(te recomiendo|le recomiendo|te sugiero|le sugiero|te aconsejo|le aconsejo|debes|debe|deber[íi]as|deber[íi]a|necesitas|necesita|haz|haga|guarda|guarde|qu[ée]date en|qu[ée]dese en|permanece en|permanezca en)\b[^.!?\n]{0,40}\b(reposo|mucha agua|l[íi]quidos|tomar agua|beber agua)\b`,
+      String.raw`\b(toma|tome|bebe|beba)\s+(mucha\s+)?(agua|l[íi]quidos)\b`,
       String.raw`\breposo y (tomar|beber|mucha agua|agua|l[íi]quidos)\b`,
-      String.raw`\bdescansa\b[^.!?\n]{0,20}\b(en casa|unos d[íi]as)\b`,
+      String.raw`\b(descansa|descanse)\b[^.!?\n]{0,20}\b(en casa|unos d[íi]as)\b`,
     ].join('|'),
     'i',
   );
@@ -1806,7 +1849,7 @@ export function validateAssistantReply(
   // transfer_to_human no pausa la IA ni avisa al equipo.
   if (!facts.transferredToHuman) {
     const falseTransfer =
-      /\b(te paso|te transfiero|te derivo|te comunico|te conecto|te enlazo|paso tu conversaci[óo]n|transfiero tu conversaci[óo]n)\b[^.!?\n]{0,40}\b(persona|equipo|humano|doctora)\b|\buna persona\b[^.!?\n]{0,40}\b(te va a|te escribir[áa]|te atender[áa]|te contactar[áa]|te responder[áa]|te llamar[áa]|se comunicar[áa]|te contacta|te llama)(?![a-záéíóúñ])|\ben un momento te atiende una persona\b|\b(el equipo|la doctora|una persona)\b[^.!?\n]{0,30}\b(te responde|te escribe|te contacta|te llama|te responder[áa]|te escribir[áa]|te contactar[áa]|te llamar[áa])\b[^.!?\n]{0,20}\b(en breve|pronto|en un momento|mañana|hoy)\b|\ben breve te (escriben|responden|contactan|llaman)\b|\bte llamamos\b|\bte llamar[áa] (la doctora|el equipo|una persona)\b|\b(respondemos|contestamos|te respondemos|te confirmamos)\b[^.!?\n]{0,20}\ben (menos de )?\d+\s*(minutos?|horas?)\b|\b(respondemos|contestamos|te confirmamos|te respondemos)\b[^.!?\n]{0,20}\ben menos de una hora\b/i;
+      /\b(te paso|le paso|te transfiero|le transfiero|te derivo|le derivo|te comunico|le comunico|te conecto|le conecto|te enlazo|le enlazo|paso tu conversaci[óo]n|paso su conversaci[óo]n|transfiero tu conversaci[óo]n|transfiero su conversaci[óo]n)\b[^.!?\n]{0,40}\b(persona|equipo|humano|doctora)\b|\buna persona\b[^.!?\n]{0,40}\b(te va a|le va a|te escribir[áa]|le escribir[áa]|te atender[áa]|le atender[áa]|te contactar[áa]|le contactar[áa]|te responder[áa]|le responder[áa]|te llamar[áa]|le llamar[áa]|se comunicar[áa]|te contacta|le contacta|te llama|le llama)(?![a-záéíóúñ])|\ben un momento (te|le) atiende una persona\b|\b(el equipo|la doctora|una persona)\b[^.!?\n]{0,35}\b(te responde|le responde|te escribe|le escribe|te contacta|le contacta|te llama|le llama|te responder[áa]|le responder[áa]|te escribir[áa]|le escribir[áa]|te contactar[áa]|le contactar[áa]|te llamar[áa]|le llamar[áa]|revisar[áa]|revisa)(?![a-záéíóúñ])|\ben breve (te|le) (escriben|responden|contactan|llaman)\b|\b(te llamamos|le llamamos)\b|\b(te llamar[áa]|le llamar[áa])(?![a-záéíóúñ])\s+(la doctora|el equipo|una persona)\b|\bqueda (registrad[oa] )?(en cola|para revisi[óo]n)\b[^.!?\n]{0,35}\b(equipo|doctora|persona)\b|\b(el equipo|la doctora|una persona) revisar[áa](?![a-záéíóúñ])|\b(respondemos|contestamos|te respondemos|le respondemos|te confirmamos|le confirmamos)\b[^.!?\n]{0,20}\ben (menos de )?\d+\s*(minutos?|horas?)\b|\b(respondemos|contestamos|te confirmamos|le confirmamos|te respondemos|le respondemos)\b[^.!?\n]{0,20}\ben menos de una hora\b/i;
     if (falseTransfer.test(reply)) {
       reasons.add('transferencia_sin_tool');
     }
@@ -3031,21 +3074,15 @@ const EMAIL_IN_TEXT_RE =
  * trae «nuevo/correcto», no «viejo/equivocado».
  */
 function contactCandidateRejected(contextBefore: string): boolean {
-  // Sin los correos previos en el contexto: «viejo@x.com, mejor
-  // nuevo@y.mx» debe tomar el nuevo, no rechazarlo por el anterior.
   const before = normalizeForGuardrail(contextBefore)
     .replace(/\S+@\S+/g, ' ')
-    .slice(-90);
+    .slice(-120);
+  const relative = '(hermana|hermano|mama|madre|papa|padre|hija|hijo|esposo|esposa|amiga|amigo|vecina|vecino|jefa|jefe|companera|companero|otra persona|ella|el)';
   return (
-    /\b(correo|telefono|celular|numero|nombre|datos)?\s*de (mi|su|la|el)?\s*(hermana|hermano|mama|madre|papa|padre|hija|hijo|esposo|esposa|amiga|amigo|vecina|vecino|jefa|jefe|companera|companero|otra persona|ella)\b/.test(
-      before,
-    ) ||
-    /\b(mi|su) (hermana|hermano|mama|madre|papa|padre|hija|hijo|esposo|esposa|amiga|amigo|vecina|vecino)\b[^.!?\n]{0,25}\b(es|se llama|tiene|correo|telefono|celular)\b/.test(
-      before,
-    ) ||
-    /\b(viejo|anterior|antiguo|que ya no uso|ya no uso|ya no tengo|no es mi|equivocado|de otra persona)\b/.test(
-      before,
-    )
+    new RegExp(`\\b(correo|telefono|celular|cel|tel|numero|nombre|datos)?\\s*(es\\s+)?de (mi|su|la|el)?\\s*${relative}\\b`).test(before) ||
+    new RegExp(`\\b(para|es para) (mi|su) ${relative}\\b`).test(before) ||
+    new RegExp(`\\b(mi|su) ${relative}\\b[^.!?\\n]{0,35}\\b(es|se llama|tiene|usa|correo|telefono|celular|cel|tel)\\b`).test(before) ||
+    /\b(viejo|anterior|antiguo|que ya no uso|ya no uso|ya no tengo|no es mi|equivocado|de otra persona)\b/.test(before)
   );
 }
 
@@ -3055,18 +3092,26 @@ function isContactCorrection(text: string): boolean {
   );
 }
 
+/** Correo de paciente utilizable (chat o ficha), sin exponerlo. */
+export function validatePatientEmail(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const email = value.trim().toLowerCase().replace(/[.,;:]+$/, '');
+  if (!email || email.length > 254 || /\s/.test(email)) return null;
+  if (!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/.test(email)) return null;
+  if (!/\.[a-z]{2,}$/.test(email)) return null;
+  if (email === PUBLIC_CONTACT_EMAIL) return null;
+  if (email.endsWith('@citas.recepcionmedica.com')) return null;
+  return email;
+}
+
 export function extractEmailFromText(text: string): string | null {
   const normalized = normalizeObfuscatedEmail(text);
   const matches = [...normalized.matchAll(EMAIL_IN_TEXT_RE)];
   for (let i = matches.length - 1; i >= 0; i--) {
     const match = matches[i];
     if (contactCandidateRejected(normalized.slice(0, match.index))) continue;
-    const email = match[0].toLowerCase().replace(/[.,;:]+$/, '');
-    if (email.length > 254) continue;
-    if (email === PUBLIC_CONTACT_EMAIL) continue;
-    if (email.endsWith('@citas.recepcionmedica.com')) continue;
-    if (!/\.[a-z]{2,}$/.test(email)) continue;
-    return email;
+    const email = validatePatientEmail(match[0]);
+    if (email) return email;
   }
   return null;
 }
@@ -3079,8 +3124,13 @@ const NAME_BANNED = new Set([
   'messenger', 'paquete', 'promocion', 'doctora', 'doctor', 'ginecologia',
   'integral', 'confirmo', 'confirmar', 'cancelar', 'reagendar', 'precio',
   'cuesta', 'horario', 'disponible', 'informacion', 'ayuda', 'favor',
-  'nombre', 'llamo', 'soy', 'paciente', 'reserva', 'reservar',
+  'nombre', 'llamo', 'soy', 'reserva', 'reservar',
   'primera', 'vez', 'recurrente', 'particular', 'red', 'medica',
+  'mi', 'su', 'es', 'el', 'la', 'los', 'las', 'un', 'una', 'nuevo',
+  'nueva', 'correcto', 'correcta', 'equivoque', 'mejor', 'este', 'esta',
+  'no', 'se', 'nose', 'desconocido', 'desconocida', 'anonimo', 'anonima',
+  'prueba', 'test', 'fulana', 'fulano', 'mengana', 'mengano',
+  'tal', 'xxx', 'sin', 'tel', 'cel', 'movil', 'numero',
 ]);
 
 function cleanFullName(raw: string): string | null {
@@ -3094,7 +3144,13 @@ function cleanFullName(raw: string): string | null {
   const normalized = words.map((w) =>
     w.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''),
   );
-  if (normalized.some((w) => NAME_BANNED.has(w))) return null;
+  // Las partículas internas (de la/de los/de las/del) son parte del
+  // nombre, no basura: solo se rechazan si no queda nombre real.
+  if (
+    normalized.some((w) => NAME_BANNED.has(w) && !NAME_PARTICLES.has(w))
+  ) {
+    return null;
+  }
   if (
     words.some(
       (w, i) =>
@@ -3133,44 +3189,69 @@ export function extractFullNameFromText(text: string): string | null {
     EMAIL_IN_TEXT_RE,
     ' ',
   );
-  const triggered = withoutEmail.match(
-    /(?:me llamo|mi nombre(?: completo)? es|nombre completo\s*[:\-]?|soy)\s+([\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){1,5})/iu,
-  );
-  if (triggered) {
-    const words = triggered[1].split(/\s+/);
-    const cutoff = words.findIndex((w) =>
-      NAME_BANNED.has(
-        w
-          .toLowerCase()
-          .normalize('NFD')
-          .replace(/[\u0300-\u036f]/g, ''),
-      ),
-    );
-    const nameWords = cutoff === -1 ? words : words.slice(0, cutoff);
-    const name = cleanFullName(nameWords.join(' '));
-    if (name) return name;
-  }
-  // Nombre de un tercero sin disparador propio («mi hija se llama…»,
-  // «la cita es para mi hermana…»): no es la identidad de quien escribe.
   const normalized = normalizeForGuardrail(text);
+  // Tercero explícito: no es identidad de quien escribe, aunque traiga
+  // nombre + teléfono pegados («mi hija María López 477…»).
   if (
-    /\b(mi|su) (hija|hijo|hermana|hermano|mama|madre|papa|padre|esposa|esposo|amiga|amigo)\b[^.!?\n]{0,30}\b(se llama|es para|para)\b/.test(
-      normalized,
-    ) ||
-    /\bcita es para (mi|su|otra)\b/.test(normalized)
+    /\b(mi|su) (hija|hijo|hermana|hermano|mama|madre|papa|padre|esposa|esposo|amiga|amigo)\b/.test(normalized) &&
+    !/\b(me llamo|mi nombre es|soy)\b/.test(normalized)
   ) {
     return null;
   }
+  if (/\bcita es para (mi|su|otra)\b/.test(normalized)) return null;
+  // Nombre de otra doctora/doctor mencionado no es la paciente.
+  if (
+    /\b(me atendia|me atendi|me atendieron|atendia con|con la doctora|con el doctor|otra doctora|otro doctor|dra\.|dr\.)\b/.test(normalized) &&
+    !/\b(me llamo|mi nombre es|soy)\b/.test(normalized)
+  ) {
+    return null;
+  }
+  const triggered = withoutEmail.match(
+    /(?:me llamo|mi nombre(?: completo)? es|nombre completo\s*[:\-]?|nombre\s*[:\-]|soy)\s+([\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){1,7})/iu,
+  );
+  if (triggered) {
+    const words = triggered[1].split(/\s+/);
+    const cutoff = words.findIndex((w) => {
+      const normalizedWord = w
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      return (
+        NAME_BANNED.has(normalizedWord) && !NAME_PARTICLES.has(normalizedWord)
+      );
+    });
+    const nameWords = cutoff === -1 ? words : words.slice(0, cutoff);
+    const name = cleanFullName(nameWords.join(' '));
+    if (name) return name;
+    // «Nombre: no sé» no debe caer al cluster y guardar basura.
+    if (/nombre(?: completo)?\s*[:\-]/i.test(withoutEmail)) return null;
+  }
   const trimmed = withoutEmail.trim();
-  const comma = trimmed.match(/^([\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){0,2})\s*,\s*([\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){0,2})$/u);
+  // Nombre + teléfono en cualquier orden, con etiquetas Tel/cel,
+  // emojis, guiones o saltos: se quita contacto/etiquetas/símbolos y
+  // lo que queda debe ser solo el nombre (con de la/de los/del).
+  const withoutContact = trimmed
+    .replace(/\+?\d[\d\s()./-]{8,}\d/g, ' ')
+    .replace(/\b(nombre completo|nombre|telefono|teléfono|tel|celular|cel|whatsapp|movil|móvil|numero|número|correo|email)\b\s*[:.\-]?\s*/gi, ' ')
+    .replace(/[^\p{L}\s'-]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (
+    extractPhoneFromText(trimmed) !== null &&
+    /^[\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){1,7}$/u.test(withoutContact)
+  ) {
+    const clustered = cleanFullName(withoutContact);
+    if (clustered) return clustered;
+  }
+  const comma = trimmed.match(/^([\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){0,3})\s*,\s*([\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){0,3})$/u);
   if (comma) return cleanFullName(`${comma[2]} ${comma[1]}`);
-  // Nombre suelto pegado a su contacto: «Ana María López García, 477…».
   const cluster = trimmed.match(
-    /^([\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){1,4})\s*,\s*(?=[+\d])/u,
+    /^([\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){1,6})\s*,\s*(?=[+\d])/u,
   );
   if (cluster) return cleanFullName(cluster[1]);
-  if (/^[\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){1,5}[.!]?$/u.test(trimmed)) {
-    return cleanFullName(trimmed);
+  const bare = trimmed.replace(/[^\p{L}\s'-]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (/^[\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){1,7}$/u.test(bare)) {
+    return cleanFullName(bare);
   }
   return null;
 }
@@ -3241,28 +3322,87 @@ function samePersonName(a: string, b: string): boolean {
   );
 }
 
+type IntakeOccurrence = { value: string; index: number; negated: boolean; thirdParty: boolean };
+
+function intakeOccurrences(
+  text: string,
+  patterns: { value: string; re: RegExp }[],
+): IntakeOccurrence[] {
+  const t = normalizeForGuardrail(text);
+  const out: IntakeOccurrence[] = [];
+  for (const { value, re } of patterns) {
+    for (const m of t.matchAll(new RegExp(re.source, 'g'))) {
+      const before = t.slice(Math.max(0, m.index - 55), m.index);
+      const after = t.slice(m.index + m[0].length, m.index + m[0].length + 18);
+      // La coma separa correcciones: «no soy de RED MEDICA, soy
+      // particular» niega solo la primera opción; «me atendía con
+      // otra doctora, voy particular» afirma particular para ella.
+      const clauseBefore = before.split(/[.!?;,\n]/).pop() ?? before;
+      const negated =
+        /\b(no|nunca|tampoco|sin)\b[^.!?;,\n]{0,28}$/.test(clauseBefore) ||
+        /^\s+no\b/.test(after);
+      const thirdParty =
+        /\b(mi|su) (hija|hijo|hermana|hermano|mama|madre|papa|padre|esposa|esposo|amiga|amigo)\b[^.!?;,\n]{0,35}$/.test(clauseBefore) ||
+        /\b(otra doctora|otro doctor|con la doctora|con el doctor)\b[^.!?;,\n]{0,35}$/.test(clauseBefore);
+      out.push({ value, index: m.index, negated, thirdParty });
+    }
+  }
+  return out.sort((a, b) => a.index - b.index);
+}
+
+function isIntakeQuestion(text: string, values: string[]): boolean {
+  const t = normalizeForGuardrail(text);
+  const present = values.filter((v) => t.includes(v));
+  if (present.length < 2) return false;
+  const [a, b] = values;
+  const enumeratesOptions = new RegExp(
+    `\\b${a}\\b[^.!?;\\n]{0,45}\\bo\\b[^.!?;\\n]{0,45}\\b${b}\\b|\\b${b}\\b[^.!?;\\n]{0,45}\\bo\\b[^.!?;\\n]{0,45}\\b${a}\\b`,
+  ).test(t);
+  if (!enumeratesOptions) return false;
+  // «¿qué es RED MEDICA o particular?» y «¿soy recurrente o primera
+  // vez?» enumeran opciones en pregunta: no afirman ninguna, aunque
+  // traigan «es/soy». Una corrección separada («¿RED MEDICA? No,
+  // particular») no enumera con «o» en la misma cláusula.
+  return /[?¿]/.test(text) || /^(que|cual|como|es|soy)\b/.test(t.trim());
+}
+
 /** RED MEDICA o particular, dicho en el chat (servidor). */
 export function extractCoverageFromText(text: string): string | null {
   const t = normalizeForGuardrail(text);
-  if (/\bred\s*medica\b/.test(t)) return 'RED MEDICA';
-  if (/\bparticular\b/.test(t) && !/\ben particular\b/.test(t)) {
-    return 'Particular';
+  if (isIntakeQuestion(text, ['red medica', 'particular'])) return null;
+  const occurrences = intakeOccurrences(text, [
+    { value: 'RED MEDICA', re: /\bred\s*medica\b/ },
+    { value: 'Particular', re: /(?<!\ben )\bparticular\b/ },
+  ]).filter((o) => !o.thirdParty);
+  const asserted = occurrences.filter((o) => !o.negated);
+  if (asserted.length) return asserted[asserted.length - 1].value;
+  // Solo negación de una opción implica la otra en este intake binario.
+  if (occurrences.length === 1 && occurrences[0].negated) {
+    return occurrences[0].value === 'RED MEDICA' ? 'Particular' : 'RED MEDICA';
   }
+  void t;
   return null;
 }
 
 /** Paciente recurrente o primera vez, dicho en el chat (servidor). */
 export function extractVisitTypeFromText(text: string): string | null {
   const t = normalizeForGuardrail(text);
-  if (
-    /\b(recurrente|ya soy paciente|ya he (ido|venido|consultado)|ya fui|no es (mi )?primera vez|ya me atiendo|ya tengo expediente)\b/.test(t)
-  ) {
+  if (isIntakeQuestion(text, ['recurrente', 'primera'])) return null;
+  const occurrences = intakeOccurrences(text, [
+    { value: 'Recurrente', re: /\b(recurrente|ya soy paciente|ya tengo expediente|ya me atiendo)\b/ },
+    { value: 'Primera vez', re: /\b(primera ve[sz]|primer ve[sz]|primera ocasion|soy nueva|paciente nueva|nunca he (ido|venido|consultado)|no he ido antes|es mi primera)\b/ },
+  ]).filter((o) => !o.thirdParty);
+  // «Ya fui» solo es recurrente si no fue con otra doctora y no declara
+  // primera vez aquí; con otra doctora + primera vez manda primera.
+  const wentBefore = /\b(ya he (ido|venido|consultado)|ya fui)\b/.test(t);
+  const otherDoctor = /\b(otra doctora|otro doctor)\b/.test(t);
+  if (wentBefore && !otherDoctor && !occurrences.some((o) => o.value === 'Primera vez' && !o.negated)) {
     return 'Recurrente';
   }
-  if (
-    /\b(primera ve[sz]|primer ve[sz]|primera ocasion|soy nueva|paciente nueva|nunca he (ido|venido|consultado)|no he ido antes|es mi primera)\b/.test(t)
-  ) {
-    return 'Primera vez';
+  const asserted = occurrences.filter((o) => !o.negated);
+  if (asserted.length) return asserted[asserted.length - 1].value;
+  if (occurrences.length === 1 && occurrences[0].negated) {
+    return occurrences[0].value === 'Recurrente' ? 'Primera vez' : 'Recurrente';
   }
   return null;
 }
@@ -3356,6 +3496,77 @@ async function contactFromConversation(
     emailCorrection,
     fullNameCorrection,
     phoneCorrection,
+  };
+}
+
+/**
+ * Datos ya recolectados para continuar el flujo sin volver a pedir:
+ * mensaje actual > conversación reciente > ficha válida de la misma
+ * paciente (por PSID; sin PSID, la ficha ligada a la conversación).
+ * Nombre/teléfono/correo de ficha pasan la misma validación que los
+ * del chat: correo del consultorio, remitente automático, basura o
+ * dato de tercero no cuenta como correo obligatorio. Los valores se
+ * quedan en servidor; al modelo solo van booleanos/categorías.
+ */
+async function collectedWithKnownPatient(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  userText = '',
+): Promise<Awaited<ReturnType<typeof contactFromConversation>>> {
+  const chat = await contactFromConversation(env, ctx);
+  let patient: {
+    full_name: string | null;
+    phone: string | null;
+    email: string | null;
+  } | null = null;
+  try {
+    if (ctx.psid) {
+      patient = await env.DB.prepare(
+        `SELECT full_name, phone, email FROM patients
+          WHERE tenant_id = ? AND messenger_psid = ?`,
+      )
+        .bind(ctx.tenantId, ctx.psid)
+        .first<{
+          full_name: string | null;
+          phone: string | null;
+          email: string | null;
+        }>();
+    } else if (ctx.conversationId) {
+      patient = await env.DB.prepare(
+        `SELECT p.full_name, p.phone, p.email
+           FROM conversations c
+           JOIN patients p
+             ON p.id = c.patient_id AND p.tenant_id = c.tenant_id
+          WHERE c.tenant_id = ? AND c.id = ?`,
+      )
+        .bind(ctx.tenantId, ctx.conversationId)
+        .first<{
+          full_name: string | null;
+          phone: string | null;
+          email: string | null;
+        }>();
+    }
+  } catch {
+    patient = null;
+  }
+  return {
+    ...chat,
+    fullName:
+      extractFullNameFromText(userText) ??
+      chat.fullName ??
+      cleanFullName(patient?.full_name ?? ''),
+    phone:
+      extractPhoneFromText(userText) ??
+      chat.phone ??
+      (patient?.phone ? extractPhoneFromText(patient.phone) : null),
+    email:
+      extractEmailFromText(userText) ??
+      chat.email ??
+      validatePatientEmail(patient?.email),
+    coverage: extractCoverageFromText(userText) ?? chat.coverage,
+    visitType: extractVisitTypeFromText(userText) ?? chat.visitType,
+    emailDeclined:
+      chat.emailDeclined || extractEmailDeclinedFromText(userText),
   };
 }
 
@@ -3656,11 +3867,10 @@ async function executeToolInternal(
             : null;
           const chatContact = await contactFromConversation(env, ctx);
           const chatEmail = chatContact.email;
-          const knownEmail = knownPatient?.email?.trim().toLowerCase() ?? '';
-          const fichaEmail =
-            /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(knownEmail)
-              ? knownEmail
-              : null;
+          // Misma validación que el chat: correo del consultorio,
+          // remitente automático o basura en ficha NO cumple el
+          // correo obligatorio ni se usa para confirmar.
+          const fichaEmail = validatePatientEmail(knownPatient?.email);
           const patientEmail = chatEmail ?? fichaEmail;
           // El nombre del argumento del modelo NO es fuente: los
           // apellidos se redactan antes de DeepSeek, así que un
@@ -3933,7 +4143,10 @@ async function executeToolInternal(
               )
               .run()
               .catch(() => undefined);
-            if (patientEmail && knownEmail !== patientEmail) {
+            if (
+              patientEmail &&
+              validatePatientEmail(knownPatient.email) !== patientEmail
+            ) {
               await env.DB.prepare(
                 `UPDATE patients
                     SET email = ?, preferred_channel = 'both', updated_at = ?
@@ -4420,6 +4633,12 @@ export interface AssistantReply {
   detail?: string;
   /** La corrida derivó a humano y pausó la IA; su acuse sí debe salir. */
   transferredToHuman?: boolean;
+  /**
+   * Quedó en cola humana (status='pending') SIN pausar la IA:
+   * resultados/adjunto para revisión del equipo, Inés sigue
+   * atendiendo el resto (p. ej. agendar) en mensajes siguientes.
+   */
+  needsHumanQueue?: boolean;
 }
 
 function systemPrompt(
@@ -4507,12 +4726,22 @@ function systemPrompt(
 
 /* Cancelación atada a una cita específica (determinista, sin modelo) */
 
-function isCancelNegation(normalized: string): boolean {
+export function isCancelNegation(input: string): boolean {
+  const normalized = normalizeForGuardrail(input);
   return (
-    /\b(no|nunca|jamas) (quiero )?(cancelar|cancela|canceles|cancelarla)\b/.test(
+    // «no cancele», «no la cancele», «no quiero cancelar».
+    /\b(no|nunca|jamas)\s+(quiero\s+|quisiera\s+|necesito\s+|deseo\s+)?(la\s+|lo\s+)?(cancelar|cancela|canceles|cancele|cancelarla|cancelarlo|anular|anula|anule)\b/.test(
       normalized,
     ) ||
-    /\bsi,? pero no\b/.test(normalized) ||
+    // Afirmación + negación manda la negación: «claro que no»,
+    // «ok no», «confirmo que no», «sí, pero no cancele»,
+    // «claro, no la cancele», «ok, mejor no».
+    /\b(si|claro|ok|confirmo|confirmado|va|dale)\b[^.!?\n]{0,24}\b(pero\s+no|que\s+no|mejor\s+no)\b/.test(
+      normalized,
+    ) ||
+    /^\s*(si|claro|ok|confirmo|confirmado|va|dale)?[,\s]*(que\s+)?no\s*[.!]?\s*$/.test(
+      normalized,
+    ) ||
     /\b(mejor no|ya no|dejalo asi|dejala asi|dejalo|dejala|mantenla|conservala|keep my appointment|do not cancel|dont cancel)\b/.test(
       normalized,
     ) ||
@@ -4522,14 +4751,16 @@ function isCancelNegation(normalized: string): boolean {
   );
 }
 
-function isCancelConfirmation(normalized: string): boolean {
+export function isCancelConfirmation(input: string): boolean {
+  const normalized = normalizeForGuardrail(input);
   if (isCancelNegation(normalized)) return false;
   return /^\s*(si|claro|va|dale|ok|confirmo|confirmado|cancela|cancele|cancelala|si,? cancela|si,? cancele|adelante|yes|cancel it)\b/.test(
     normalized,
   );
 }
 
-function wantsCancelIntent(normalized: string): boolean {
+export function wantsCancelIntent(input: string): boolean {
+  const normalized = normalizeForGuardrail(input);
   if (isCancelNegation(normalized)) return false;
   // Pregunta de política, no orden de cancelar.
   if (
@@ -4640,6 +4871,144 @@ function cancelConfirmReply(
   return `Claro 😊 ¿Cancelo su cita?\n📅 ${formatAppointmentLocal(env, appt.starts_at)}\n🎟️ Folio: ${String(appt.code ?? '')}\nRespóndame «sí, cancele» o «no, no cancele».`;
 }
 
+export type ResultsRequestKind = 'interpretation' | 'delivery_status';
+
+/**
+ * Resultados/estudio en servidor, sin DeepSeek:
+ * - interpretation: pide significado, gravedad, lectura o revisión
+ *   clínica del estudio/resultados.
+ * - delivery_status: pide entrega, envío, recogida o si ya están.
+ * Agendar una cita para revisar resultados NO se secuestra: devuelve
+ * null y el flujo normal de agenda sigue.
+ */
+export function classifyResultsRequest(
+  text: string,
+): ResultsRequestKind | null {
+  const t = normalizeForGuardrail(text);
+  const mentionsResults =
+    /\b(resultados?|estudios?|analisis|laboratorio|papanicolaou|ultrasonido|biopsia)\b/.test(
+      t,
+    );
+  if (!mentionsResults) return null;
+
+  const strongInterpretationAsk =
+    /\b(que significan?|que quiere decir|significado de|interpret\w*|expliqueme|explicame|me explica|es grave|es normal|es malo|debo preocuparme|que tengo|salieron (alterados|anormales|positivos|negativos)|resultado (alterado|anormal|positivo|negativo)|alterados|anormales)\b/.test(
+      t,
+    );
+  const reviewAsk =
+    /\b(revisen|revise|revisar|vean|chequen)\b[^.!?\n]{0,35}\b(mi|mis|el|los)?\s*(estudio|resultados?|analisis)\b/.test(
+      t,
+    );
+  const bookingToReview =
+    /\b(agendar|agenda|reservar|reserva|cita|horario)\b/.test(t) &&
+    /\b(revisar|revision|ver|valoracion|consulta)\b[^.!?\n]{0,45}\b(resultados?|estudios?|analisis)\b/.test(
+      t,
+    );
+  // «Quiero agendar cita para revisar mis resultados» agenda; solo
+  // una pregunta clínica explícita además de agendar va a cola.
+  if (bookingToReview && !strongInterpretationAsk) return null;
+  if (strongInterpretationAsk || reviewAsk) return 'interpretation';
+
+  const deliveryAsk =
+    /\b(cuando|donde|como)\b[^.!?\n]{0,45}\b(entregan|entrega|recoger|recojo|recogen|envian|enviar|mandan|mandar|estan|listos?)\b/.test(
+      t,
+    ) ||
+    /\b(ya estan|ya salieron|estan listos|estan mis|entregan mis|entrega de|recoger mis|recojo mis|enviar mis|envien mis|mandar mis|manden mis|enviarme|mandarme)\b/.test(
+      t,
+    ) ||
+    /\b(resultados?|estudios?|analisis)\b[^.!?\n]{0,45}\b(por correo|por email|por whatsapp|a mi correo|entrega|recoger|listos?)\b/.test(
+      t,
+    );
+  if (deliveryAsk) return 'delivery_status';
+
+  // «Perdí mis resultados y quiero agendar cita» es agenda, no cola:
+  // Inés sigue pidiendo datos sin pausar ni derivar.
+  if (/\b(agendar|agenda|reservar|reserva|cita)\b/.test(t)) return null;
+
+  // «Mis resultados» a secas / pedirlos sin verbo claro: cola humana,
+  // no interpretación ni promesa de entrega por chat.
+  if (/\b(mis|mi) (resultados?|estudios?|analisis)\b/.test(t)) {
+    return 'delivery_status';
+  }
+  return null;
+}
+
+export function mentionsStudyAttachment(text: string): boolean {
+  const t = normalizeForGuardrail(text);
+  return (
+    classifyResultsRequest(text) !== null ||
+    /\b(estudio|resultados?|analisis|foto|archivo|adjunto|imagen|documento|papanicolaou|ultrasonido|biopsia)\b/.test(
+      t,
+    )
+  );
+}
+
+/**
+ * Marca cola humana SIN pausar la IA. Solo toca conversaciones que
+ * una persona no lleva ya (ai_paused=0): si ya está pausada, el
+ * webhook no interrumpe y esta marca no pisa ese estado.
+ */
+async function markHumanQueueWithoutPausing(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+): Promise<boolean> {
+  if (!ctx.conversationId) return false;
+  try {
+    const result = await env.DB.prepare(
+      `UPDATE conversations
+          SET status = 'pending', updated_at = ?
+        WHERE id = ? AND tenant_id = ? AND ai_paused = 0`,
+    )
+      .bind(nowIso(), ctx.conversationId, ctx.tenantId)
+      .run();
+    return (result.meta.changes ?? 0) > 0;
+  } catch (err) {
+    console.error(
+      '[deepseek] marcar cola humana falló:',
+      errorName(err),
+    );
+    return false;
+  }
+}
+
+async function deterministicResultsOrAttachmentReply(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[],
+  kind: ResultsRequestKind | 'attachment',
+): Promise<AssistantReply> {
+  const queued = await markHumanQueueWithoutPausing(env, ctx);
+  const collected = await collectedWithKnownPatient(
+    env,
+    ctx,
+    userText,
+  ).catch(() => null);
+  const continuation = bookingContinuationFallback(
+    history,
+    userText,
+    collected,
+  );
+  const queueSentence = queued
+    ? 'Quedó registrado para revisión del equipo.'
+    : 'Disculpe, no pude registrarlo en cola ahorita.';
+  const base =
+    kind === 'attachment'
+      ? `Gracias 🙏 Recibí su archivo. ${queueSentence} Por este medio no puedo analizarlo ni interpretarlo; debe revisarlo la doctora en consulta.`
+      : kind === 'interpretation'
+        ? `Gracias 🙏 ${queueSentence} Por este medio no puedo interpretar estudios ni resultados; eso debe revisarlo la doctora en consulta.`
+        : `Gracias 🙏 ${queueSentence} Por este medio no puedo confirmar la entrega ni enviar resultados; debe revisarse en su expediente.`;
+  return {
+    reply: continuation
+      ? `${base}\n${continuation}`
+      : `${base} ¿Quiere que le ayude a agendar su chequeo?`,
+    status: 'ok',
+    toolsUsed: [],
+    needsHumanQueue: true,
+    transferredToHuman: false,
+  };
+}
+
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | null;
@@ -4662,6 +5031,29 @@ export async function runAssistant(
   const guardrail = detectAssistantGuardrail(userText);
   if (guardrail === 'emergency') {
     return { reply: EMERGENCY_MESSAGE, status: 'guardrail', toolsUsed: [] };
+  }
+  // Resultados/adjunto de estudio: acuse determinista + cola humana
+  // sin pausar, cero DeepSeek. Va antes del clínico genérico para
+  // que interpretación/entrega no caiga en un mensaje sin cola, y
+  // antes de clave/demo/IA apagada porque no necesita modelo.
+  const resultsKind = classifyResultsRequest(userText);
+  if (ctx.hasAttachment && (!userText.trim() || mentionsStudyAttachment(userText))) {
+    return deterministicResultsOrAttachmentReply(
+      env,
+      ctx,
+      userText,
+      history,
+      'attachment',
+    );
+  }
+  if (resultsKind) {
+    return deterministicResultsOrAttachmentReply(
+      env,
+      ctx,
+      userText,
+      history,
+      resultsKind,
+    );
   }
   if (guardrail === 'clinical') {
     return { reply: CLINICAL_MESSAGE, status: 'guardrail', toolsUsed: [] };
@@ -4687,9 +5079,11 @@ export async function runAssistant(
   // Estado recolectado desde el inicio: también manda en fallbacks
   // tempranos (sin clave/demo/IA apagada/tope/error/validador), para
   // no reiniciar el flujo con la oferta comercial.
-  const collectedEarly = await contactFromConversation(env, ctx).catch(
-    () => null,
-  );
+  const collectedEarly = await collectedWithKnownPatient(
+    env,
+    ctx,
+    userText,
+  ).catch(() => null);
   const flowState = bookingFlowState(history, userText, collectedEarly);
   const cancelNegation = isCancelNegation(normalizedUser);
   const wantsCancel = wantsCancelIntent(normalizedUser);
@@ -4855,6 +5249,37 @@ export async function runAssistant(
       status: result.cancelled ? 'ok' : 'fallback',
       toolsUsed: ['cancel_appointment'],
     };
+  }
+
+  // Aclaración determinista de cobertura/visita: respuesta indirecta
+  // («me atendía con otra doctora») no traba ni pasa al modelo, que
+  // podría confundir el nombre mencionado con el de la paciente.
+  if (
+    flowState.active &&
+    !wantsCancel &&
+    !wantsReschedule &&
+    !/\b(cuanto cuesta|precio|liga|enlace|link|quien eres|como te llamas)\b/.test(normalizedUser)
+  ) {
+    const lastAsked = normalizeForGuardrail(lastAssistant?.content ?? '');
+    const indirectCoverage =
+      !flowState.has.cobertura &&
+      /red medica o particular/.test(lastAsked) &&
+      !extractCoverageFromText(userText);
+    const indirectVisit =
+      flowState.has.cobertura &&
+      !flowState.has.visita &&
+      /recurrente o (es )?su primera vez/.test(lastAsked) &&
+      !extractVisitTypeFromText(userText);
+    if (indirectCoverage || indirectVisit) {
+      const clarification = bookingContinuationFallback(
+        history,
+        userText,
+        collectedEarly,
+      );
+      if (clarification) {
+        return { reply: clarification, status: 'ok', toolsUsed: [] };
+      }
+    }
   }
 
   // Estado de datos ya recolectados (servidor, sin valores PII): el
@@ -5032,6 +5457,7 @@ export async function runAssistant(
           // Usted siempre (Punto 3), sin depender del nombre ni de
           // que las rules lo repitan.
           requireUsted: true,
+          collectedHas: flowState.has,
         });
         if (violations.length) {
           console.error(

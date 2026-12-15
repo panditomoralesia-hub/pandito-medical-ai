@@ -4,7 +4,7 @@ import {
   Search, Send, TriangleExclamationPoint, UserRound, X, Zap,
 } from 'lucide-react';
 import { Alert, Badge, Button, Input, Textarea } from '../../components';
-import { adminApi, errMsg } from '../../lib/api';
+import { adminApi, ApiError, errMsg } from '../../lib/api';
 import { fmtDay, fmtWhen, LoadState, PageHeader, useLoad, type Toast } from '../ui';
 
 // Bandeja Messenger + correo (SIN automatización WhatsApp, orden de
@@ -115,9 +115,11 @@ const needsHuman = (c: Conversation) =>
   !isClosedConv(c) && (isPendingConv(c) || attentionOf(c) !== 'ai');
 const unreadOf = (c: Conversation) => c.unreadCount ?? c.unread_count ?? 0;
 // Esperando persona (cola humana): derivada/pausada que aún nadie
-// atendió. Misma definición que el servidor (waiting_human): pendiente,
-// o pausada con mensajes sin leer. Una pausada ya respondida por una
-// persona no espera: la atiende la persona hasta devolverla a Inés.
+// atendió. Manda el flag del servidor (waiting_human: pendiente, o
+// pausada con un entrante sin respuesta humana enviada — leer el hilo
+// NO la saca de la cola). El fallback sin flag es solo aproximación
+// (pendiente, o pausada con sin-leer) para respuestas viejas sin el
+// campo; una pausada ya respondida por una persona no espera.
 const waitingHuman = (c: Conversation): boolean => {
   const server = flag(c.waitingHuman ?? c.waiting_human);
   if (server !== null) return server && !isClosedConv(c);
@@ -341,7 +343,6 @@ export default function Conversations({ toast }: { toast: Toast }) {
   // vieja se descarta en vez de pisar el parche.
   const mutationSeqRef = useRef(0);
   const configKnownRef = useRef(false);
-  const didAutoSelectRef = useRef(false);
   const setFollowing = (v: boolean) => { followingRef.current = v; setFollowingThread(v); };
   const stampUpdated = () => {
     const t = Date.now();
@@ -542,16 +543,20 @@ export default function Conversations({ toast }: { toast: Toast }) {
       setThreadTruncated(r.messagesTruncated ?? r.truncated ?? fresh.length >= 500);
       if (r.conversation) {
         const { patientName: _pn, lastMessage: _lm, ...rest } = r.conversation;
-        // Abrir limpia el sin-leer: una pausada sin pending deja de
-        // esperar al verse; una pending sigue esperando hasta responder
-        // o devolverla. Se recalcula con el dato fresco del servidor.
-        const stillWaiting = rest.status !== 'closed'
-          && (rest.status === 'pending'
-            || (flag(rest.aiPaused ?? rest.ai_paused) === true && unreadOf(rest as Conversation) > 0));
+        // Abrir limpia el sin-leer, pero leer NO atiende: la cola se
+        // parchea con el waiting_human fresco del servidor (una pausada
+        // con entrante sin responder sigue esperando aunque ya se vio).
+        // Sin flag del servidor se conserva el estado anterior en vez de
+        // inventar que ya no espera.
+        const serverWaiting = flag(rest.waitingHuman ?? rest.waiting_human);
         patchConversation(id, {
           ...rest,
-          waitingHuman: stillWaiting,
-          ...(stillWaiting ? {} : { waitingSince: null }),
+          ...(serverWaiting !== null
+            ? {
+                waitingHuman: serverWaiting && rest.status !== 'closed',
+                waitingSince: serverWaiting ? waitingSinceOf(rest as Conversation) : null,
+              }
+            : {}),
         });
       }
       return true;
@@ -566,22 +571,11 @@ export default function Conversations({ toast }: { toast: Toast }) {
     }
   }
 
-  useEffect(() => {
-    if (!conversations.length || conversations.some((c) => c.id === selectedId)) return;
-    // Solo en escritorio se abre el primer hilo solo (ahí el hilo se ve).
-    // En móvil la lista manda: auto-abrir limpiaría el sin-leer de un hilo
-    // que nadie ha visto todavía (GET messages lo limpia al abrirlo).
-    // Al seleccionar, el efecto de selectedId carga el hilo (GET messages)
-    // y ese GET es el que limpia el badge en servidor y en la UI.
-    // SOLO la primera vez: con auto-refresco, si el hilo abierto sale de
-    // los 200 cargados, abrir otro solo marcaría leído un hilo que nadie
-    // eligió. En ese caso se avisa y la persona elige.
-    if (didAutoSelectRef.current) return;
-    if (!window.matchMedia('(min-width: 1024px)').matches) return;
-    didAutoSelectRef.current = true;
-    setSelectedId(conversations[0].id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversations, selectedId]);
+  // Ningún hilo se abre solo, ni en escritorio: abrirlo (GET messages)
+  // limpia su sin-leer, y auto-abrir el primero marcaba leída a la
+  // paciente que más llevaba esperando sin que nadie la hubiera elegido
+  // ni visto. La lista manda y la persona elige; el panel derecho pide
+  // elegir una conversación mientras tanto.
   useEffect(() => { if (selectedId) void loadThread(selectedId); }, [selectedId]);
   useEffect(() => {
     // Solo se baja al final si la persona va siguiendo el hilo: si está
@@ -744,23 +738,40 @@ export default function Conversations({ toast }: { toast: Toast }) {
     const resume = action ? action === 'resume' : isPaused(selected);
     setToggling(true);
     try {
-      const r = resume
-        ? await adminApi.resumeAi<{ detail?: string; conversation?: Conversation; waitingHuman?: boolean }>(selected.id)
-        : await adminApi.pauseAi<{ detail?: string; conversation?: Conversation; waitingHuman?: boolean }>(selected.id);
+      type ToggleResult = { detail?: string; conversation?: Conversation; waitingHuman?: boolean };
+      let r: ToggleResult;
+      if (!resume) {
+        r = await adminApi.pauseAi<ToggleResult>(selected.id);
+      } else {
+        try {
+          r = await adminApi.resumeAi<ToggleResult>(selected.id);
+        } catch (e) {
+          // Mensaje nuevo sin responder: el servidor frena la devolución
+          // (Inés no contesta mensajes ya guardados). Solo se fuerza si
+          // la persona confirma que ya la atendió fuera del panel.
+          if (!(e instanceof ApiError) || e.code !== 'unanswered_message') throw e;
+          if (!confirm('Hay un mensaje de la paciente sin respuesta de una persona en este hilo.\n\nSi la devuelves a Inés, ese mensaje queda sin contestar (Inés solo responde el siguiente que escriba) y sale de la cola de espera.\n\n¿Ya la atendiste fuera del panel (teléfono o en persona) y quieres devolverla igual?')) {
+            toast('No se devolvió a Inés: sigue esperando persona hasta que le respondas desde aquí.', 'info');
+            return;
+          }
+          r = await adminApi.resumeAi<ToggleResult>(selected.id, true);
+        }
+      }
       mutationSeqRef.current += 1;
       if (r.conversation) {
         const { patientName: _pn, lastMessage: _lm, ...rest } = r.conversation;
         patchConversation(selected.id, {
           ...rest,
           waitingHuman: r.waitingHuman ?? !resume,
-          waitingSince: resume ? null : waitingSinceOf(selected),
+          waitingSince: resume ? null
+            : waitingSinceOf(rest as Conversation) ?? waitingSinceOf(selected) ?? new Date().toISOString(),
         });
       } else {
         patchConversation(selected.id, {
           aiPaused: resume ? 0 : 1,
           status: resume ? 'open' : 'pending',
           waitingHuman: !resume,
-          waitingSince: resume ? null : waitingSinceOf(selected),
+          waitingSince: resume ? null : waitingSinceOf(selected) ?? new Date().toISOString(),
         });
       }
       // El servidor no promete que Inés responda si ai_enabled sigue

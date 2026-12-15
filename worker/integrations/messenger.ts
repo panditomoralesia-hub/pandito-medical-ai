@@ -468,13 +468,14 @@ export async function sendMessengerMessage(
       typeof data.message_id === 'string' ? data.message_id.trim() : '';
     if (!messageId || /\s/.test(messageId) || messageId.length > 256) {
       // 200 sin message_id utilizable (ausente, solo espacios, con
-      // espacios internos o desmedido) no confirma entrega: no se
-      // marca 'sent' ni se guarda un id en blanco como prueba.
+      // espacios internos o desmedido) no confirma entrega, pero Graph
+      // PUDO entregar: unknown_maybe_sent (terminal sin reintento
+      // ciego), no failed reintentable que duplicaría el mensaje.
       return {
-        status: 'failed',
+        status: 'unknown_maybe_sent',
         provider: 'messenger',
         detail:
-          'Graph API respondió OK sin message_id; envío no confirmado, no se marca como enviado.',
+          'unknown_maybe_sent: Graph API respondió OK sin message_id; pudo entregar, así que no se marca enviado ni se reintenta a ciegas.',
       };
     }
     return {
@@ -484,11 +485,14 @@ export async function sendMessengerMessage(
       providerMessageId: messageId,
     };
   } catch (err) {
+    // Timeout/corte sin respuesta: Graph pudo aceptar y entregar.
+    // unknown_maybe_sent terminal; un failed reintentable duplicaría.
+    // Un error HTTP de Graph sí es rechazo definitivo (failed, arriba).
     return {
-      status: 'failed',
+      status: 'unknown_maybe_sent',
       provider: 'messenger',
       detail: redactDetail(
-        `Error de red al llamar Graph API: ${err instanceof Error ? err.message : 'desconocido'}`,
+        `unknown_maybe_sent: sin respuesta de Graph API (${err instanceof Error ? err.message : 'desconocido'}); pudo entregar, no se reintenta a ciegas.`,
         [token, psid, text],
         text,
       ),

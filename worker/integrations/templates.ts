@@ -119,6 +119,14 @@ export interface AppointmentConfirmationInput {
   emailMasked?: string | null;
   /** «también le llega a su correo» (Messenger, no en el propio correo). */
   emailNote?: boolean;
+  /**
+   * Nota honesta de recordatorios en el propio correo de
+   * confirmación/reagendado: el correo es el canal garantizado;
+   * Messenger solo puede recordar dentro de la ventana de 24 h desde
+   * el último mensaje de la paciente, así que nunca se promete
+   * recordatorio por Messenger sin esa condición.
+   */
+  remindersNote?: boolean;
   rescheduled?: boolean;
   reminder?: boolean;
 }
@@ -163,7 +171,21 @@ export function buildAppointmentConfirmation(
   if (masked) lines.push(`📧 Correo: ${masked}`);
   lines.push('', STUDY_REQUIREMENTS_BLOCK, '');
   if (input.emailNote && masked) {
-    lines.push('📩 Su confirmación también le llega a su correo.', '');
+    // Texto honesto de canales: correo garantizado; Messenger solo si
+    // la ventana de 24 h sigue abierta cuando toque recordar. En un
+    // recordatorio por Messenger no se dice «su confirmación».
+    lines.push(
+      input.reminder
+        ? '📩 Este recordatorio también le llega a su correo.'
+        : '📩 Su confirmación y sus recordatorios le llegan a su correo.',
+      '💬 Por Messenger solo podemos recordarle si nos escribió en las últimas 24 horas.',
+      '',
+    );
+  } else if (input.remindersNote && !input.reminder) {
+    lines.push(
+      '📩 Sus recordatorios le llegarán por este correo; por Messenger solo si nos escribió en las últimas 24 horas.',
+      '',
+    );
   }
   lines.push(
     '💬 ¿Necesita cancelar o reagendar?',

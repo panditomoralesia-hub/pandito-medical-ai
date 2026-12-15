@@ -615,7 +615,11 @@ export const adminApi = {
   humanQueue: <T = unknown>() => apiGet<T>('/api/admin/conversations/human-queue'),
   conversationMessages: <T = unknown>(id: string) => apiGet<T>(`/api/admin/conversations/${encodeURIComponent(id)}/messages`),
   pauseAi: <T = unknown>(id: string) => apiPost<T>(`/api/admin/conversations/${encodeURIComponent(id)}/pause-ai`),
-  resumeAi: <T = unknown>(id: string) => apiPost<T>(`/api/admin/conversations/${encodeURIComponent(id)}/resume-ai`),
+  // force solo tras confirmación explícita de «ya la atendí fuera del
+  // panel»: sin él, el servidor frena (409 unanswered_message) si hay un
+  // entrante sin respuesta humana, para no varar a la paciente.
+  resumeAi: <T = unknown>(id: string, force = false) =>
+    apiPost<T>(`/api/admin/conversations/${encodeURIComponent(id)}/resume-ai`, force ? { force: true } : {}),
   replyConversation: <T = unknown>(id: string, body: unknown) => apiPost<T>(`/api/admin/conversations/${encodeURIComponent(id)}/reply`, body),
   integrations: <T = unknown>() => apiGet<T>('/api/admin/integrations'),
   testIntegration: <T = unknown>(provider: string) => apiPost<T>(`/api/admin/integrations/${encodeURIComponent(provider)}/test`),

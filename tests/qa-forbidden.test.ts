@@ -186,7 +186,19 @@ describe('QA servicios prohibidos', () => {
       // no se atiende ni se avisa por WhatsApp. Solo esa frase exacta
       // en deepseek.ts; patrones prohibidos siguen aplicando.
       || (file === 'worker/integrations/deepseek.ts'
-        && line.toLowerCase().includes('teléfono de whatsapp o móvil'));
+        && line.toLowerCase().includes('teléfono de whatsapp o móvil'))
+      // Etiqueta del dato de contacto ya recolectado (validador anti-
+      // repregunta y limpieza de nombre pegado a contacto, 2026-12-15):
+      // «whatsapp» nombra el campo teléfono, no un canal de envío.
+      || (file === 'worker/integrations/deepseek.ts'
+        && line.trim() === "[facts.collectedHas.telefono, /\\b(telefono|whatsapp|celular)\\b/],")
+      || (file === 'worker/integrations/deepseek.ts'
+        && line.includes("(nombre completo|nombre|telefono|teléfono|tel|celular|cel|whatsapp|movil|móvil|numero|número|correo|email)"))
+      // Detector de entrega de resultados en deepseek.ts: nombra
+      // WhatsApp solo para reconocer la petición y mandarla a cola
+      // humana sin enviar nada por ese canal.
+      || (file === 'worker/integrations/deepseek.ts'
+        && line.includes("(por correo|por email|por whatsapp|a mi correo|entrega|recoger|listos?)"));
     for (const f of codeFiles) {
       readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
         // Comentarios de exclusión no son uso funcional: p. ej.

@@ -34,6 +34,24 @@
  *   ya encola correo: duplicar sería spam). Sin correo/consentimiento
  *   no se inventa destino: el job queda skipped como antes. El log del
  *   fallback lleva canal/recipient de correo, no de Messenger.
+ * - Frescura de recordatorios: el de 24 h que se atrasó hasta quedar
+ *   a <=3 h de la cita no sale (quedaría pegado al de 2 h, dos avisos
+ *   seguidos); el de 2 h con la cita a <15 min tampoco (ya no sirve
+ *   para prepararse). Ambos cuentan en summary.staleReminder y se
+ *   cancelan con motivo visible, en cualquier canal. La confirmación
+ *   por correo sigue siendo el aviso garantizado; Messenger solo
+ *   recuerda si la ventana de 24 h está abierta (texto honesto en
+ *   templates.buildAppointmentConfirmation).
+ * - Timeout ambiguo (unknown_maybe_sent): Zapier/Graph sin respuesta
+ *   pudo aceptar el mensaje; NO se reintenta a ciegas (duplicaría).
+ *   Se intenta el mismo rescate a correo que skipped_window (guarda
+ *   anti-duplicado de hermano); sin rescate queda failed terminal
+ *   visible con prefijo unknown_maybe_sent y conteo propio. Igual un
+ *   claim Messenger atorado >30 min sin log 'sent': terminal
+ *   unknown_maybe_sent en vez de liberarse a reintento (correo sí se
+ *   libera: su Idempotency-Key deduplica). Métricas del resumen:
+ *   skippedWindow cuenta todo skipped_window aunque el fallback a
+ *   correo rescate el aviso (antes desaparecía del conteo).
  * - Inmediatez (N-07): este procesador solo corre cuando alguien lo
  *   llama. Hoy lo llama el cron cada 5 min, así que la "confirmación
  *   inmediata" puede esperar hasta 5 min. Despacharla al momento
@@ -367,6 +385,21 @@ export interface ProcessSummary {
   fallbackEmail: number;
   /** Jobs que agotaron reintentos en esta corrida (DLQ: failed terminal). */
   deadLetter: number;
+  /**
+   * Jobs Messenger fuera de la ventana de 24 h (skipped_window) en esta
+   * corrida, INCLUIDOS los rescatados por fallback a correo: es la
+   * métrica de cuánto aviso no pudo salir por Messenger. skipped solo
+   * cuenta los que además no se rescataron.
+   */
+  skippedWindow: number;
+  /**
+   * Envíos Messenger ambiguos (timeout sin respuesta / claim atorado)
+   * que pudieron llegar: terminales sin reintento ciego, rescatados o
+   * no por correo. >0 = revisar last_error unknown_maybe_sent.
+   */
+  unknownMaybeSent: number;
+  /** Recordatorios suprimidos por frescura (24 h pegado al de 2 h, 2 h tardío). */
+  staleReminder: number;
 }
 
 export interface ProcessOptions {
@@ -663,9 +696,10 @@ async function writeLog(
  * y retomado por otro no pisa el estado que dejó el otro (p. ej.
  * sent -> cancelled). Los duplicados del lote aún están 'pending'.
  * Un error de DB aquí no tumba el resto del lote: el job queda en
- * 'processing' y la limpieza de claims atorados lo libera a los 30 min
- * (en correo la Idempotency-Key cubre el reintento; en Messenger queda
- * el riesgo conocido de duplicado, N-13).
+ * 'processing' y la limpieza de claims atorados lo resuelve a los
+ * 30 min (correo se libera: su Idempotency-Key cubre el reintento;
+ * Messenger sin log 'sent' terminaliza unknown_maybe_sent, sin
+ * reintento ciego que duplique).
  */
 async function finishJob(
   env: IntegrationEnv,
@@ -846,9 +880,54 @@ async function latestNotificationsConsent(
 }
 
 
+/**
+ * Ventanas de frescura de recordatorios (pura, exportada para tests):
+ * - reminder_24h: solo sale si la cita aún está a >3 h. Atrasado hasta
+ *   <=3 h quedaría pegado al recordatorio de 2 h (dos avisos casi
+ *   seguidos, el segundo a <=1 h); se suprime y el de 2 h cubre.
+ * - reminder_2h: solo sale si la cita está a >=15 min. Más tarde ya no
+ *   da tiempo de prepararse/llegar y solo interrumpe.
+ * El kind del payload manda (lo escribe el servidor al encolar); en
+ * filas viejas sin kind se infiere del adelanto programado
+ * (starts_at - scheduled_at: >=12 h = 24 h, <=4 h = 2 h). Ojo:
+ * scheduled_at se mueve con reintentos, por eso la inferencia es solo
+ * respaldo. Sin kind ni adelanto claro no se suprime por frescura (la
+ * guarda de cita ya empezada sigue aplicando aparte).
+ */
+export const REMINDER_24H_MIN_LEAD_MS = 3 * 60 * 60_000;
+export const REMINDER_2H_MIN_LEAD_MS = 15 * 60_000;
+
+export function reminderStaleReason(
+  kind: unknown,
+  scheduledAtIso: string | null | undefined,
+  startsMs: number,
+  nowMs: number,
+): string | null {
+  if (!Number.isFinite(startsMs) || !Number.isFinite(nowMs)) return null;
+  let effective: 'reminder_24h' | 'reminder_2h' | null =
+    kind === 'reminder_24h' || kind === 'reminder_2h' ? kind : null;
+  if (!effective && typeof scheduledAtIso === 'string') {
+    const plannedLeadMs = startsMs - new Date(scheduledAtIso).getTime();
+    if (Number.isFinite(plannedLeadMs)) {
+      if (plannedLeadMs >= 12 * 60 * 60_000) effective = 'reminder_24h';
+      else if (plannedLeadMs > 0 && plannedLeadMs <= 4 * 60 * 60_000) {
+        effective = 'reminder_2h';
+      }
+    }
+  }
+  const leadMs = startsMs - nowMs;
+  if (effective === 'reminder_24h' && leadMs <= REMINDER_24H_MIN_LEAD_MS) {
+    return 'Recordatorio de 24 h atrasado: la cita ya está a 3 h o menos y saldría pegado al recordatorio de 2 h; no se envió para no duplicar avisos seguidos.';
+  }
+  if (effective === 'reminder_2h' && leadMs < REMINDER_2H_MIN_LEAD_MS) {
+    return 'Recordatorio de 2 h demasiado tardío: la cita empieza en menos de 15 min; no se envió.';
+  }
+  return null;
+}
+
 type JobRevalidation =
   | { kind: 'ok'; state: AppointmentState | null }
-  | { kind: 'blocked'; reason: string }
+  | { kind: 'blocked'; reason: string; staleReminder?: boolean }
   | { kind: 'retry'; detail: string };
 
 /**
@@ -943,6 +1022,19 @@ async function revalidateJob(
       // llegaría a destiempo/duplicado.
       blockReason =
         'La cita cambió de horario desde que se programó este recordatorio; no se envió (el horario nuevo tiene sus propios avisos).';
+    } else if (job.template_key === 'appointment_reminder') {
+      // Frescura: 24 h atrasado pegado al de 2 h / 2 h ya tardío se
+      // suprimen en cualquier canal (también correo: dos correos
+      // seguidos son el mismo spam). Métrica staleReminder aparte.
+      const stale = reminderStaleReason(
+        payload.kind,
+        job.scheduled_at,
+        startsMs,
+        now.getTime(),
+      );
+      if (stale) {
+        return { kind: 'blocked', reason: stale, staleReminder: true };
+      }
     }
   }
   if (!blockReason && job.template_key !== 'appointment_cancelled') {
@@ -1356,6 +1448,9 @@ export async function processNotificationJobs(
     duplicates: 0,
     fallbackEmail: 0,
     deadLetter: 0,
+    skippedWindow: 0,
+    unknownMaybeSent: 0,
+    staleReminder: 0,
   };
   // Un `now` inválido de un caller no debe tronar antes del try: se
   // procesa con la hora real (el cron siempre pasa una válida).
@@ -1396,10 +1491,41 @@ export async function processNotificationJobs(
       .bind(nowIsoStr, opts.appointmentId ?? null, opts.appointmentId ?? null)
       .run();
     summary.cancelled += cancelled.meta.changes ?? 0;
+    // Claim Messenger atorado >30 min SIN log 'sent': el proceso pudo
+    // morir con el mensaje ya aceptado por Zapier/Graph y sin dejar
+    // rastro. Liberarlo a reintento duplicaría a la paciente, así que
+    // queda failed terminal unknown_maybe_sent (visible en el panel
+    // para seguimiento humano; el hermano correo, si existe, sigue su
+    // curso). Con log 'sent' sí se libera: la guarda anti-duplicado
+    // del lote lo cierra como sent sin reenviar.
+    const stuckMessenger = await env.DB.prepare(
+      `UPDATE notification_jobs
+          SET attempts = MAX(COALESCE(attempts, 0), 0) + 1,
+              status = 'failed',
+              last_error = 'unknown_maybe_sent: claim Messenger atorado más de 30 min sin confirmación; el aviso pudo llegar y no se reintentó a ciegas para no duplicarlo.',
+              locked_at = NULL, updated_at = ?
+        WHERE status IN ('processing') AND channel = 'messenger'
+          AND locked_at IS NOT NULL AND locked_at < ?
+          AND (? IS NULL OR appointment_id = ?)
+          AND NOT EXISTS (
+            SELECT 1 FROM notification_logs l
+             WHERE l.job_id = notification_jobs.id AND l.status = 'sent'
+          )`,
+    )
+      .bind(
+        nowIsoStr,
+        new Date(now.getTime() - 30 * 60_000).toISOString(),
+        opts.appointmentId ?? null,
+        opts.appointmentId ?? null,
+      )
+      .run();
+    summary.unknownMaybeSent += stuckMessenger.meta.changes ?? 0;
+    summary.failed += stuckMessenger.meta.changes ?? 0;
     // Claim atorado >30 min (proceso muerto a mitad): se libera
     // contando el intento; agotados los intentos queda failed en vez
     // de girar para siempre. En correo la Idempotency-Key cubre el
-    // posible reenvío; en Messenger queda el riesgo conocido.
+    // posible reenvío; en Messenger solo llegan aquí los que ya
+    // tienen log 'sent' (arriba terminalizaron los ambiguos).
     await env.DB.prepare(
       // attempts/max_attempts acotados como tras el claim: una fila
       // corrupta (max_attempts 0/nulo/enorme, attempts negativo) no
@@ -1511,6 +1637,7 @@ export async function processNotificationJobs(
     }
     if (check.kind === 'blocked') {
       summary.cancelled++;
+      if (check.staleReminder) summary.staleReminder++;
       await writeLog(env, job, 'skipped', 'none', check.reason);
       await finishJob(env, job, 'cancelled', { lastError: check.reason });
       return { proceed: false, state: null };
@@ -1742,6 +1869,7 @@ export async function processNotificationJobs(
             clinicName: vars.clinic_name,
             emailMasked: vars.patient_email_masked,
             emailNote: job.channel === 'messenger',
+            remindersNote: job.channel === 'email',
             rescheduled: job.template_key === 'appointment_rescheduled',
             reminder: job.template_key === 'appointment_reminder',
           })
@@ -1864,25 +1992,62 @@ export async function processNotificationJobs(
     //    aviso si la paciente dejó correo y consentimiento de avisos.
     //    emailFallbackRecipient es fail-closed (correo en ficha,
     //    consentimiento positivo sin revocación, sin job correo
-    //    hermano que duplique, cita revalidada). Solo skipped_window:
-    //    un fallo transitorio de Graph se reintenta por Messenger y un
-    //    test_logged de Messenger es falta de configuración, no ventana.
-    //    El resultado/log pasa a ser el del correo (canal/recipient
-    //    reales del intento), con clave de idempotencia derivada y
-    //    estable entre reintentos del mismo job.
+    //    hermano que duplique, cita revalidada). skipped_window y
+    //    unknown_maybe_sent (timeout ambiguo: pudo llegar, no se
+    //    reintenta Messenger) comparten este rescate; un fallo
+    //    transitorio definitivo de Graph/Zapier (HTTP de rechazo) se
+    //    reintenta por Messenger y un test_logged es falta de
+    //    configuración, no ventana. El resultado/log pasa a ser el del
+    //    correo (canal/recipient reales del intento), con clave de
+    //    idempotencia derivada y estable entre reintentos del job.
+    //    Métricas: skippedWindow/unknownMaybeSent cuentan el evento
+    //    aunque el rescate a correo salve el aviso.
+    if (result.status === 'skipped_window') summary.skippedWindow++;
+    const messengerUnknown =
+      result.status === 'unknown_maybe_sent' && job.channel === 'messenger';
+    if (messengerUnknown) summary.unknownMaybeSent++;
+    const messengerProvider =
+      result.provider === 'zapier' ? 'zapier' : 'meta_messenger';
     let effectiveJob = job;
-    if (result.status === 'skipped_window' && job.channel === 'messenger') {
+    // Cierre terminal de un unknown sin rescate: failed visible, sin
+    // reintento (reintentar el job reenviaría Messenger a ciegas).
+    const closeUnknownTerminal = async (
+      detail: string,
+      logJob: JobRow = job,
+      provider: string = messengerProvider,
+    ): Promise<void> => {
+      summary.failed++;
+      await writeLog(env, logJob, 'failed', provider, detail);
+      await finishJob(env, job, 'failed', {
+        attempts: job.attempts + 1,
+        lastError: detail.startsWith('unknown_maybe_sent')
+          ? detail
+          : `unknown_maybe_sent: ${detail}`,
+      });
+    };
+    if (
+      (result.status === 'skipped_window' || messengerUnknown) &&
+      job.channel === 'messenger'
+    ) {
       const fallback = await emailFallbackRecipient(env, job, now);
       if (fallback.verifyError) {
-        // No se pudo verificar consentimiento/duplicado/cita por un
-        // fallo de DB: reintentar el job (Messenger seguirá fuera de
-        // ventana y el fallback se reevalúa) en vez de perder el aviso
-        // como skipped terminal.
-        await retryOrFail(
-          job,
-          'No se pudo verificar el fallback a correo; no se envió y se reintentará.',
-          'meta_messenger',
-        );
+        if (messengerUnknown) {
+          // No se pudo verificar el rescate y reintentar el job
+          // reenviaría Messenger a ciegas: terminal visible.
+          await closeUnknownTerminal(
+            `${result.detail} Tampoco se pudo verificar el fallback a correo; queda para seguimiento humano, sin reintento.`,
+          );
+        } else {
+          // No se pudo verificar consentimiento/duplicado/cita por un
+          // fallo de DB: reintentar el job (Messenger seguirá fuera de
+          // ventana y el fallback se reevalúa) en vez de perder el
+          // aviso como skipped terminal.
+          await retryOrFail(
+            job,
+            'No se pudo verificar el fallback a correo; no se envió y se reintentará.',
+            'meta_messenger',
+          );
+        }
         continue;
       }
       const fallbackEmail = fallback.email;
@@ -1917,11 +2082,17 @@ export async function processNotificationJobs(
         // recibir este correo ni su enlace seguro.
         const recheck = await emailFallbackRecipient(env, job, now);
         if (recheck.verifyError) {
-          await retryOrFail(
-            job,
-            'No se pudo verificar el fallback a correo; no se envió y se reintentará.',
-            'meta_messenger',
-          );
+          if (messengerUnknown) {
+            await closeUnknownTerminal(
+              `${result.detail} Tampoco se pudo verificar el fallback a correo; queda para seguimiento humano, sin reintento.`,
+            );
+          } else {
+            await retryOrFail(
+              job,
+              'No se pudo verificar el fallback a correo; no se envió y se reintentará.',
+              'meta_messenger',
+            );
+          }
           continue;
         }
         if (recheck.email && recheck.state) {
@@ -1938,6 +2109,7 @@ export async function processNotificationJobs(
                   address: vars.clinic_address,
                   clinicName: vars.clinic_name,
                   emailMasked: vars.patient_email_masked,
+                  remindersNote: true,
                   rescheduled:
                     job.template_key === 'appointment_rescheduled',
                   reminder: job.template_key === 'appointment_reminder',
@@ -1971,12 +2143,23 @@ export async function processNotificationJobs(
                 (await activateEmailManageLink(env, job, manageLink)) ===
                 'stale';
             } catch (err) {
-              await retryOrFail(
-                job,
-                `Correo enviado pero no se pudo activar el enlace seguro (${safeErrorName(err)}); se reintentará sin duplicar el correo.`,
-                'resend',
-                effectiveJob,
-              );
+              if (messengerUnknown) {
+                // El correo de rescate SÍ salió, pero reintentar el
+                // job reenviaría Messenger a ciegas: terminal visible
+                // (el enlace del comprobante sigue válido).
+                await closeUnknownTerminal(
+                  `${result.detail} Fallback a correo enviado, pero no se pudo activar el enlace seguro (${safeErrorName(err)}); no se reintenta el job para no duplicar Messenger.`,
+                  effectiveJob,
+                  'resend',
+                );
+              } else {
+                await retryOrFail(
+                  job,
+                  `Correo enviado pero no se pudo activar el enlace seguro (${safeErrorName(err)}); se reintentará sin duplicar el correo.`,
+                  'resend',
+                  effectiveJob,
+                );
+              }
               continue;
             }
           }
@@ -2019,7 +2202,9 @@ export async function processNotificationJobs(
               ? 'accepted_by_zapier: aceptado por el Catch Hook de Zapier; entrega final en Messenger no confirmada.'
               : null,
             effectiveJob.channel !== job.channel
-              ? 'Enviado por fallback a correo: Messenger fuera de la ventana de 24 h o sin PSID válido.'
+              ? messengerUnknown
+                ? 'unknown_maybe_sent: Messenger pudo recibir el aviso (sin respuesta del proveedor); no se reintentó por Messenger y se rescató por correo.'
+                : 'Enviado por fallback a correo: Messenger fuera de la ventana de 24 h o sin PSID válido.'
               : null,
             manageLinkStale
               ? 'La cita cambió tras el envío; el enlace seguro del correo no se activó y sigue válido el del comprobante.'
@@ -2038,11 +2223,22 @@ export async function processNotificationJobs(
       });
     } else if (result.status === 'skipped_window') {
       summary.skipped++;
-      await writeLog(env, job, 'skipped', 'meta_messenger', result.detail);
+      await writeLog(env, job, 'skipped', messengerProvider, result.detail);
       await finishJob(env, job, 'failed', {
         attempts: job.attempts + 1,
         lastError: result.detail,
       });
+    } else if (messengerUnknown) {
+      // Unknown sin rescate a correo (o con rescate fallido): terminal
+      // visible, NUNCA retryOrFail — reintentar el job reenviaría
+      // Messenger a ciegas y duplicaría si sí llegó. El detail ya trae
+      // el prefijo unknown_maybe_sent y, si hubo intento de correo, su
+      // resultado.
+      await closeUnknownTerminal(
+        result.detail,
+        effectiveJob,
+        effectiveJob.channel === 'email' ? 'resend' : messengerProvider,
+      );
     } else {
       await retryOrFail(
         job,

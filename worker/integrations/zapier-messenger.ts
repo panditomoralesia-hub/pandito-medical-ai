@@ -214,10 +214,16 @@ export async function sendZapierMessengerMessage(
       // metadata.webhook_event_key y en el payload idempotency_key.
     };
   } catch (err) {
+    // Sin respuesta HTTP no se sabe si el Catch Hook aceptó el payload
+    // antes del timeout/corte: unknown_maybe_sent, NO failed. Marcarlo
+    // failed lo metía a la cola de reintentos y un Zap que sí aceptó
+    // duplicaba el mensaje a la paciente (el idempotency_key del
+    // payload no deduplica en Zapier). Un HTTP no-2xx sí es rechazo
+    // definitivo de Zapier y queda failed/reintentable (arriba).
     return {
-      status: 'failed',
+      status: 'unknown_maybe_sent',
       provider: 'zapier',
-      detail: `Error de red al entregar a Zapier (${errorName(err)}); respuesta queda para reintento.`,
+      detail: `unknown_maybe_sent: sin respuesta de Zapier (${errorName(err)}); el Catch Hook pudo aceptar el mensaje, así que NO se reintenta a ciegas para no duplicarlo.`,
     };
   }
 }

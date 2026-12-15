@@ -93,6 +93,7 @@
  * Sin WhatsApp: canales de aviso solo 'email' | 'messenger' | 'both'.
  */
 
+import { PRIVACY_NOTICE_VERSION } from '../lib/legal-version';
 import type { Env } from '../lib/types';
 import {
   DEFAULT_TIMEZONE,
@@ -1442,7 +1443,7 @@ function consentStatements(
     insertStatement(
       db,
       `INSERT INTO consents
-         (id, tenant_id, patient_id, appointment_id, type, granted, ip_hash, user_agent, granted_at, created_at)`,
+         (id, tenant_id, patient_id, appointment_id, type, granted, version, ip_hash, user_agent, granted_at, created_at)`,
       [
         crypto.randomUUID(),
         tenantId,
@@ -1450,6 +1451,9 @@ function consentStatements(
         appointmentId,
         type,
         1,
+        // Qué versión del aviso aceptó (legal-version.ts); sin esto la
+        // evidencia de consentimiento no acredita el texto vigente.
+        PRIVACY_NOTICE_VERSION,
         ipHash,
         opts.userAgent ? opts.userAgent.slice(0, 512) : null,
         nowIso,

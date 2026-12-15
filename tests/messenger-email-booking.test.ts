@@ -21,6 +21,8 @@ import {
   extractPhoneFromText,
   extractVisitTypeFromText,
   validateAssistantReply,
+  bookingFlowState,
+  bookingContinuationFallback,
 } from '../worker/integrations/deepseek';
 import type { IntegrationEnv } from '../worker/integrations/types';
 
@@ -408,6 +410,55 @@ describe('correo de Messenger guardado en la cita', () => {
     expect(extractPhoneFromText('mi teléfono es 477 123 4567')).toBe('4771234567');
     expect(extractPhoneFromText('+52 477 123 4567')).toBe('4771234567');
     expect(extractPhoneFromText('llamen al 956 509 1964')).toBeNull();
+  });
+
+  it('regresión 2026-12-15: nombre+teléfono juntos y correo después no re-pregunta nombre', () => {
+    // Datos sintéticos, mismo patrón del screenshot: nombre completo
+    // y teléfono en un solo mensaje (sin coma), correo en el siguiente.
+    expect(extractFullNameFromText('Ana María López García\n4771234567'))
+      .toBe('Ana María López García');
+    expect(extractFullNameFromText('Ana María López García 477 123 4567'))
+      .toBe('Ana María López García');
+    expect(extractPhoneFromText('Ana María López García\n4771234567'))
+      .toBe('4771234567');
+    const history = [
+      { role: 'assistant' as const, content: 'Sí, tengo disponible el jueves a las 7:20 p.m. ¿Me deja su nombre completo, por favor?' },
+      { role: 'user' as const, content: 'Ana María López García\n4771234567' },
+      { role: 'assistant' as const, content: 'Gracias 😊 ¿Me deja su correo electrónico? Es obligatorio para enviarle su confirmación y recordatorios.' },
+    ];
+    const state = bookingFlowState(history, 'ana.prueba@example.com');
+    expect(state.has).toEqual({
+      nombre: true, telefono: true, correo: true,
+      cobertura: false, visita: false,
+    });
+    const next = bookingContinuationFallback(history, 'ana.prueba@example.com');
+    expect(next).toContain('RED MEDICA o particular');
+    expect(next).not.toMatch(/nombre completo|teléfono|correo electrónico\?/);
+    // Y si el modelo intenta re-pedir el nombre, el validador lo bloquea.
+    expect(validateAssistantReply(
+      'Gracias 😊 Solo para su registro, ¿me confirma su nombre completo, por favor?',
+      null,
+      { requireUsted: true, activeBookingFlow: true, collectedHas: state.has },
+    )).toContain('repite_dato_recolectado');
+    // Tras RED MEDICA sigue recurrente/primera vez, uno por uno.
+    const afterCoverage = bookingContinuationFallback(
+      [...history,
+        { role: 'user' as const, content: 'ana.prueba@example.com' },
+        { role: 'assistant' as const, content: '🏥 ¿Es paciente de RED MEDICA o particular?' }],
+      'Particular',
+    );
+    expect(afterCoverage).toContain('recurrente o es su primera vez');
+    // Respuesta indirecta: otra doctora no es nombre de la paciente
+    // ni cobertura; aclara breve y al decir Particular sigue visita.
+    expect(extractFullNameFromText('me atendía con la Dra. Ejemplo Sintética')).toBeNull();
+    const indirect = bookingContinuationFallback(
+      [...history,
+        { role: 'user' as const, content: 'ana.prueba@example.com' },
+        { role: 'assistant' as const, content: '🏥 ¿Es paciente de RED MEDICA o particular?' }],
+      'me atendía con otra doctora',
+    );
+    expect(indirect).toContain('RED MEDICA o particular');
+    expect(indirect).not.toMatch(/nombre completo/);
   });
 
   it('sin nombre completo o sin teléfono: NO agenda', async () => {

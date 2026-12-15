@@ -52,6 +52,7 @@ import type { Context } from 'hono';
 import { requireAuth, tenantScope } from '../auth/middleware';
 import { getSessionUser, readSessionCookie } from '../auth/session';
 import {
+  canonicalizeGoogleCalendarSelection,
   connectGoogleCalendar,
   decryptToken,
   disconnectGoogleCalendar,
@@ -1283,34 +1284,58 @@ googleRouter.post('/calendars', requireAuth, tenantScope, async (c) => {
         : listed.status === 'no_connection' ? 'no_connection' : 'google_calendar_list_failed',
     );
   }
-  const byId = new Map(listed.calendars.map((cal) => [cal.id, cal]));
+  // Identidad sin importar capitalización: Google resuelve el id a
+  // su clave real, así que 'Primary' o el correo en otra
+  // capitalización son el mismo calendario, no uno inventado.
+  const byKey = new Map(
+    listed.calendars.map((cal) => [cal.id.toLowerCase(), cal]),
+  );
+  const primaryCal = listed.calendars.find((cal) => cal.primary);
   // 'primary' es alias válido aunque la lista traiga el correo como id.
   const known = (id: string) =>
-    id === 'primary' ? listed.calendars.some((cal) => cal.primary) : byId.has(id);
-  const writeCal = writeCalendarId === 'primary'
-    ? listed.calendars.find((cal) => cal.primary)
-    : byId.get(writeCalendarId);
+    id.toLowerCase() === 'primary' ? !!primaryCal : byKey.has(id.toLowerCase());
+  const writeCal = writeCalendarId.toLowerCase() === 'primary'
+    ? primaryCal
+    : byKey.get(writeCalendarId.toLowerCase());
   if (
     !busyCalendarIds.every(known) || !writeCal ||
     !['owner', 'writer'].includes(writeCal.accessRole)
   ) {
     return fail(c, 400, 'Algún calendario elegido no existe en la cuenta conectada o el destino no permite escritura.', 'invalid_calendar_selection');
   }
-  const saved = await saveGoogleCalendarSelection(c.env, tenantId, doctor.id, {
-    busyCalendarIds, writeCalendarId,
-  });
+  // Canonicalizar contra la lista real antes de guardar: alias
+  // primary + su correo en busy rompía freeBusy fail-closed, un
+  // destino fuera de busy dejaba los espejos invisibles para el
+  // bloqueo, y cambiar solo la representación del destino registraba
+  // una migración fantasma que borraba los espejos vigentes. La
+  // selección efectiva (ya canonicalizada) es la que se responde.
+  const previousSelection = await loadGoogleCalendarSelection(
+    c.env, tenantId, doctor.id,
+  );
+  const selection = canonicalizeGoogleCalendarSelection(
+    { busyCalendarIds, writeCalendarId },
+    listed.calendars,
+    previousSelection,
+  );
+  const saved = await saveGoogleCalendarSelection(
+    c.env, tenantId, doctor.id, selection,
+    { primaryCalendarId: primaryCal?.id ?? null },
+  );
   if (!saved) {
     return fail(c, 500, 'No se pudo guardar la selección de calendarios.', 'google_calendar_save_failed');
   }
   const sync = await syncBusySlots(c.env, tenantId, doctor.id);
   await auditGoogle(c, user, tenantId, 'google.calendars_selected', doctor.id, {
-    busyCalendars: busyCalendarIds.length,
-    writeCalendarIsPrimary: writeCalendarId === 'primary',
+    busyCalendars: selection.busyCalendarIds.length,
+    writeCalendarIsPrimary:
+      selection.writeCalendarId === 'primary' ||
+      (!!primaryCal &&
+        selection.writeCalendarId.toLowerCase() === primaryCal.id.toLowerCase()),
     syncOk: sync.status === 'synced',
   });
   return c.json({
     ok: true,
-    selection: { busyCalendarIds, writeCalendarId },
+    selection,
     busySlots: sync.count ?? null,
     syncOk: sync.status === 'synced',
     detail: sync.status === 'synced'

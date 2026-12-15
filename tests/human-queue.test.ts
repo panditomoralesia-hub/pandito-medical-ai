@@ -1,16 +1,21 @@
 /**
  * Cola humana visible y segura (punto 1) — esquema real + Worker real:
  * - «Esperando persona» = pending (derivada/emergencia/pausa) o pausada
- *   con sin-leer; pausada ya respondida y cerrada NO cuentan.
+ *   con entrante sin respuesta humana enviada; leer el hilo NO la saca
+ *   de la cola, y pausada ya respondida/cerrada NO cuentan.
  * - Lista: esperando primero, la que más lleva esperando arriba, con
- *   waiting_since = último entrante. human-queue: solo conteo/antigüedad,
- *   sin PII, tenant-scoped, con sesión.
+ *   waiting_since = primer entrante sin responder (un seguimiento no
+ *   reinicia la antigüedad). human-queue: solo conteo/antigüedad, sin
+ *   PII, tenant-scoped, con sesión; error de DB = 500, nunca 0 fingido.
  * - Responder como persona pausa a Inés ANTES de enviar (verificado en
  *   el fetch saliente) y limpia el pendiente solo si el canal acepta;
- *   si falla, sigue esperando persona con Inés pausada.
- * - «Ya atendí · devolver a Inés» (resume-ai) reactiva solo ese hilo.
+ *   si falla, sigue esperando persona con Inés pausada, y si el
+ *   reintento Zapier luego sale, el pendiente se limpia ahí.
+ * - «Ya atendí · devolver a Inés» (resume-ai) reactiva solo ese hilo y
+ *   se frena (409) si hay entrante sin responder, salvo force explícito
+ *   de atención fuera del panel.
  * - Entrante nuevo con Inés pausada vuelve a pending sin que la IA
- *   conteste encima.
+ *   conteste encima. El panel no auto-abre ningún hilo.
  * Sin red real (fetch mock), sin datos reales.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -19,7 +24,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { hashSessionToken } from '../worker/auth/session';
 import worker from '../worker/index';
-import { webhooksRouter } from '../worker/routes/webhooks';
+import { processZapierMessengerQueue, webhooksRouter } from '../worker/routes/webhooks';
 import type { Env } from '../worker/lib/types';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -146,6 +151,15 @@ async function makeWorld() {
   conv('conv-ai', 'tenant-a', 'open', 0, 0, PSID.ai, 1, 'Paciente Con Inés');
   conv('conv-closed', 'tenant-a', 'closed', 1, 5, '6666666666666666', 30, 'Paciente Cerrada');
   conv('conv-b-wait', 'tenant-b', 'pending', 1, 1, '7777777777777777', 90, 'Paciente Tenant B');
+  // Ya atendida de verdad: una persona le respondió (saliente human
+  // 'sent' posterior a su entrante) y lleva el hilo con Inés pausada.
+  db.insert(
+    `INSERT INTO messages
+       (id, tenant_id, conversation_id, channel, direction, sender_type, body, status, created_at)
+     VALUES ('msg-attended-reply', 'tenant-a', 'conv-attended', 'messenger',
+             'outbound', 'human', 'Respuesta humana sintética', 'sent', ?)`,
+    ago(4),
+  );
 
   const env: Record<string, unknown> = {
     DB: db as unknown as D1Database,
@@ -196,7 +210,8 @@ describe('cola humana: lista, contador y orden', () => {
     expect(byId['conv-ai'].waitingHuman).toBe(0);
     expect(byId['conv-closed'].waitingHuman).toBe(0);
     expect(byId['conv-b-wait']).toBeUndefined();
-    // Antigüedad = último entrante (hace ~3 h), no el updated_at de lectura.
+    // Antigüedad = primer entrante sin responder (hace ~3 h), no el
+    // updated_at de lectura ni un seguimiento posterior.
     const since = Date.parse(String(byId['conv-wait-old'].waitingSince));
     expect(Math.abs(Date.now() - 180 * 60_000 - since)).toBeLessThan(60_000);
     expect(byId['conv-attended'].waitingSince).toBeNull();
@@ -217,6 +232,59 @@ describe('cola humana: lista, contador y orden', () => {
 
     const anon = await req('/api/admin/conversations/human-queue', { auth: false });
     expect(anon.status).toBe(401);
+  });
+
+  it('abrir una pausada sin-leer limpia el badge pero NO la saca de la cola', async () => {
+    const { db, req } = await makeWorld();
+    expect(convRow(db, 'conv-paused-unread')).toMatchObject({
+      status: 'open', ai_paused: 1, unread_count: 2,
+    });
+    const thread = await jsonOf(
+      await req('/api/admin/conversations/conv-paused-unread/messages'));
+    // Leído sí (unread 0), atendida no: sigue esperando persona.
+    expect((thread.conversation as Row).unreadCount).toBe(0);
+    expect((thread.conversation as Row).waitingHuman).toBe(1);
+    expect(convRow(db, 'conv-paused-unread')).toMatchObject({ unread_count: 0 });
+    const queue = await jsonOf(await req('/api/admin/conversations/human-queue'));
+    expect(queue.waitingCount).toBe(3);
+    const items = (await jsonOf(await req('/api/admin/conversations')))
+      .conversations as Row[];
+    expect(items.find((c) => c.id === 'conv-paused-unread')?.waitingHuman).toBe(1);
+  });
+
+  it('waiting_since no se reinicia con un mensaje de seguimiento', async () => {
+    const { db, req } = await makeWorld();
+    // Seguimiento hace 2 min sobre la que lleva ~3 h esperando.
+    db.insert(
+      `INSERT INTO messages
+         (id, tenant_id, conversation_id, channel, direction, sender_type, body, status, created_at)
+       VALUES ('msg-wait-old-followup', 'tenant-a', 'conv-wait-old', 'messenger',
+               'inbound', 'patient', '¿Hola? (seguimiento sintético)', 'received', ?)`,
+      ago(2),
+    );
+    const items = (await jsonOf(await req('/api/admin/conversations')))
+      .conversations as Row[];
+    expect(items[0].id).toBe('conv-wait-old'); // sigue siendo la más antigua
+    const since = Date.parse(String(items[0].waitingSince));
+    expect(Math.abs(Date.now() - 180 * 60_000 - since)).toBeLessThan(60_000);
+    const queue = await jsonOf(await req('/api/admin/conversations/human-queue'));
+    const oldest = Date.parse(String(queue.oldestWaitingSince));
+    expect(Math.abs(Date.now() - 180 * 60_000 - oldest)).toBeLessThan(60_000);
+  });
+
+  it('error de DB en human-queue responde 500, no un 0 fingido', async () => {
+    const { db, env, req } = await makeWorld();
+    env.DB = {
+      prepare: (sql: string) => {
+        if (sql.includes('waiting_count')) throw new Error('D1 caído (prueba)');
+        return db.prepare(sql);
+      },
+    };
+    const res = await req('/api/admin/conversations/human-queue');
+    expect(res.status).toBe(500);
+    const body = await jsonOf(res);
+    expect(body.waitingCount).toBeUndefined();
+    expect(body.code).toBe('internal_error');
   });
 });
 
@@ -260,10 +328,66 @@ describe('cola humana: responder como persona y devolver a Inés', () => {
     expect(convRow(db, 'conv-wait-old')).toMatchObject({ status: 'pending', ai_paused: 1 });
   });
 
-  it('«Ya atendí · devolver a Inés» reactiva solo ese hilo y limpia el pendiente', async () => {
-    const { db, req } = await makeWorld();
-    const res = await req('/api/admin/conversations/conv-wait-old/resume-ai', {
+  it('reintento Zapier de respuesta humana exitosa limpia el pendiente', async () => {
+    const { db, env, req } = await makeWorld();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('error', { status: 500 })));
+    const failed = await req('/api/admin/conversations/conv-wait-old/reply', {
+      method: 'POST', body: { body: 'Hola, le atiende una persona.' },
+    });
+    expect((await jsonOf(failed)).waitingHuman).toBe(true);
+    expect(convRow(db, 'conv-wait-old')).toMatchObject({ status: 'pending', ai_paused: 1 });
+
+    // El cron reintenta y Zapier acepta: ya fue atendida, sale de la
+    // cola con Inés pausada (la persona sigue llevando el hilo).
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const summary = await processZapierMessengerQueue(env as never);
+    expect(summary.outbound).toBe(1);
+    expect(convRow(db, 'conv-wait-old')).toMatchObject({ status: 'open', ai_paused: 1 });
+    const queue = await jsonOf(await req('/api/admin/conversations/human-queue'));
+    expect(queue.waitingCount).toBe(2);
+    // Y devolverla a Inés ya no se frena: no hay entrante sin responder.
+    const resume = await req('/api/admin/conversations/conv-wait-old/resume-ai', {
       method: 'POST', body: {},
+    });
+    expect(resume.status).toBe(200);
+    expect(convRow(db, 'conv-wait-old')).toMatchObject({ status: 'open', ai_paused: 0 });
+  });
+
+  it('reintento exitoso NO limpia el pendiente si la paciente escribió después de la respuesta', async () => {
+    const { db, env, req } = await makeWorld();
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('error', { status: 500 })));
+    await req('/api/admin/conversations/conv-wait-old/reply', {
+      method: 'POST', body: { body: 'Hola, le atiende una persona.' },
+    });
+    // Entrante nuevo posterior a la respuesta humana aún sin enviar.
+    db.insert(
+      `INSERT INTO messages
+         (id, tenant_id, conversation_id, channel, direction, sender_type, body, status, created_at)
+       VALUES ('msg-wait-old-newer', 'tenant-a', 'conv-wait-old', 'messenger',
+               'inbound', 'patient', 'Otra duda (sintético)', 'received', ?)`,
+      new Date(Date.now() + 1000).toISOString(),
+    );
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    await processZapierMessengerQueue(env as never);
+    // La respuesta salió, pero el mensaje nuevo sigue esperando persona.
+    expect(convRow(db, 'conv-wait-old')).toMatchObject({ status: 'pending', ai_paused: 1 });
+    const queue = await jsonOf(await req('/api/admin/conversations/human-queue'));
+    expect(queue.waitingCount).toBe(3);
+  });
+
+  it('«Ya atendí · devolver a Inés» se frena con entrante sin responder y solo fuerza con confirmación', async () => {
+    const { db, req } = await makeWorld();
+    // Sin responderle: devolverla la vararía (Inés no contesta mensajes
+    // ya guardados) y saldría de la cola. 409 y nada cambia.
+    const blocked = await req('/api/admin/conversations/conv-wait-old/resume-ai', {
+      method: 'POST', body: {},
+    });
+    expect(blocked.status).toBe(409);
+    expect((await jsonOf(blocked)).code).toBe('unanswered_message');
+    expect(convRow(db, 'conv-wait-old')).toMatchObject({ status: 'pending', ai_paused: 1 });
+    // Confirmación explícita de atención fuera del panel: sí devuelve.
+    const res = await req('/api/admin/conversations/conv-wait-old/resume-ai', {
+      method: 'POST', body: { force: true },
     });
     expect(res.status).toBe(200);
     const body = await jsonOf(res);
@@ -325,5 +449,12 @@ describe('cola humana: UI', () => {
     expect(view).toContain('Esperando persona');
     expect(view).toContain('Ya atendí · devolver a Inés');
     expect(view).toContain('waitingHuman');
+    // Ningún hilo se abre solo (auto-abrir marcaba leída a la que más
+    // llevaba esperando sin que nadie la eligiera).
+    expect(view).not.toContain('didAutoSelect');
+    expect(view).not.toContain('setSelectedId(conversations[0]');
+    expect(view).toContain('Ningún hilo se abre solo');
+    // Devolver con entrante sin responder pide confirmación explícita.
+    expect(view).toContain('unanswered_message');
   });
 });

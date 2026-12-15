@@ -107,6 +107,7 @@ import { adminRouter } from './routes/admin';
 import { webhooksRouter } from './routes/webhooks';
 import { googleRouter } from './routes/google';
 import { legalRouter } from './routes/legal';
+import { brandRouter } from './routes/brand';
 import { isLegalPath } from './routes/legal';
 import { processNotificationJobs } from './integrations/cron';
 import type { Env } from './lib/types';
@@ -673,6 +674,7 @@ app.route('/api/admin/google',googleRouter);
 app.route('/api/admin',adminRouter);
 app.route('/api/webhooks',webhooksRouter);
 app.all('/api/*', (c) => c.json({ error: 'Ruta no encontrada', code: 'not_found' }, 404));
+app.route('/', brandRouter);
 app.route('/', legalRouter);
 
 /**
