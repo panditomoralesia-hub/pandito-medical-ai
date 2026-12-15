@@ -643,6 +643,7 @@ async function processEvent(
 
     let reply: string | null = null;
     let senderType: 'ai' | 'system' = 'system';
+    let transferredToHuman = false;
     if (!text && !hasAttachment) {
       // Solo llega aquí un postback solo-payload (el mensaje vacío se
       // ignora antes de reclamar): entrante y ventana ya registrados,
@@ -698,6 +699,7 @@ async function processEvent(
         history,
       );
       reply = result.reply;
+      transferredToHuman = result.transferredToHuman === true;
       senderType = result.status === 'ok' ? 'ai' : 'system';
     } else {
       // IA apagada o sin DeepSeek: mensaje seguro que ofrece primero
@@ -705,7 +707,7 @@ async function processEvent(
       reply = offerFallbackMessage(bookingUrl(env, tenant.slug), aiSettings);
     }
 
-    if (reply && !guardrail) {
+    if (reply && !guardrail && !transferredToHuman) {
       // Relectura justo antes de enviar: ai_paused/ai_enabled se leyeron
       // al inicio y la IA pudo tardar segundos; si una persona tomó la
       // conversación (o apagó la IA) en ese lapso, la respuesta
@@ -713,7 +715,10 @@ async function processEvent(
       // quedan fuera: emergencia/clínico salen siempre (el 911 no
       // espera al panel) y además el propio guardrail ya pausó la
       // conversación arriba, así que la relectura vería ai_paused=1
-      // puesto por nosotros y suprimiría su mensaje seguro. Un
+      // puesto por nosotros y suprimiría su mensaje seguro. Igual
+      // con transfer_to_human: la tool pausa durante runAssistant y
+      // el acuse de derivación debe salir una vez; los siguientes
+      // mensajes ya quedan para la persona. Un
       // error de DB al releer no frena el envío (el estado leído al
       // inicio decía no pausada) ni marca failed: reintentar tras
       // tools ya ejecutadas sería peor que responder.

@@ -1194,6 +1194,29 @@ describe('Tools de la recepcionista', () => {
     expect(toolMsg?.content).toContain('1,200');
     expect(toolMsg?.content).not.toMatch(/manageToken|\/manage\/[A-Za-z0-9]/);
   });
+
+  it('transferencia: marca transferredToHuman para que el acuse no se suprima', async () => {
+    const { db } = stubDb(() => ({}));
+    mockDeepSeek([
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{
+          id: 'call-transfer',
+          type: 'function',
+          function: { name: 'transfer_to_human', arguments: '{"reason":"resultados"}' },
+        }],
+      },
+      { role: 'assistant', content: 'Claro 😊 Ya dejé su caso para que una persona del consultorio le ayude.' },
+    ]);
+    const result = await runAssistant(
+      env({ DB: db, DEEPSEEK_API_KEY: 'clave-falsa-de-prueba' }),
+      { ...CTX, conversationId: 'conv-1' },
+      'Perdí mis resultados y quiero que me ayuden',
+    );
+    expect(result.transferredToHuman).toBe(true);
+    expect(result.reply).toContain('una persona');
+  });
 });
 
 describe('Validador de salida: teléfono, WhatsApp, horario/precio en palabra, clínico', () => {

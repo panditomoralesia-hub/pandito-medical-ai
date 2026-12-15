@@ -4046,6 +4046,8 @@ export interface AssistantReply {
    * paciente; la respuesta visible va en reply.
    */
   detail?: string;
+  /** La corrida derivó a humano y pausó la IA; su acuse sí debe salir. */
+  transferredToHuman?: boolean;
 }
 
 function systemPrompt(
@@ -4566,19 +4568,19 @@ export async function runAssistant(
       });
       if (!res.ok) {
         console.error(`[deepseek] API respondió ${res.status}`);
-        return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed };
+        return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed, transferredToHuman };
       }
       const data = (await res.json()) as {
         choices?: { message?: ChatMessage }[];
       };
       const message = data.choices?.[0]?.message;
       if (!message) {
-        return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed };
+        return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed, transferredToHuman };
       }
       if (!message.tool_calls?.length) {
         const reply = (message.content ?? '').trim();
         if (!reply) {
-          return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed };
+          return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed, transferredToHuman };
         }
         // Validador determinista: vigencia/escasez/fecha de término/
         // fin de semana/precio u horario inventados NO salen tal cual;
@@ -4598,9 +4600,9 @@ export async function runAssistant(
           console.error(
             `[deepseek] salida del modelo bloqueada por validador: ${violations.join(', ')}`,
           );
-          return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed };
+          return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed, transferredToHuman };
         }
-        return { reply: withManageLink(reply), status: 'ok', toolsUsed };
+        return { reply: withManageLink(reply), status: 'ok', toolsUsed, transferredToHuman };
       }
       messages.push(message);
       for (const call of message.tool_calls) {
@@ -4695,9 +4697,9 @@ export async function runAssistant(
         });
       }
     }
-    return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed };
+    return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed, transferredToHuman };
   } catch (err) {
     console.error(`[deepseek] error de red (${errorName(err)}).`);
-    return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed };
+    return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed, transferredToHuman };
   }
 }
