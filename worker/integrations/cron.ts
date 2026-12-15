@@ -1,17 +1,20 @@
 /**
  * Entrada del cron (worker/index.ts importa processNotificationJobs de aquí).
- * Cada 15 min: procesa notification_jobs vencidos y, fuera de demo, si
+ * Cada 5 min: procesa notification_jobs vencidos y, fuera de demo, si
  * Google Calendar está configurado y conectado, refresca
  * external_busy_slots por doctora. Sin credenciales todo es no-op seguro
  * / adaptador de prueba. En demo explícito o con señales demo
  * contradictorias hay cero salidas externas: notificaciones caen a
  * test_logged y el sync de Google se omite por completo. Al final, y solo
  * en su ventana diaria, corre el hook de respaldo cifrado (ver abajo):
- * desactivado por defecto y aislado para no romper recordatorios.
+ * desactivado por defecto y aislado para no romper recordatorios. Tras
+ * él, en su propia ventana diaria (10 UTC), el hook de retención/ARCO
+ * (retention.ts): dry-run de conteos con RETENTION_PURGE_ENABLED='false',
+ * inerte sin flag y purga real solo con 'true' expreso fuera de demo.
  *
  * Confirmación inmediata (REVIEW-NOTIFICATIONS N-07): el cron es la red
  * de seguridad; sin despacho inmediato, la confirmación de una reserva
- * puede tardar hasta 15 min. processDueNotificationJobs existe para eso:
+ * puede tardar hasta 5 min. processDueNotificationJobs existe para eso:
  * procesa solo los jobs vencidos de esa cita (con revalidación de estado
  * y fallback a correo del procesador) y NO sincroniza Google Calendar,
  * para no cargar cada reserva con el sync completo. Automatización solo
@@ -43,7 +46,7 @@
  * cumplen TODAS estas condiciones, en este orden fail-closed:
  * (a) Ventana diaria 09:00–09:59 UTC (03:00–03:59 America/Mexico_City,
  *     bajo tráfico): fuera de ella ni siquiera lee la configuración de
- *     respaldo, así el cron de 15 min no exporta 96 veces al día.
+ *     respaldo, así el cron de 5 min no exporta 288 veces al día.
  * (b) Opt-in propio del cron BACKUP_CRON_ENABLED='true' (string exacto
  *     salvo trim/mayúsculas): habilitar el respaldo manual/pre-migración
  *     NO programa exportaciones diarias en este Worker; programarlas es
@@ -82,7 +85,7 @@
  * encuentra la cita o D1 falla, cancelar va sin filtro ni despacho
  * inmediato y reagendar va sin filtro (despacha con el id de la
  * respuesta, salvo no-op detectado); lo que quede pending sale en el
- * próximo cron (≤15 min). En la práctica esa pre-lectura nula suele ser
+ * próximo cron (≤5 min). En la práctica esa pre-lectura nula suele ser
  * token inválido y booking responde el error canónico sin crear jobs.
  * Igual, cualquier mutación futura sin despacho queda a cargo del cron;
  * el webhook en sí no despacha, lo hace la tool DeepSeek esperándolo.
@@ -109,6 +112,7 @@ import {
   isGoogleConfigured,
   syncBusySlots,
 } from './google-calendar';
+import { maybeRunScheduledRetention } from './retention';
 import {
   processNotificationJobs as processJobs,
   type ProcessOptions,
@@ -151,6 +155,7 @@ const EMPTY_SUMMARY: ProcessSummary = {
   skipped: 0,
   duplicates: 0,
   fallbackEmail: 0,
+  deadLetter: 0,
 };
 
 const SUMMARY_KEYS = Object.keys(EMPTY_SUMMARY) as (keyof ProcessSummary)[];
@@ -254,7 +259,7 @@ const BACKUP_EXPORT_STATUSES: readonly BackupExportResult['status'][] = [
 /**
  * backupId determinista por ventana diaria y entorno (UUID v5-like desde
  * SHA-256): el mismo día siempre pide el mismo objeto, así duplicados y
- * reintentos del cron de 15 min no crean respaldos extra ni sobrescriben
+ * reintentos del cron de 5 min no crean respaldos extra ni sobrescriben
  * (backup.ts hace head previo y put con onlyIf). Si el digest falla, el
  * caller omite el respaldo: nunca se cae a un id aleatorio, que rompería
  * la idempotencia de la ventana.
@@ -415,6 +420,13 @@ export async function processNotificationJobs(
   );
   await maybeRunScheduledBackup(env).catch((err) =>
     console.error('[cron] respaldo programado falló:', safeErrorName(err)),
+  );
+  // Retención/ARCO (retention.ts): última rama independiente, ventana
+  // diaria 10 UTC. Con RETENTION_PURGE_ENABLED='false' (valor en
+  // wrangler.jsonc) es dry-run de conteos sin escrituras; sin flag ni
+  // lee D1; la purga real exige 'true' expreso y no corre en demo.
+  await maybeRunScheduledRetention(env).catch((err) =>
+    console.error('[cron] retención falló:', safeErrorName(err)),
   );
   return summary;
 }

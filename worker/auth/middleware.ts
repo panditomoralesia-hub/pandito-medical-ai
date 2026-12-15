@@ -20,6 +20,13 @@
  *   exista o no, sin filtrar qué tenants hay.
  * - requireRole: superadmin pasa cualquier requireRole (es el rol máximo);
  *   el resto debe estar listado explícitamente.
+ * - RBAC mínimo (defensa en profundidad, rbacDenies): aunque una ruta
+ *   admin pierda su requireRole, doctor/receptionist NO entran a
+ *   finanzas, integraciones, usuarios, settings/automatizaciones/IA ni
+ *   exportación de pacientes; en pagos recepción solo registra (POST),
+ *   no lista, y doctor ni eso. Excepción deliberada: /api/admin/google
+ *   no se bloquea aquí porque la doctora opera SU propio calendario y
+ *   recepción ya recibe 403 dentro de esas rutas (no se tocan aquí).
  * - Guard demo fail-closed (REVIEW-TENANT T2): requireAuth revalida el
  *   entorno en cada petición; una sesión de cuenta demo
  *   (@demo.panditomedical.ai) fuera de un despliegue demo explícito
@@ -84,10 +91,65 @@ export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
     });
     return jsonError(c, unauthorized());
   }
+  // RBAC mínimo antes de cualquier handler: doctor/recepción no llegan
+  // a finanzas/integraciones/usuarios aunque la ruta olvide su rol.
+  if (rbacDenies(user.role, c.req.method, c.req.path)) {
+    return jsonError(c, forbidden());
+  }
   c.set('user', user);
   c.set('tenantId', user.tenantId);
   await next();
 });
+
+/**
+ * Prefijos /api/admin/ solo para clinic_admin/superadmin. Espejo de los
+ * adminOnly de worker/routes/admin.ts como segunda barrera: si una ruta
+ * nueva de finanzas/integraciones/usuarios nace sin requireRole, esto
+ * la cierra igual para doctor/receptionist.
+ */
+const ADMIN_ONLY_PREFIXES = [
+  '/api/admin/finance',
+  '/api/admin/integrations',
+  '/api/admin/users',
+  '/api/admin/settings',
+  '/api/admin/automations',
+  '/api/admin/templates',
+  '/api/admin/ai-settings',
+  '/api/admin/knowledge-base',
+  '/api/admin/notification-logs',
+  '/api/admin/patients/export.csv',
+] as const;
+
+/**
+ * true si el rol NO puede tocar esa ruta admin (RBAC mínimo).
+ * - clinic_admin/superadmin: todo.
+ * - doctor/receptionist: nada de ADMIN_ONLY_PREFIXES.
+ * - Pagos: recepción registra cobros (POST /api/admin/payments, su
+ *   trabajo en mostrador) pero no lista ni ve finanzas; doctor no
+ *   registra ni lista.
+ * La ruta se normaliza (minúsculas, barras repetidas, slash final,
+ * %XX) para que una variante cosmética no esquive la barrera; las
+ * rutas de Hono son case-sensitive, así que esto solo puede cerrar de
+ * más en rutas que de todos modos no existirían.
+ */
+export function rbacDenies(role: Role, method: string, rawPath: string): boolean {
+  if (role === 'superadmin' || role === 'clinic_admin') return false;
+  let path = rawPath;
+  try {
+    path = decodeURIComponent(path);
+  } catch {
+    /* % inválido: se juzga tal cual */
+  }
+  path = path.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/';
+  if (!path.startsWith('/api/admin/')) return false;
+  const verb = method.toUpperCase();
+  if (path === '/api/admin/payments' || path.startsWith('/api/admin/payments/')) {
+    return !(role === 'receptionist' && verb === 'POST' && path === '/api/admin/payments');
+  }
+  return ADMIN_ONLY_PREFIXES.some(
+    (prefix) => path === prefix || path.startsWith(`${prefix}/`),
+  );
+}
 
 export function requireRole(...roles: Role[]) {
   return createMiddleware<AppEnv>(async (c, next) => {

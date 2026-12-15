@@ -97,7 +97,7 @@ import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import type { Env } from '../lib/types';
 import { clientIp, safeErrorName, sha256hex } from '../lib/db';
-import { checkRateLimit } from '../lib/ratelimit';
+import { checkLocalRateLimit, checkRateLimit } from '../lib/ratelimit';
 import { resolveTenantHost } from '../lib/tenant-host';
 import { getTurnstileBlocker, isTurnstileRequired } from '../auth/demo-guard';
 import {
@@ -116,6 +116,7 @@ import {
   requireTenant,
   rescheduleByManageToken,
   type BookingOptions,
+  type TenantRow,
 } from '../booking/appointments';
 
 export const publicRouter = new Hono<{ Bindings: Env }>();
@@ -364,7 +365,7 @@ async function loadAutomations(
 /**
  * Despacho inmediato tras el commit de una creación fresca o de una
  * mutación manage exitosa (la confirmación/cancelación/reagendado
- * no espera al cron de 15 min), igual que fireDueNotifications del
+ * no espera al cron de 5 min), igual que fireDueNotifications del
  * admin: processDueNotificationJobs acotado a la cita, vía
  * waitUntil, sin bloquear la respuesta. Pasa por el procesador
  * existente, así hereda sus guardas: demo explícito o señales
@@ -373,7 +374,7 @@ async function loadAutomations(
  * Nunca se llama a un proveedor directo ni va el manage token en
  * ningún job/log. Un fallo del despacho no rompe la
  * reserva/mutación: queda logueado sin PII (safeErrorName) y el
- * cron de 15 min es la red de seguridad. Sin executionCtx (pruebas,
+ * cron de 5 min es la red de seguridad. Sin executionCtx (pruebas,
  * otros adapters) va fire-and-forget, como en admin.
  */
 function fireDueNotifications(
@@ -484,6 +485,39 @@ async function rateLimitWrites(
 }
 
 /**
+ * Freno anti-abuso en lecturas públicas (ops): antes /site,
+ * /availability y GET /manage/:token no tenían tope alguno.
+ * - /site y /availability: límite local por isolate (sin escritura
+ *   D1 por lectura; ver checkLocalRateLimit) generoso para navegación
+ *   legítima tras NAT compartido, pero corta el hammering sostenido
+ *   de una IP. Availability calcula slots, tope menor que site.
+ * - GET /manage/:token: límite D1 compartido (como las escrituras),
+ *   porque es la superficie de sondeo de tokens personales; 60/h por
+ *   IP deja abrir el enlace muchas veces y frena la enumeración.
+ * La IP va hasheada en la cubeta (ratelimit), nunca en claro ni en log.
+ */
+async function rateLimitReads(
+  c: Context<{ Bindings: Env }>,
+  bucket: 'site' | 'availability' | 'manage-read',
+): Promise<Response | null> {
+  const ip = clientIp(c.req.raw) || 'sin-ip';
+  const result =
+    bucket === 'manage-read'
+      ? await checkRateLimit(c.env.DB, `public-${bucket}:${ip}`, 60, 3600)
+      : await checkLocalRateLimit(
+          `public-${bucket}:${ip}`,
+          bucket === 'site' ? 300 : 120,
+          60,
+        );
+  if (result.allowed) return null;
+  c.header('Retry-After', String(result.retryAfterSeconds));
+  return c.json(
+    { error: 'Demasiados intentos. Espera unos minutos e inténtalo de nuevo.', code: 'rate_limited' },
+    429,
+  );
+}
+
+/**
  * Turnstile fail-closed en escrituras públicas (reserva y waitlist),
  * con la decisión canónica de worker/auth/demo-guard.ts:
  * - Bloqueante (obligatorio sin llaves utilizables: fuera de demo
@@ -501,6 +535,7 @@ async function rateLimitWrites(
 async function verifyTurnstile(
   c: Context<{ Bindings: Env }>,
   token: string | undefined,
+  expectedAction: 'booking' | 'waitlist',
 ): Promise<void> {
   const blocker = getTurnstileBlocker(c.env);
   if (blocker) {
@@ -541,8 +576,27 @@ async function verifyTurnstile(
       // se deja pasar sin verificar.
       signal: AbortSignal.timeout(5000),
     });
-    const data = (await res.json()) as { success?: boolean };
+    const data = (await res.json()) as {
+      success?: boolean;
+      hostname?: unknown;
+      action?: unknown;
+    };
     success = data.success === true;
+    // Si siteverify trae hostname/action, deben ser los de ESTA
+    // petición: un token acuñado en otro sitio (o para otra acción,
+    // p. ej. waitlist reusado en reserva) no pasa aunque success=true.
+    // Ausentes/vacíos no se inventan: compatibilidad con respuestas
+    // que no los traen y con JS cacheado sin action en el widget.
+    if (success && data.hostname !== undefined && data.hostname !== null && data.hostname !== '') {
+      let requestHostname = '';
+      try { requestHostname = new URL(c.req.url).hostname.toLowerCase(); } catch { /* sin hostname verificable: abajo falla */ }
+      success = typeof data.hostname === 'string'
+        && requestHostname !== ''
+        && data.hostname.trim().toLowerCase() === requestHostname;
+    }
+    if (success && data.action !== undefined && data.action !== null && data.action !== '') {
+      success = data.action === expectedAction;
+    }
   } catch {
     success = false;
   }
@@ -808,6 +862,48 @@ function resolvePublicTenantSlug(
   throw new BookingError(400, 'validation_error', 'Falta el consultorio (tenant).');
 }
 
+/**
+ * Tenant público validado contra la D1, con red para el host demo:
+ * tras convertir el tenant demo a su slug real (docs/TENANT-REAL.md)
+ * el slug 'demo' deja de existir y el default de workers.dev/
+ * localhost pediría un tenant inexistente. En host demo, si 'demo'
+ * ya no existe y hay exactamente UN tenant trial/active, ese es el
+ * consultorio de la URL de demo/preview y se sirve ese (su slug real
+ * viaja en la respuesta y el front reserva con él). Con cero o varios
+ * tenants no se adivina: 404 como siempre. Un 'demo' suspendido/
+ * cancelado NO cae a otro: apagarlo fue decisión, no conversión.
+ * Fuera del host demo no hay caída alguna: el slug manda.
+ */
+async function requirePublicTenant(
+  c: Context<{ Bindings: Env }>,
+  slug: string,
+): Promise<TenantRow> {
+  try {
+    return await requireTenant(c.env.DB, slug);
+  } catch (error) {
+    if (
+      slug !== 'demo' ||
+      !(error instanceof BookingError) ||
+      error.code !== 'tenant_not_found'
+    ) {
+      throw error;
+    }
+    let hostname = '';
+    try {
+      hostname = new URL(c.req.url).hostname;
+    } catch {
+      hostname = '';
+    }
+    if (resolveTenantHost(hostname).kind !== 'demo') throw error;
+    const { results } = await c.env.DB.prepare(
+      `SELECT id, slug, name, status, timezone, is_demo FROM tenants
+        WHERE status IN ('trial', 'active') LIMIT 2`,
+    ).all<TenantRow>();
+    if (results.length !== 1) throw error;
+    return results[0];
+  }
+}
+
 const patientSchema = z.object({
   fullName: z.string({ error: 'Escribe tu nombre completo.' }).trim().min(2, 'Escribe tu nombre completo.').max(120, 'Tu nombre es demasiado largo.'),
   phone: z
@@ -818,6 +914,18 @@ const patientSchema = z.object({
     .optional(),
   email: z.string({ error: 'Escribe un correo válido.' }).trim().email('Escribe un correo válido.').max(254, 'Escribe un correo válido.').optional(),
 }, { error: 'Escribe tus datos de paciente.' });
+
+// Reserva pública: correo de paciente OBLIGATORIO siempre (decisión de
+// Pandito), también con canal Messenger. El motor de booking lo exige
+// igual (email_required); aquí se frena en la puerta con el mismo texto.
+// La lista de espera sigue con patientSchema (correo según canal).
+const bookingPatientSchema = patientSchema.extend({
+  email: z
+    .string({ error: 'Escribe un correo válido: es obligatorio para registrar tu cita, aunque elijas avisos por Messenger.' })
+    .trim()
+    .email('Escribe un correo válido: es obligatorio para registrar tu cita, aunque elijas avisos por Messenger.')
+    .max(254, 'Escribe un correo válido: es obligatorio para registrar tu cita, aunque elijas avisos por Messenger.'),
+});
 
 // Solo correo/Messenger: 'whatsapp' (u otro canal) se rechaza con
 // error honesto en español; WhatsApp es solo contacto visible.
@@ -831,13 +939,15 @@ const notifyChannelSchema = z.enum(['email', 'messenger', 'both'], {
 
 publicRouter.get('/site', async (c) => {
   try {
+    const limited = await rateLimitReads(c, 'site');
+    if (limited) return limited;
     // Tenant por hostname si el host es de consultorio/demo; si no,
     // el ?tenant= explícito de siempre (resolvePublicTenantSlug).
     const slug = resolvePublicTenantSlug(
       c,
       c.req.query('tenant') ?? c.req.query('tenantSlug'),
     );
-    const tenant = await requireTenant(c.env.DB, slug);
+    const tenant = await requirePublicTenant(c, slug);
     const db = c.env.DB;
 
     const [settingsRes, servicesRes, clinicsRes, doctorsRes, hoursRes, honesty] =
@@ -985,6 +1095,8 @@ const availabilityQuerySchema = z.object({
 
 publicRouter.get('/availability', async (c) => {
   try {
+    const limited = await rateLimitReads(c, 'availability');
+    if (limited) return limited;
     const slug = resolvePublicTenantSlug(
       c,
       c.req.query('tenant') ?? c.req.query('tenantSlug'),
@@ -995,7 +1107,7 @@ publicRouter.get('/availability', async (c) => {
       doctorId: c.req.query('doctorId') || undefined,
       date: c.req.query('date'),
     });
-    const tenant = await requireTenant(c.env.DB, slug);
+    const tenant = await requirePublicTenant(c, slug);
     // Honestidad: sin espejo de Google conectado los horarios no
     // reflejan la agenda real (availabilityDemo=true). Tenant-scoped,
     // sin secretos; va en TODAS las respuestas de disponibilidad.
@@ -1037,6 +1149,7 @@ publicRouter.get('/availability', async (c) => {
       bufferBeforeMinutes: service.buffer_before_minutes,
       config,
       timeZone: tenant.timezone || DEFAULT_TIMEZONE,
+      env: c.env,
     });
 
     const slots = availability
@@ -1072,7 +1185,7 @@ const createAppointmentSchema = z.object({
     .string({ error: 'Falta la fecha/hora de la cita.' })
     .trim()
     .refine((v) => !Number.isNaN(new Date(v).getTime()), 'Fecha/hora inválida.'),
-  patient: patientSchema,
+  patient: bookingPatientSchema,
   notifyChannel: notifyChannelSchema.default('email'),
   consent: z.literal(true, {
     error: 'Necesitamos tu consentimiento para registrar la cita y enviarte avisos.',
@@ -1090,7 +1203,7 @@ publicRouter.post('/appointments', async (c) => {
     if (limited) return limited;
     const input = createAppointmentSchema.parse(await c.req.json().catch(() => null));
     const tenantSlug = resolvePublicTenantSlug(c, input.tenantSlug);
-    await verifyTurnstile(c, input.turnstileToken);
+    await verifyTurnstile(c, input.turnstileToken, 'booking');
 
     // Idempotency-Key: header o body; si vienen ambos y difieren es
     // error del cliente (mismo criterio que pagos en admin), no se
@@ -1111,13 +1224,15 @@ publicRouter.post('/appointments', async (c) => {
     // apagado o fuera de canal ni nace 'pending', así el cron no
     // puede reclamarlo entre el commit y el despacho. La paciente
     // no puede apagar ni encender avisos desde el POST.
-    const tenant = await requireTenant(c.env.DB, tenantSlug);
+    const tenant = await requirePublicTenant(c, tenantSlug);
     const automations = await loadAutomations(c.env.DB, tenant.id);
 
     const created = await createAppointment(
       c.env.DB,
       {
-        tenantSlug,
+        // Slug resuelto: en host demo tras la conversión puede ser el
+        // slug real aunque el front pidiera el default 'demo'.
+        tenantSlug: tenant.slug,
         serviceId: input.serviceId,
         clinicId: input.clinicId,
         doctorId: input.doctorId,
@@ -1174,6 +1289,8 @@ publicRouter.post('/appointments', async (c) => {
 
 publicRouter.get('/manage/:token', async (c) => {
   try {
+    const limited = await rateLimitReads(c, 'manage-read');
+    if (limited) return limited;
     const managed = await getManagedAppointment(c.env.DB, c.req.param('token'), {
       env: c.env,
     });
@@ -1330,11 +1447,12 @@ publicRouter.post('/waitlist', async (c) => {
     if (limited) return limited;
     const input = waitlistSchema.parse(await c.req.json().catch(() => null));
     const tenantSlug = resolvePublicTenantSlug(c, input.tenantSlug);
-    await verifyTurnstile(c, input.turnstileToken);
+    await verifyTurnstile(c, input.turnstileToken, 'waitlist');
+    const tenant = await requirePublicTenant(c, tenantSlug);
     const result = await addToWaitlist(
       c.env.DB,
       {
-        tenantSlug,
+        tenantSlug: tenant.slug,
         serviceId: input.serviceId,
         clinicId: input.clinicId,
         doctorId: input.doctorId,

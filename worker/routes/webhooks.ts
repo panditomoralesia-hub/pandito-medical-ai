@@ -6,7 +6,11 @@
  * DeepSeek/tools, disponibilidad/reserva D1, espejo Google y Resend; solo
  * cambia el transporte de salida. El puente Zapier valida secreto, encola
  * en D1 (webhook_events) y responde 202 para no chocar con el timeout de
- * Zapier; waitUntil procesa de inmediato y el cron de 15 min reintenta.
+ * Zapier; waitUntil procesa de inmediato y el cron de 5 min reintenta.
+ * El endpoint Zapier tiene rate limit D1 por IP y por página+PSID, y
+ * el procesamiento Zapier se serializa por conversación con un claim
+ * D1 (rate_limits) para que dos mensajes seguidos no se respondan
+ * fuera de orden ni con historial a medias.
  *
  * - GET: verificación de Meta con META_VERIFY_TOKEN (hub.challenge).
  * - POST: firma X-Hub-Signature-256 con META_APP_SECRET, FAIL-CLOSED:
@@ -74,7 +78,7 @@ import {
 import {
   CLINICAL_MESSAGE,
   EMERGENCY_MESSAGE,
-  detectGuardrail,
+  detectAssistantGuardrail,
 } from '../integrations/guardrails';
 import {
   isMessengerConfigured,
@@ -84,7 +88,8 @@ import {
   sendMessengerMessage,
   verifyMessengerSignature,
 } from '../integrations/messenger';
-import { safeErrorName, sha256hex, timingSafeEqual } from '../lib/db';
+import { clientIp, safeErrorName, sha256hex, timingSafeEqual } from '../lib/db';
+import { checkRateLimit } from '../lib/ratelimit';
 import {
   sendZapierMessengerMessage,
   zapierBridgeSecret,
@@ -581,8 +586,12 @@ async function processEvent(
       )
       .run();
 
-    // ¿Quién responde?
-    const guardrail = text ? detectGuardrail(text) : null;
+    // ¿Quién responde? Pre-clasificación COMPLETA (base + suplemento
+    // de guardrails.ts, la misma de runAssistant) ANTES de mirar si la
+    // IA está activa: con IA apagada/sin clave/demo una emergencia
+    // suplementaria («estoy en parto», stroke, typos, inglés) igual
+    // manda el 911, pausa y escala; nunca cae al fallback comercial.
+    const guardrail = text ? detectAssistantGuardrail(text) : null;
     const humanHandling = conversation.ai_paused === 1;
     if (guardrail) {
       // Emergencia/clínico escala a humano (regla KB-14/KB-15): pausar
@@ -767,7 +776,24 @@ async function processEvent(
           reply,
           JSON.stringify({
             send_status: sent.status,
+            // delivery es lo que la API del panel expone a la UI: un
+            // 2xx del Catch Hook es accepted_by_zapier, NO «enviado
+            // confirmado por el canal»; test_logged es cola de prueba
+            // y el resto, fallo visible. Antes la respuesta automática
+            // no traía delivery y la UI caía al status crudo 'sent'.
+            delivery:
+              sent.status === 'sent'
+                ? sent.provider === 'zapier'
+                  ? 'accepted_by_zapier'
+                  : 'sent'
+                : sent.status === 'test_logged'
+                  ? 'queued_test'
+                  : 'failed',
             detail: sent.detail,
+            // El reintento saliente respeta pausa/cierre/toma humana,
+            // salvo el mensaje seguro de guardrail: ese sale siempre
+            // (la propia escalación pausó la conversación).
+            ...(guardrail ? { guardrail } : {}),
             // Enlace respuesta<->evento para la barrera anti-duplicado
             // en reintento reclamado (ver priorReply arriba). La clave
             // es el mid o el hash evt-…: sin PSID ni texto en claro.
@@ -1029,7 +1055,7 @@ webhooksRouter.post('/messenger', async (c) => {
 /* Zapier corta cada acción a ~30 s y DeepSeek/tools pueden tardar    */
 /* más. Por eso el endpoint solo valida, encola en webhook_events y   */
 /* responde 202; waitUntil procesa de inmediato con el MISMO          */
-/* processEvent de Meta directo y el cron cada 15 min reclama failed o     */
+/* processEvent de Meta directo y el cron cada 5 min reclama failed o      */
 /* received atascados. No hace falta Cloudflare Queues ni otro        */
 /* binding/costo: D1 ya es la fuente de verdad y webhook_events ya    */
 /* tenía UNIQUE(provider, external_event_id) + CAS de reclamo.        */
@@ -1145,11 +1171,122 @@ async function terminalizeZapierQueueRow(
     .catch(() => undefined);
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Serialización por conversación (claim D1 existente)                 */
+/*                                                                    */
+/* Dos mensajes seguidos de la misma paciente pueden procesarse en    */
+/* paralelo (dos waitUntil, o waitUntil + cron): la IA respondía      */
+/* fuera de orden y con historial a medias. Sin migración nueva se   */
+/* usa rate_limits como claim: INSERT OR IGNORE de una cubeta-lock    */
+/* por tenant+PSID (hasheado, sin PSID en claro), robo CAS si el      */
+/* lock quedó atorado >3 min (worker muerto) y DELETE CAS al soltar.  */
+/* Si no se obtiene a tiempo, el evento NO se procesa desordenado:    */
+/* queda failed con created_at atrasado para que el cron lo reclame   */
+/* en la siguiente corrida, sin quemar intento. Un error de DB al     */
+/* reclamar el lock no pierde el mensaje: se procesa sin lock (la     */
+/* idempotencia por mid sigue protegiendo duplicados).                */
+/* ------------------------------------------------------------------ */
+
+const ZAPIER_CONV_LOCK_STALE_MS = 3 * 60 * 1000;
+
+interface ConversationLock {
+  bucketKey: string;
+  token: string;
+}
+
+async function acquireConversationLock(
+  env: IntegrationEnv,
+  tenantId: string,
+  psid: string,
+  waitMs: number,
+): Promise<ConversationLock | 'busy' | 'unlocked'> {
+  let bucketKey: string;
+  try {
+    bucketKey = `zapier-conv-lock:${await sha256hex(`${tenantId}:${psid}`)}`;
+  } catch {
+    return 'unlocked';
+  }
+  const deadline = Date.now() + Math.max(0, waitMs);
+  for (;;) {
+    const token = nowIso();
+    try {
+      const inserted = await env.DB.prepare(
+        `INSERT OR IGNORE INTO rate_limits
+           (bucket_key, count, window_start, expires_at, updated_at)
+         VALUES (?, 1, ?, ?, ?)`,
+      )
+        .bind(
+          bucketKey,
+          token,
+          new Date(Date.now() + ZAPIER_CONV_LOCK_STALE_MS).toISOString(),
+          token,
+        )
+        .run();
+      if ((inserted.meta.changes ?? 0) > 0) return { bucketKey, token };
+      const existing = await env.DB.prepare(
+        'SELECT window_start FROM rate_limits WHERE bucket_key = ?',
+      )
+        .bind(bucketKey)
+        .first<{ window_start: string }>();
+      const startedMs = existing
+        ? new Date(existing.window_start).getTime()
+        : Number.NaN;
+      if (
+        existing &&
+        (Number.isNaN(startedMs) ||
+          Date.now() - startedMs > ZAPIER_CONV_LOCK_STALE_MS)
+      ) {
+        // Lock atorado (o corrupto): robo CAS sobre el window_start
+        // exacto; solo un reclamante gana.
+        const stolen = await env.DB.prepare(
+          `UPDATE rate_limits
+              SET window_start = ?, expires_at = ?, updated_at = ?
+            WHERE bucket_key = ? AND window_start = ?`,
+        )
+          .bind(
+            token,
+            new Date(Date.now() + ZAPIER_CONV_LOCK_STALE_MS).toISOString(),
+            token,
+            bucketKey,
+            existing.window_start,
+          )
+          .run();
+        if ((stolen.meta.changes ?? 0) > 0) return { bucketKey, token };
+      }
+    } catch (err) {
+      console.error(
+        '[zapier] lock de conversación falló, se procesa sin lock:',
+        safeErrorName(err),
+      );
+      return 'unlocked';
+    }
+    if (Date.now() >= deadline) return 'busy';
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+}
+
+async function releaseConversationLock(
+  env: IntegrationEnv,
+  lock: ConversationLock | 'busy' | 'unlocked',
+): Promise<void> {
+  if (lock === 'busy' || lock === 'unlocked') return;
+  await env.DB.prepare(
+    'DELETE FROM rate_limits WHERE bucket_key = ? AND window_start = ?',
+  )
+    .bind(lock.bucketKey, lock.token)
+    .run()
+    .catch(() => undefined);
+}
+
 async function runZapierQueuedEvent(
   env: IntegrationEnv,
   tenant: TenantRef,
   payload: ZapierQueuePayload,
   claimCreatedAt: string,
+  // waitUntil espera a que termine el mensaje anterior del hilo; el
+  // cron no espera (waitMs=0): difiere y sigue con el resto del lote.
+  waitMs = 0,
 ): Promise<void> {
   if (!messengerPsidAllowed(env, payload.psid)) {
     // Candado PSID activado/cambiado con el evento ya encolado:
@@ -1165,6 +1302,39 @@ async function runZapierQueuedEvent(
       },
       'messenger_test_psid_lock',
     );
+    return;
+  }
+  const lock = await acquireConversationLock(
+    env,
+    tenant.id,
+    payload.psid,
+    waitMs,
+  );
+  if (lock === 'busy') {
+    // Otro mensaje del mismo hilo se está procesando: no responder
+    // fuera de orden. Queda failed reclamable ya (created_at atrasado
+    // más allá del stale) y sin quemar intento; el cron lo procesa
+    // cuando el hilo se libere. CAS con nuestro claim.
+    await env.DB.prepare(
+      `UPDATE webhook_events
+          SET status = 'failed', error = 'zapier_conversation_busy',
+              processed_at = NULL, payload_json = ?, created_at = ?
+        WHERE provider = 'meta_messenger' AND tenant_id = ?
+          AND external_event_id = ? AND status = 'received'
+          AND created_at = ?`,
+    )
+      .bind(
+        JSON.stringify({
+          ...payload,
+          attempts: Math.max(0, payload.attempts - 1),
+        }),
+        new Date(Date.now() - ZAPIER_STALE_MS - 60_000).toISOString(),
+        tenant.id,
+        payload.message_id,
+        claimCreatedAt,
+      )
+      .run()
+      .catch(() => undefined);
     return;
   }
   try {
@@ -1199,6 +1369,7 @@ async function runZapierQueuedEvent(
     // lo reintenta hasta ZAPIER_MAX_ATTEMPTS. Sin PII en el log.
     console.error('[zapier] procesar encolado falló:', safeErrorName(err));
   } finally {
+    await releaseConversationLock(env, lock);
     await scrubZapierQueuePayload(env, tenant.id, payload.message_id);
   }
 }
@@ -1359,7 +1530,18 @@ export async function processZapierMessengerQueue(
   }
 
   const { results: replies } = await env.DB.prepare(
-    `SELECT m.id, m.tenant_id, m.body, m.metadata_json, c.external_id AS psid
+    `SELECT m.id, m.tenant_id, m.body, m.metadata_json, m.sender_type,
+            m.created_at, c.external_id AS psid, c.status AS conversation_status,
+            c.ai_enabled, c.ai_paused,
+            EXISTS (
+              SELECT 1 FROM messages h
+               WHERE h.tenant_id = m.tenant_id
+                 AND h.conversation_id = m.conversation_id
+                 AND h.direction = 'outbound'
+                 AND h.sender_type = 'human'
+                 AND h.id != m.id
+                 AND h.created_at > m.created_at
+            ) AS human_replied_after
        FROM messages m
        JOIN conversations c ON c.id = m.conversation_id
       WHERE m.direction = 'outbound'
@@ -1375,8 +1557,46 @@ export async function processZapierMessengerQueue(
       tenant_id: string;
       body: string;
       metadata_json: string;
+      sender_type: string | null;
+      created_at: string;
       psid: string | null;
+      conversation_status: string | null;
+      ai_enabled: number | null;
+      ai_paused: number | null;
+      human_replied_after: number | null;
     }>();
+
+  // Cierre terminal visible del reintento saliente (CAS por metadata):
+  // send_status sale de ('failed','not_configured') para que el cron no
+  // lo vuelva a tomar, delivery='failed' para que la UI no lo pinte
+  // como cola de prueba ni enviado, y detail dice el motivo exacto.
+  const terminalizeReply = async (
+    row: (typeof replies)[number],
+    metadata: Record<string, unknown>,
+    sendStatus: 'dead_letter' | 'cancelled',
+    detail: string,
+  ): Promise<void> => {
+    await env.DB.prepare(
+      `UPDATE messages SET metadata_json = ?
+        WHERE id = ? AND tenant_id = ? AND status = 'failed'
+          AND metadata_json = ?`,
+    )
+      .bind(
+        JSON.stringify({
+          ...metadata,
+          transport: 'zapier',
+          send_status: sendStatus,
+          delivery: 'failed',
+          detail,
+          zapier_claim_at: null,
+        }),
+        row.id,
+        row.tenant_id,
+        row.metadata_json,
+      )
+      .run()
+      .catch(() => undefined);
+  };
 
   for (const row of replies) {
     let metadata: Record<string, unknown>;
@@ -1387,27 +1607,14 @@ export async function processZapierMessengerQueue(
       }
       metadata = parsed as Record<string, unknown>;
     } catch {
-      // Metadata corrupta: terminalizar para que no bloquee el lote del
-      // cron en cada corrida (la fila sigue visible como failed).
-      await env.DB.prepare(
-        `UPDATE messages SET metadata_json = ?
-          WHERE id = ? AND tenant_id = ? AND status = 'failed'
-            AND metadata_json = ?`,
-      )
-        .bind(
-          JSON.stringify({
-            transport: 'zapier',
-            send_status: 'test_logged',
-            detail: 'Metadata de reintento Zapier inválida; no se reenvió.',
-            zapier_attempts: ZAPIER_MAX_ATTEMPTS,
-            zapier_claim_at: null,
-          }),
-          row.id,
-          row.tenant_id,
-          row.metadata_json,
-        )
-        .run()
-        .catch(() => undefined);
+      // Metadata corrupta: DLQ terminal para que no bloquee el lote
+      // del cron en cada corrida (la fila sigue visible como failed).
+      await terminalizeReply(
+        row,
+        { zapier_attempts: ZAPIER_MAX_ATTEMPTS },
+        'dead_letter',
+        'dead_letter: metadata de reintento Zapier inválida; no se reenvió ni se reintentará.',
+      );
       continue;
     }
     const attempts =
@@ -1416,24 +1623,66 @@ export async function processZapierMessengerQueue(
         ? Math.floor(metadata.zapier_attempts)
         : 0;
     if (attempts >= ZAPIER_MAX_ATTEMPTS || !row.psid) {
-      await env.DB.prepare(
-        `UPDATE messages SET metadata_json = ?
-          WHERE id = ? AND tenant_id = ? AND status = 'failed'
-            AND metadata_json = ?`,
-      )
-        .bind(
-          JSON.stringify({
-            ...metadata,
-            send_status: 'test_logged',
-            zapier_attempts: ZAPIER_MAX_ATTEMPTS,
-            zapier_claim_at: null,
-          }),
-          row.id,
-          row.tenant_id,
-          row.metadata_json,
-        )
-        .run()
-        .catch(() => undefined);
+      await terminalizeReply(
+        row,
+        { ...metadata, zapier_attempts: ZAPIER_MAX_ATTEMPTS },
+        'dead_letter',
+        !row.psid
+          ? 'dead_letter: sin PSID vinculado en la conversación; no se reenvió ni se reintentará.'
+          : `dead_letter: intentos Zapier agotados (${attempts}/${ZAPIER_MAX_ATTEMPTS}); no se reintentará.`,
+      );
+      continue;
+    }
+    // El reintento respeta el estado ACTUAL de la conversación, no el
+    // de cuando se generó la respuesta:
+    // - cerrada: nada sale, ni siquiera una respuesta manual vieja;
+    // - pausa/toma humana o IA apagada: una respuesta automática
+    //   (ai/system) ya no interrumpe a la persona que lleva el hilo,
+    //   y si una persona ya respondió después, la automática quedó
+    //   obsoleta. La respuesta manual (human) sí sale con pausa: la
+    //   escribió la propia persona. El mensaje seguro de guardrail
+    //   sale siempre (su escalación pausó la conversación).
+    const isHumanReply = row.sender_type === 'human';
+    const isGuardrailReply =
+      metadata.guardrail === 'emergency' ||
+      metadata.guardrail === 'clinical' ||
+      // Filas anteriores a metadata.guardrail: el texto seguro exacto.
+      row.body === EMERGENCY_MESSAGE ||
+      row.body === CLINICAL_MESSAGE;
+    if (row.conversation_status === 'closed') {
+      await terminalizeReply(
+        row,
+        metadata,
+        'cancelled',
+        'Reintento cancelado: la conversación está cerrada; no se envió.',
+      );
+      continue;
+    }
+    if (!isHumanReply && !isGuardrailReply && row.ai_paused === 1) {
+      await terminalizeReply(
+        row,
+        metadata,
+        'cancelled',
+        'Reintento cancelado: una persona tomó la conversación (IA pausada); la respuesta automática ya no se envió.',
+      );
+      continue;
+    }
+    if (!isHumanReply && !isGuardrailReply && row.human_replied_after === 1) {
+      await terminalizeReply(
+        row,
+        metadata,
+        'cancelled',
+        'Reintento cancelado: una persona ya respondió después en este hilo; la respuesta automática quedó obsoleta y no se envió.',
+      );
+      continue;
+    }
+    if (row.sender_type === 'ai' && row.ai_enabled === 0) {
+      await terminalizeReply(
+        row,
+        metadata,
+        'cancelled',
+        'Reintento cancelado: la IA está apagada en esta conversación; la respuesta automática ya no se envió.',
+      );
       continue;
     }
     const claimAt =
@@ -1473,10 +1722,30 @@ export async function processZapierMessengerQueue(
       lastInboundAt:
         typeof metadata.inbound_at === 'string' ? metadata.inbound_at : null,
     });
+    // Si este intento agotó el tope y sigue fallando, queda DLQ ya,
+    // sin esperar otra corrida del cron para terminalizarlo.
+    const exhausted =
+      sent.status !== 'sent' &&
+      sent.status !== 'test_logged' &&
+      // not_configured no quema intentos: si el puente se termina de
+      // configurar dentro de la ventana de 24 h, el reintento sale;
+      // fuera de ventana, skipped_window lo terminaliza solo.
+      sent.status !== 'not_configured' &&
+      attempts + 1 >= ZAPIER_MAX_ATTEMPTS;
     const nextMetadata = {
       ...claimedMetadata,
-      send_status: sent.status,
-      detail: sent.detail,
+      zapier_attempts:
+        sent.status === 'not_configured' ? attempts : attempts + 1,
+      send_status: exhausted ? 'dead_letter' : sent.status,
+      delivery:
+        sent.status === 'sent'
+          ? 'accepted_by_zapier'
+          : sent.status === 'test_logged'
+            ? 'queued_test'
+            : 'failed',
+      detail: exhausted
+        ? `dead_letter: intentos Zapier agotados (${attempts + 1}/${ZAPIER_MAX_ATTEMPTS}); no se reintentará. Último error: ${sent.detail}`
+        : sent.detail,
       zapier_claim_at: null,
     };
     await env.DB.prepare(
@@ -1548,7 +1817,30 @@ function zapierTruthy(value: unknown): boolean {
   );
 }
 
+// Rate limits del puente (cubetas D1 hasheadas, ver lib/ratelimit):
+// por IP antes de validar el secreto (frena adivinación/DoS barato) y
+// por página+PSID tras validar el payload (un loop de Zapier o una
+// ráfaga de una paciente no quema DeepSeek sin tope). Generosos para
+// una clínica: 600/min por IP (Zapier comparte egress) y 20/min por
+// paciente, muy por encima de una conversación humana.
+const ZAPIER_IP_RATE_LIMIT = 600;
+const ZAPIER_PSID_RATE_LIMIT = 20;
+const ZAPIER_RATE_WINDOW_SECONDS = 60;
+
 webhooksRouter.post('/zapier/messenger', async (c) => {
+  const ipRate = await checkRateLimit(
+    c.env.DB,
+    `zapier-webhook-ip:${clientIp(c.req.raw)}`,
+    ZAPIER_IP_RATE_LIMIT,
+    ZAPIER_RATE_WINDOW_SECONDS,
+  );
+  if (!ipRate.allowed) {
+    return c.json(
+      { error: 'Demasiadas peticiones; reintenta en un momento.', code: 'rate_limited' },
+      429,
+      { 'Retry-After': String(ipRate.retryAfterSeconds) },
+    );
+  }
   const declared = c.req.header('content-length')?.trim();
   if (
     declared !== undefined &&
@@ -1634,6 +1926,23 @@ webhooksRouter.post('/zapier/messenger', async (c) => {
     );
   }
 
+  const psidRate = await checkRateLimit(
+    c.env.DB,
+    `zapier-webhook-psid:${pageId}:${psid}`,
+    ZAPIER_PSID_RATE_LIMIT,
+    ZAPIER_RATE_WINDOW_SECONDS,
+  );
+  if (!psidRate.allowed) {
+    return c.json(
+      {
+        error: 'Demasiados mensajes seguidos de esta conversación; reintenta en un momento.',
+        code: 'rate_limited',
+      },
+      429,
+      { 'Retry-After': String(psidRate.retryAfterSeconds) },
+    );
+  }
+
   if (!messengerPsidAllowed(c.env, psid)) {
     // Prueba controlada: no encolar a nadie fuera del candado. Antes se
     // encolaba con texto/PSID y processEvent retornaba sin cerrar la
@@ -1695,6 +2004,9 @@ webhooksRouter.post('/zapier/messenger', async (c) => {
     tenant,
     queuePayload,
     queued.claimCreatedAt,
+    // Serialización por hilo: espera hasta 25 s a que termine el
+    // mensaje anterior de esta conversación; si no, difiere al cron.
+    25_000,
   );
   try {
     c.executionCtx.waitUntil(work);

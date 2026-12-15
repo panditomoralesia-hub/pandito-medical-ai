@@ -57,6 +57,7 @@ import {
   disconnectGoogleCalendar,
   encryptToken,
   getGoogleAuthUrl,
+  getGoogleCalendarHealth,
   GOOGLE_SCOPES,
   isValidGoogleCalendarId,
   listGoogleCalendars,
@@ -558,6 +559,13 @@ googleRouter.get('/status', requireAuth, tenantScope, async (c) => {
     rows.map(async (row) => {
       const status = await deriveDoctorStatus(c, config.configured, row);
       const selection = await loadGoogleCalendarSelection(c.env, tenantId, row.id);
+      // Salud completa del espejo (frescura busy que bloquea
+      // disponibilidad, alerta OAuth preventiva y espejos
+      // pendientes) para que el panel avise ANTES de que la agenda
+      // se cierre por stale o el refresh token caduque. Se construye
+      // campo por campo: jamás tokens (ni cifrados), ni valores de
+      // secretos; solo estados, marcas de tiempo y conteos.
+      const health = await getGoogleCalendarHealth(c.env, tenantId, row.id);
       return {
         doctorId: row.id,
         doctorName: row.full_name,
@@ -570,6 +578,30 @@ googleRouter.get('/status', requireAuth, tenantScope, async (c) => {
         lastSyncAt: row.conn_last_sync_at ?? null,
         busySlots: typeof row.busy_slots === 'number' ? row.busy_slots : 0,
         canOperate: canOperateGoogle(user, row),
+        health: {
+          busy: {
+            applicable: health.busy.applicable,
+            fresh: health.busy.fresh,
+            blocksAvailability: health.busy.blocksAvailability,
+            busySyncedAt: health.busy.busySyncedAt,
+            ageMs: health.busy.ageMs,
+            maxAgeMs: health.busy.maxAgeMs,
+            connectionError: health.busy.connectionError,
+            reason: health.busy.reason,
+          },
+          oauth: {
+            connected: health.oauth.connected,
+            status: health.oauth.status,
+            accessTokenExpiresAt: health.oauth.accessTokenExpiresAt,
+            accessTokenExpiresSoon: health.oauth.accessTokenExpiresSoon,
+            refreshTokenIssuedAt: health.oauth.refreshTokenIssuedAt,
+            refreshTokenAgeDays: health.oauth.refreshTokenAgeDays,
+            oauthAlert: health.oauth.oauthAlert,
+            reconnectRecommended: health.oauth.reconnectRecommended,
+          },
+          pendingMirrors: health.pendingMirrors,
+          previousWriteCalendarIds: health.previousWriteCalendarIds,
+        },
       };
     }),
   );

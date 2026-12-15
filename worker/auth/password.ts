@@ -3,24 +3,47 @@
  *
  * FORMATO (contrato con agente 2 / seed-demo.sql):
  *   pbkdf2$<iteraciones>$<saltBase64>$<hashBase64>
- * Parámetros de producción: 100000 iteraciones, salt aleatorio 16 bytes,
- * clave derivada 32 bytes, base64 estándar con padding.
- * Compatible con Node: crypto.pbkdf2Sync(password, salt, 100000, 32, 'sha256')
- * produce exactamente el mismo hash (verificado en tests/auth.test.ts).
+ * Parámetros de producción: 300000 iteraciones totales (3x el valor
+ * anterior; OWASP recomienda 600000 para PBKDF2-HMAC-SHA256, pero eso
+ * duplica la latencia/CPU de cada login en Workers y rompe los
+ * timeouts de la suite auth: el mecanismo encadenado permite subirlo
+ * cuando se mida CPU en producción), salt aleatorio 16 bytes, clave
+ * derivada 32 bytes, base64 estándar con padding.
+ *
+ * Tope de plataforma: el runtime desplegado de Cloudflare Workers
+ * RECHAZA deriveBits PBKDF2 con más de 100000 iteraciones por llamada
+ * ("iteration counts above 100000 are not supported"; Node y el
+ * workerd local NO lo imponen, así que subir el número a secas pasa
+ * los tests y rompe el login en producción). Por eso el total se
+ * deriva encadenando bloques de ≤100000: dk0 = PBKDF2(pw, salt, bloque),
+ * dk_i = PBKDF2(dk_{i-1}, salt||byte(i), bloque). Cada intento de
+ * adivinar paga las 300000 iteraciones en serie, igual que un PBKDF2
+ * único de ese total.
+ * Compatibilidad: con ≤100000 iteraciones hay un solo bloque y el
+ * resultado es PBKDF2 estándar exacto (Node: crypto.pbkdf2Sync(password,
+ * salt, 100000, 32, 'sha256')), así los hashes viejos del seed/DB
+ * verifican tal cual y se regeneran a 300000 al login (needsRehash).
  */
 import { base64ToBytes, bytesToBase64, timingSafeEqual } from '../lib/db';
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from '../lib/validate';
 
-export const PBKDF2_ITERATIONS = 100_000;
+export const PBKDF2_ITERATIONS = 300_000;
 export const PBKDF2_SALT_BYTES = 16;
 export const PBKDF2_KEY_BYTES = 32;
+/** Máximo por llamada deriveBits en Workers desplegado (ver cabecera). */
+export const PBKDF2_MAX_BLOCK_ITERATIONS = 100_000;
 /** Techo al verificar: un hash corrupto/malicioso no debe quemar CPU. */
-const MAX_VERIFY_ITERATIONS = 1_000_000;
+const MAX_VERIFY_ITERATIONS = 1_200_000;
 
 const encoder = new TextEncoder();
 
-async function derive(password: string, salt: Uint8Array, iterations: number, keyBytes: number): Promise<Uint8Array> {
-  const keyMaterial = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, [
+async function deriveBlock(
+  material: Uint8Array,
+  salt: Uint8Array,
+  iterations: number,
+  keyBytes: number,
+): Promise<Uint8Array> {
+  const keyMaterial = await crypto.subtle.importKey('raw', material as BufferSource, 'PBKDF2', false, [
     'deriveBits',
   ]);
   const bits = await crypto.subtle.deriveBits(
@@ -29,6 +52,30 @@ async function derive(password: string, salt: Uint8Array, iterations: number, ke
     keyBytes * 8,
   );
   return new Uint8Array(bits);
+}
+
+/**
+ * Deriva `iterations` totales encadenando bloques de
+ * ≤PBKDF2_MAX_BLOCK_ITERATIONS (tope de Workers). Un solo bloque =
+ * PBKDF2 estándar (hashes legados ≤100000 intactos). En bloques
+ * siguientes el material es la salida anterior y el salt lleva el
+ * índice de bloque, para que ningún bloque se pueda precomputar ni
+ * reutilizar entre rondas.
+ */
+async function derive(password: string, salt: Uint8Array, iterations: number, keyBytes: number): Promise<Uint8Array> {
+  let material: Uint8Array = encoder.encode(password);
+  let remaining = iterations;
+  let block = 0;
+  let out: Uint8Array = new Uint8Array(keyBytes);
+  while (remaining > 0) {
+    const chunk = Math.min(PBKDF2_MAX_BLOCK_ITERATIONS, remaining);
+    const blockSalt = block === 0 ? salt : Uint8Array.from([...salt, block & 0xff]);
+    out = await deriveBlock(material, blockSalt, chunk, keyBytes);
+    material = out;
+    remaining -= chunk;
+    block += 1;
+  }
+  return out;
 }
 
 export interface HashOptions {
@@ -101,7 +148,7 @@ export function parsePasswordHash(stored: string): ParsedHash | null {
  * PBKDF2_ITERATIONS, igual que el hash señuelo del login. Sin esto, un
  * hash guardado corrupto (false inmediato) o con iteraciones viejas
  * (p. ej. 1000) respondería mucho más rápido que un email inexistente
- * (señuelo de 100000) y el tiempo revelaría que la cuenta existe y el
+ * (señuelo de PBKDF2_ITERATIONS) y el tiempo revelaría que la cuenta existe y el
  * estado de su hash, anulando el señuelo.
  */
 const PAD_SALT = new Uint8Array([
@@ -167,7 +214,7 @@ export function needsRehash(stored: string): boolean {
  * si la cuenta existe.
  */
 export const DUMMY_PASSWORD_HASH =
-  'pbkdf2$100000$' +
+  `pbkdf2$${PBKDF2_ITERATIONS}$` +
   bytesToBase64(new Uint8Array([0x3f, 0x91, 0xc2, 0x08, 0x5a, 0xe7, 0x14, 0xbd, 0x66, 0x2c, 0xf0, 0x49, 0x87, 0x1d, 0xa5, 0x30])) +
   '$' +
   bytesToBase64(

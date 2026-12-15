@@ -1,7 +1,10 @@
 /**
  * Router de autenticación — montado por el coordinador en /api/auth.
  * Contrato: POST /login {email,password} -> {user:{id,email,role,tenantId}}
- * + cookie HttpOnly; POST /logout; GET /me -> {user}.
+ * + cookie HttpOnly; POST /logout; GET /me -> {user, security}.
+ * Cuenta propia (requireAuth): POST /change-password, GET /sessions,
+ * POST /sessions/revoke-others, DELETE /sessions/:id. Superadmin:
+ * GET /tenants (picker del panel; solo id/slug/nombre/estado).
  *
  * Seguridad:
  * - Error de login genérico e idéntico si el email no existe, la contraseña
@@ -52,8 +55,8 @@
  * tras validar la contraseña responde 403 mfa_not_available en vez de
  * dejar pasar solo con contraseña. Ver totp.ts.
  */
-import { Hono } from 'hono';
-import { isDemoAccessBlocked } from '../auth/demo-guard';
+import { Hono, type Context } from 'hono';
+import { isDemoAccessBlocked, isDemoAccountEmail } from '../auth/demo-guard';
 import { requireAuth } from '../auth/middleware';
 import {
   DUMMY_PASSWORD_HASH,
@@ -69,22 +72,35 @@ import {
   deleteSession,
   getSessionUser,
   isMfaEnabled,
+  listUserSessions,
   readSessionCookie,
+  revokeOtherUserSessions,
+  revokeUserSessionById,
+  SESSION_IDLE_SECONDS,
+  SESSION_TTL_SECONDS,
   setSessionCookie,
   userRowToAuthUser,
   type UserRow,
 } from '../auth/session';
-import { audit, clientIp, safeErrorName, sha256hex } from '../lib/db';
+import { audit, clientIp, nowIso, safeErrorName, sha256hex } from '../lib/db';
 import {
+  ApiError,
   badRequest,
   forbidden,
   invalidCredentials,
   jsonError,
+  notFound,
   tooManyRequests,
+  unauthorized,
 } from '../lib/errors';
 import { checkRateLimit, resetRateLimit } from '../lib/ratelimit';
 import type { AppEnv } from '../lib/types';
-import { parseLoginBody, readJsonBody } from '../lib/validate';
+import {
+  MAX_PASSWORD_LENGTH,
+  MIN_PASSWORD_LENGTH,
+  parseLoginBody,
+  readJsonBody,
+} from '../lib/validate';
 import { adminSetupPage, adminSetupSubmit } from './admin-setup';
 
 export const authRouter = new Hono<AppEnv>();
@@ -355,9 +371,293 @@ authRouter.post('/logout', async (c) => {
   return c.json({ ok: true });
 });
 
-authRouter.get('/me', requireAuth, (c) => {
+authRouter.get('/me', requireAuth, async (c) => {
   c.header('Cache-Control', 'no-store');
-  return c.json({ user: c.get('user') });
+  const user = c.get('user');
+  // Estado MFA honesto para «Mi cuenta»: available=false siempre hasta
+  // que exista el flujo completo (ver cabecera); enabled refleja la
+  // fila real (si estuviera activo, requireAuth ya habría revocado la
+  // sesión fail-closed, así que en la práctica llega false).
+  const row = await c.env.DB.prepare('SELECT mfa_enabled FROM users WHERE id = ?')
+    .bind(user.id)
+    .first<UserRow>();
+  return c.json({
+    user,
+    security: {
+      mfaEnabled: isMfaEnabled(row),
+      mfaAvailable: false,
+      idleTimeoutSeconds: SESSION_IDLE_SECONDS,
+      sessionTtlSeconds: SESSION_TTL_SECONDS,
+    },
+  });
+});
+
+// ---------- Cuenta propia: contraseña y sesiones ----------
+
+const CHANGE_PASSWORD_LIMIT = 5;
+const CHANGE_PASSWORD_WINDOW_SECONDS = 15 * 60;
+const REVOKE_SESSIONS_LIMIT = 30;
+const REVOKE_SESSIONS_WINDOW_SECONDS = 15 * 60;
+
+/** Mismo criterio de Content-Type JSON exacto que el login. */
+function hasJsonContentType(c: { req: { header(name: string): string | undefined } }): boolean {
+  const mediaType = (c.req.header('content-type') ?? '').split(';')[0].trim().toLowerCase();
+  return /^application\/([a-z0-9!#$&^_.+-]+\+)?json$/.test(mediaType);
+}
+
+/**
+ * Cambio de contraseña propio: exige la actual, aplica la política de
+ * creación (MIN..MAX), actualiza con CAS sobre el hash viejo, rota la
+ * sesión actual (token nuevo) y revoca TODAS las demás sesiones de la
+ * cuenta. Cuentas demo del seed: prohibido (credenciales compartidas
+ * conocidas; cambiarlas desde el panel rompería el acceso demo y no
+ * aporta seguridad real: el candado demo sigue mandando).
+ */
+authRouter.post('/change-password', requireAuth, async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const user = c.get('user');
+  if (isDemoAccountEmail(user.email)) {
+    return jsonError(
+      c,
+      forbidden(
+        'Las cuentas demo usan credenciales compartidas del seed y su contraseña no se cambia desde el panel.',
+        'demo_password_readonly',
+      ),
+    );
+  }
+  if (!hasJsonContentType(c)) {
+    return jsonError(c, badRequest('Contraseña actual y nueva son obligatorias'));
+  }
+  const body = await readJsonBody(c.req.raw);
+  const record =
+    body && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : null;
+  const currentPassword = record?.currentPassword;
+  const newPassword = record?.newPassword;
+  if (
+    typeof currentPassword !== 'string' ||
+    currentPassword.length === 0 ||
+    currentPassword.length > MAX_PASSWORD_LENGTH ||
+    typeof newPassword !== 'string' ||
+    newPassword.length < MIN_PASSWORD_LENGTH ||
+    newPassword.length > MAX_PASSWORD_LENGTH
+  ) {
+    return jsonError(
+      c,
+      badRequest(
+        `La contraseña nueva debe tener entre ${MIN_PASSWORD_LENGTH} y ${MAX_PASSWORD_LENGTH} caracteres.`,
+        'password_policy',
+      ),
+    );
+  }
+  if (newPassword === currentPassword) {
+    return jsonError(
+      c,
+      badRequest('La contraseña nueva debe ser distinta de la actual.', 'password_reused'),
+    );
+  }
+  const ip = clientIp(c.req.raw);
+  const rateKey = `change-password:${user.id}:${ip}`;
+  const rate = await checkRateLimit(
+    c.env.DB,
+    rateKey,
+    CHANGE_PASSWORD_LIMIT,
+    CHANGE_PASSWORD_WINDOW_SECONDS,
+  );
+  if (!rate.allowed) {
+    c.header('Retry-After', String(rate.retryAfterSeconds));
+    return jsonError(c, tooManyRequests());
+  }
+  const row = await c.env.DB.prepare(
+    'SELECT password_hash, mfa_enabled FROM users WHERE id = ?',
+  )
+    .bind(user.id)
+    .first<UserRow>();
+  if (!row || typeof row.password_hash !== 'string') {
+    return jsonError(c, unauthorized());
+  }
+  if (isMfaEnabled(row)) {
+    return jsonError(
+      c,
+      forbidden(
+        'Esta cuenta tiene la verificación en dos pasos (MFA) activada, pero MFA aún no está disponible en la plataforma. Contacta al administrador.',
+        'mfa_not_available',
+      ),
+    );
+  }
+  const currentOk = await verifyPassword(currentPassword, row.password_hash);
+  if (!currentOk) {
+    await audit(c.env.DB, {
+      tenantId: user.tenantId,
+      userId: user.id,
+      action: 'auth.account_update_failed',
+      entityType: 'user',
+      entityId: user.id,
+      ip,
+    });
+    return jsonError(
+      c,
+      new ApiError(401, 'La contraseña actual no es correcta.', 'current_password_invalid'),
+    );
+  }
+  const upgraded = await hashPassword(newPassword);
+  // CAS sobre el hash verificado: un cambio concurrente no se pisa.
+  const updated = await c.env.DB.prepare(
+    'UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ? AND password_hash = ?',
+  )
+    .bind(upgraded, nowIso(), user.id, row.password_hash)
+    .run();
+  if ((updated.meta?.changes ?? 0) === 0) {
+    return jsonError(
+      c,
+      new ApiError(
+        409,
+        'La contraseña cambió en otra sesión mientras hacías esto. Vuelve a intentarlo.',
+        'password_changed_concurrently',
+      ),
+    );
+  }
+  // Rotación + revocación del resto. La contraseña YA cambió: si esto
+  // falla no se finge éxito total; se deja la cookie nueva si se creó
+  // y se responde 500 honesto para que la persona revoque a mano desde
+  // «Mi cuenta» (la ruta de revocación sigue disponible).
+  const priorToken = readSessionCookie(c);
+  let otherSessionsRevoked = 0;
+  try {
+    const session = await createSession(c.env.DB, user.id);
+    const revoked = await revokeOtherUserSessions(c.env.DB, user.id, session.token);
+    // revoked incluye la sesión anterior de este navegador.
+    otherSessionsRevoked = Math.max(0, revoked - (priorToken ? 1 : 0));
+    setSessionCookie(c, session.token);
+  } catch (err) {
+    console.error('[auth] cambio de contraseña: rotar/revocar sesiones falló:', safeErrorName(err));
+    await audit(c.env.DB, {
+      tenantId: user.tenantId,
+      userId: user.id,
+      action: 'auth.account_updated',
+      entityType: 'user',
+      entityId: user.id,
+      metadata: { sessions_revoked: false },
+      ip,
+    });
+    return jsonError(
+      c,
+      new ApiError(
+        500,
+        'La contraseña sí cambió, pero no se pudieron revocar las demás sesiones. Ciérralas desde Mi cuenta.',
+        'password_changed_sessions_not_revoked',
+      ),
+    );
+  }
+  await resetRateLimit(c.env.DB, rateKey);
+  // Acción sin palabras de credencial: audit() sanea a
+  // 'accion_desconocida' cualquier acción con password/credential/clave.
+  await audit(c.env.DB, {
+    tenantId: user.tenantId,
+    userId: user.id,
+    action: 'auth.account_updated',
+    entityType: 'user',
+    entityId: user.id,
+    metadata: { other_sessions_revoked: otherSessionsRevoked },
+    ip,
+  });
+  return c.json({ ok: true, otherSessionsRevoked });
+});
+
+/** Sesiones propias vivas + estado MFA honesto (sin simular MFA). */
+authRouter.get('/sessions', requireAuth, async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const user = c.get('user');
+  const [sessions, row] = await Promise.all([
+    listUserSessions(c.env.DB, user.id, readSessionCookie(c)),
+    c.env.DB.prepare('SELECT mfa_enabled FROM users WHERE id = ?')
+      .bind(user.id)
+      .first<UserRow>(),
+  ]);
+  return c.json({
+    sessions,
+    idleTimeoutSeconds: SESSION_IDLE_SECONDS,
+    sessionTtlSeconds: SESSION_TTL_SECONDS,
+    mfa: { enabled: isMfaEnabled(row), available: false },
+  });
+});
+
+async function revokeRateLimited(c: Context<AppEnv>): Promise<boolean> {
+  const rate = await checkRateLimit(
+    c.env.DB,
+    `revoke-sessions:${c.get('user').id}:${clientIp(c.req.raw)}`,
+    REVOKE_SESSIONS_LIMIT,
+    REVOKE_SESSIONS_WINDOW_SECONDS,
+  );
+  if (!rate.allowed) c.header('Retry-After', String(rate.retryAfterSeconds));
+  return rate.allowed;
+}
+
+/** Cierra todas las sesiones propias excepto la de este navegador. */
+authRouter.post('/sessions/revoke-others', requireAuth, async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const user = c.get('user');
+  if (!(await revokeRateLimited(c))) return jsonError(c, tooManyRequests());
+  const revoked = await revokeOtherUserSessions(c.env.DB, user.id, readSessionCookie(c));
+  await audit(c.env.DB, {
+    tenantId: user.tenantId,
+    userId: user.id,
+    action: 'auth.sessions_revoked_others',
+    entityType: 'user',
+    entityId: user.id,
+    metadata: { revoked },
+    ip: clientIp(c.req.raw),
+  });
+  return c.json({ ok: true, revoked });
+});
+
+/** Cierra una sesión propia por id (la actual = logout con cookie limpia). */
+authRouter.delete('/sessions/:id', requireAuth, async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const user = c.get('user');
+  if (!(await revokeRateLimited(c))) return jsonError(c, tooManyRequests());
+  const sessionId = c.req.param('id');
+  const own = await listUserSessions(c.env.DB, user.id, readSessionCookie(c));
+  const target = own.find((s) => s.id === sessionId);
+  if (!target) return jsonError(c, notFound('Sesión no encontrada.', 'session_not_found'));
+  const deleted = await revokeUserSessionById(c.env.DB, user.id, sessionId);
+  if (!deleted) return jsonError(c, notFound('Sesión no encontrada.', 'session_not_found'));
+  if (target.current) clearSessionCookie(c);
+  await audit(c.env.DB, {
+    tenantId: user.tenantId,
+    userId: user.id,
+    action: 'auth.session_revoked',
+    entityType: 'user',
+    entityId: user.id,
+    metadata: { current: target.current },
+    ip: clientIp(c.req.raw),
+  });
+  return c.json({ ok: true, current: target.current });
+});
+
+/**
+ * Picker de consultorios para superadmin (sin tenant propio): solo
+ * identidad mínima del tenant. Cualquier otro rol recibe 403: la lista
+ * de consultorios de la plataforma no es asunto de un tenant.
+ */
+authRouter.get('/tenants', requireAuth, async (c) => {
+  c.header('Cache-Control', 'no-store');
+  if (c.get('user').role !== 'superadmin') return jsonError(c, forbidden());
+  const result = await c.env.DB.prepare(
+    'SELECT id, slug, name, status, is_demo FROM tenants ORDER BY name LIMIT 201',
+  ).all<Record<string, unknown>>();
+  const rows = result.results ?? [];
+  return c.json({
+    tenants: rows.slice(0, 200).map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      name: r.name,
+      status: r.status,
+      isDemo: r.is_demo === 1 || r.is_demo === true,
+    })),
+    truncated: rows.length > 200,
+  });
 });
 
 // Setup único del primer superadmin real (worker/routes/admin-setup.ts):

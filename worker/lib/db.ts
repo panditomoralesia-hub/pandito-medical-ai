@@ -262,8 +262,16 @@ export interface AuditEntry {
 // en claro bajo clave "benigna" (dsn, connectionString, webhookUrl con
 // el secreto en la ruta, descripcion/summary/content/motivo/subject)
 // y url/link/salt/text/wa como segmento completo.
+// Quinta pasada: parámetros de URL/OAuth como clave (state, q, query,
+// search, path, referer): `state` es el nonce anti-CSRF de OAuth y
+// `q`/`query`/`search` traen texto libre buscado (puede ser nombre de
+// paciente); persistían en claro porque solo url/link estaban
+// denegadas. state/query/search van como subcadena (oauth_state,
+// searchQuery, oauthstate); q/path/referer como segmento completo
+// para no descartar quantity/status/patologia. `status` no contiene
+// `state`, así que el estado de una cita sigue auditable.
 const AUDIT_METADATA_DENY =
-  /password|passwd|passphrase|pwd|contrase|clave|llave|secret|token|bearer|jwt|session|auth|firma|signature|psid|api[_-]?key|access[_-]?key|authorization|cookie|credential|private[_-]?key|mfa|totp|hotp|cvv|cvc|(?<![a-záéíóúñ])(?:otp|rfc|nss|tel|pin|ip|dob|ssn|gps|lat|lng|ine|edad|age|zip|seed|hash|url|link|salt|text|wa|dsn)(?![a-záéíóúñ])|recovery[_-]?code|reset[_-]?code|access[_-]?code|security[_-]?code|codigo|código|verificacion|verificación|verification|clabe|tarjeta|card|cuenta|iban|email|mail|correo|phone|telefono|celular|movil|móvil|whats[a]pp|name|nombre|apellido|patient|paciente|address|direccion|domicilio|ubicacion|ubicación|coordenada|contacto|nacimiento|birth|genero|género|gender|sexo|sangre|sanguineo|alergi|medicamento|embarazo|sintoma|síntoma|tratamiento|receta|historial|clinical|salud|enfermedad|padecimiento|peso|altura|weight|height|huella|biometr|pasaporte|passport|postal|expediente|curp|diagnos|notas?|comentario|body|message[_-]?text|connection[_-]?string|webhook|descripcion|descripción|description|summary|resumen|content|contenido|texto|motivo|subject|asunto|titulo|título|title|observacion|observación/i;
+  /password|passwd|passphrase|pwd|contrase|clave|llave|secret|token|bearer|jwt|session|auth|firma|signature|psid|api[_-]?key|access[_-]?key|authorization|cookie|credential|private[_-]?key|mfa|totp|hotp|cvv|cvc|state|query|search|(?<![a-záéíóúñ])(?:otp|rfc|nss|tel|pin|ip|dob|ssn|gps|lat|lng|ine|edad|age|zip|seed|hash|url|link|salt|text|wa|dsn|q|path|referer|referrer|redirect)(?![a-záéíóúñ])|recovery[_-]?code|reset[_-]?code|access[_-]?code|security[_-]?code|codigo|código|verificacion|verificación|verification|clabe|tarjeta|card|cuenta|iban|email|mail|correo|phone|telefono|celular|movil|móvil|whats[a]pp|name|nombre|apellido|patient|paciente|address|direccion|domicilio|ubicacion|ubicación|coordenada|contacto|nacimiento|birth|genero|género|gender|sexo|sangre|sanguineo|alergi|medicamento|embarazo|sintoma|síntoma|tratamiento|receta|historial|clinical|salud|enfermedad|padecimiento|peso|altura|weight|height|huella|biometr|pasaporte|passport|postal|expediente|curp|diagnos|notas?|comentario|body|message[_-]?text|connection[_-]?string|webhook|descripcion|descripción|description|summary|resumen|content|contenido|texto|motivo|subject|asunto|titulo|título|title|observacion|observación/i;
 
 /** clientIp -> client_ip, RFCCliente -> RFC_Cliente (para segmentos). */
 function auditKeySegments(key: string): string {
@@ -324,6 +332,16 @@ const AUDIT_IPV6_IN_VALUE =
 // no solo http(s): un DSN bajo clave benigna persistía usuario/clave.
 const AUDIT_URL_CREDENTIALS_IN_VALUE =
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+(?::[^\s/@]*)?@[^\s]*/gi;
+// Toda URL absoluta en un valor se redacta entera: la ruta y el query
+// pueden traer state/code de OAuth, q/query con texto buscado, ids de
+// gestión o el secreto de un webhook, y ninguna razón legítima de
+// auditoría necesita una URL (las claves url/link ya están denegadas).
+// Igual la ruta relativa con query/fragmento (/callback?state=…,
+// /buscar?q=…) y el query string pelado (?state=…&q=…).
+const AUDIT_URL_IN_VALUE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+const AUDIT_RELATIVE_URL_IN_VALUE =
+  /(^|[\s"'(<])\/[^\s"'<>]*[?#][^\s"'<>]*/g;
+const AUDIT_QUERY_STRING_IN_VALUE = /\?[^\s"'<>]*=[^\s"'<>]*/g;
 const AUDIT_BEARER_IN_VALUE = /\bbearer\s+\S+/gi;
 const AUDIT_BASIC_IN_VALUE = /\bbasic\s+[A-Za-z0-9+/=_-]{8,}/gi;
 // JWT pelado aunque el header no empiece con eyJ (segmentos largos) y
@@ -336,8 +354,10 @@ const AUDIT_PASSWORD_HASH_IN_VALUE = /\bpbkdf2\$\S+|\$2[aby]\$\d{2}\$\S+|\$argon
 // clave=secreto también con prefijo compuesto (client_secret=,
 // access_token=, pm_session=) y en JSON entrecomillado
 // ("password": "..."): el \b anterior no calzaba tras '_' ni comilla.
+// También state/q/query/search sueltos (state=…, "q": "…"): sin URL
+// alrededor, el nonce OAuth y el texto buscado persistían en claro.
 const AUDIT_KEY_VALUE_SECRET_IN_VALUE =
-  /(?:^|[\s;,&?{[(])["']?[A-Za-z0-9_-]*?(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|passphrase|pwd|clave|contrasena|contraseña|authorization|auth|cookie|session|otp|pin|code|codigo|código)["']?\s*[:=]\s*["']?\S+/gi;
+  /(?:^|[\s;,&?{[(])["']?[A-Za-z0-9_-]*?(?:api[_-]?key|access[_-]?key|secret|token|password|passwd|passphrase|pwd|clave|contrasena|contraseña|authorization|auth|cookie|session|otp|pin|code|codigo|código|state|query|search|q)["']?\s*[:=]\s*["']?\S+/gi;
 // Código de verificación en texto ("otp es 123456", "codigo 123456").
 const AUDIT_OTP_IN_VALUE =
   /(?<![A-Za-záéíóúñ])(?:otp|pin|codigo|código|code|clave)(?![A-Za-záéíóúñ])[^\d]{0,12}\d{4,8}\b/gi;
@@ -357,6 +377,9 @@ function redactAuditString(value: string): string {
     .replace(AUDIT_IPV6_IN_VALUE, '[redactado]')
     .replace(AUDIT_PHONE_IN_VALUE, '[redactado]')
     .replace(AUDIT_URL_CREDENTIALS_IN_VALUE, '[redactado]')
+    .replace(AUDIT_URL_IN_VALUE, '[redactado]')
+    .replace(AUDIT_RELATIVE_URL_IN_VALUE, '$1[redactado]')
+    .replace(AUDIT_QUERY_STRING_IN_VALUE, '[redactado]')
     .replace(AUDIT_BEARER_IN_VALUE, '[redactado]')
     .replace(AUDIT_BASIC_IN_VALUE, '[redactado]')
     .replace(AUDIT_JWT_IN_VALUE, '[redactado]')

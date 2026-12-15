@@ -32,6 +32,12 @@ export interface Env {
   // Bindings
   DB: D1Database;
   MEDIA: R2Bucket;
+  /**
+   * Bucket R2 privado y dedicado a respaldos cifrados (backup.ts).
+   * Opcional y aún NO declarado en wrangler.jsonc: sin binding el
+   * respaldo es inerte. Nunca reutilizar MEDIA para respaldos.
+   */
+  BACKUPS?: R2Bucket;
   ASSETS: Fetcher;
   // Vars (wrangler.jsonc)
   APP_ENV: string;
@@ -60,6 +66,35 @@ export interface Env {
   RESEND_FROM_EMAIL?: string;
   APP_BASE_URL?: string;
   DEEPSEEK_MODEL?: string;
+  /** Tope diario de llamadas DeepSeek por tenant (default 500). */
+  DEEPSEEK_DAILY_CALL_CAP?: string;
+  /**
+   * Retención/ARCO (worker/integrations/retention.ts): 'false' =
+   * dry-run diario de conteos (valor en wrangler.jsonc), 'true' =
+   * purga real en ventana del cron. Ausente/otro valor = inerte.
+   * No poner 'true' sin autorización expresa y revisión legal.
+   */
+  RETENTION_PURGE_ENABLED?: string;
+  // Respaldo cifrado (worker/integrations/backup.ts + hook en cron.ts).
+  // Todo opcional y desactivado por defecto: sin BACKUPS ni estos
+  // flags en 'true' exacto no se lee D1 ni se escribe R2. Las claves
+  // privadas solo viven en un job controlado de restauración, jamás
+  // en el Worker que exporta ni en el repo.
+  BACKUP_ENABLED?: string;
+  BACKUP_CRON_ENABLED?: string;
+  BACKUP_RESTORE_VERIFY_ENABLED?: string;
+  BACKUP_PRIVATE_BUCKET_CONFIRMED?: string;
+  BACKUP_ALLOW_DEMO_EXPORT?: string;
+  BACKUP_ALLOW_DEMO_RESTORE_VERIFY?: string;
+  BACKUP_ALLOW_CROSS_ENVIRONMENT_RESTORE?: string;
+  /** SPKI/base64url RSA-OAEP 3072+; no sensible, solo para cifrar. */
+  BACKUP_RECIPIENT_PUBLIC_KEY?: string;
+  BACKUP_KEY_ID?: string;
+  /** PKCS8/base64url; secreto, solo verificación/restauración. */
+  BACKUP_PRIVATE_KEY?: string;
+  BACKUP_PREVIOUS_PRIVATE_KEY?: string;
+  BACKUP_PREVIOUS_KEY_ID?: string;
+  BACKUP_PREFIX?: string;
 }
 
 /**

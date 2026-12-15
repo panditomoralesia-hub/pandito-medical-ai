@@ -259,11 +259,15 @@ export function dedupeJobs<T extends Dedupable>(jobs: T[]): { kept: T[]; duplica
 }
 
 /* ------------------------------------------------------------------ */
-/* Reintentos con backoff (máx. 3 intentos)                            */
+/* Reintentos con backoff rápido (máx. 3 intentos por defecto)       */
 /* ------------------------------------------------------------------ */
 
 export const MAX_ATTEMPTS = 3;
-const BACKOFF_MINUTES = [5, 30, 120];
+// Rápido a propósito (2026-12-15): con el cron cada 5 min, un fallo
+// transitorio reintenta en ~1 min (siguiente tick), luego ~5 y ~15;
+// antes 5/30/120 con cron de 15 dejaba una confirmación hasta 2 h en
+// cola. Intentos extra (job.max_attempts > 3) repiten el último tramo.
+const BACKOFF_MINUTES = [1, 5, 15];
 
 export function backoffMinutes(attempt: number): number {
   // NaN/Infinity (attempts corrupto en una fila) no debe dar undefined:

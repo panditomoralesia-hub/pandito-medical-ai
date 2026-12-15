@@ -21,7 +21,8 @@
  * jamás la clave ni el mensaje crudo, y van con tope de frecuencia para
  * que un flood no se convierta en flood de logs.
  */
-import { nowIso, safeErrorName, sha256hex } from './db';
+import { nowIso, sha256hex } from './db';
+import { logError } from './logger';
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -64,13 +65,14 @@ function denied(retryAfterSeconds: number): RateLimitResult {
   return { allowed: false, remaining: 0, retryAfterSeconds };
 }
 
-/** Log sin PII y con tope: 1 por minuto e isolate, solo nombre allowlist. */
+/** Log sin PII y con tope: 1 por minuto e isolate; lib/logger reduce
+ *  el error a su nombre de allowlist y redacta el resto. */
 let lastLogMs = 0;
 function logFailure(kind: string, err: unknown): void {
   const nowMs = Date.now();
   if (nowMs - lastLogMs < 60_000) return;
   lastLogMs = nowMs;
-  console.error(`rate_limits ${kind}:`, safeErrorName(err));
+  logError(`rate_limits ${kind}:`, err);
 }
 
 let lastPruneMs = 0;
@@ -225,6 +227,51 @@ export async function checkRateLimit(
     logFailure('D1 falló, usando memoria', err);
     return checkMemory(hashedKey, limit, windowSeconds, nowMs);
   }
+}
+
+/**
+ * Rate limit SOLO en memoria del isolate, sin tocar D1.
+ *
+ * Para lecturas públicas baratas (GET /site, /availability): usar el
+ * limitador D1 ahí convertiría cada lectura en una escritura y el
+ * propio freno sería amplificación de carga bajo abuso. Este freno
+ * por isolate no es un límite global (Cloudflare reparte isolates),
+ * pero corta el scraping/hammering desde una IP que cae en el mismo
+ * isolate sin costo de base. Las escrituras y lo sensible (login,
+ * manage, reservas) siguen con checkRateLimit en D1, compartido.
+ *
+ * Misma disciplina que el principal: clave hasheada (nunca IP en
+ * claro en memoria), parámetros inválidos o fallo al hashear
+ * DENIEGAN (fail-closed), mapa acotado sin evictar cubetas vigentes.
+ */
+export async function checkLocalRateLimit(
+  key: string,
+  limit: number,
+  windowSeconds: number,
+): Promise<RateLimitResult> {
+  if (
+    !isValidKey(key) ||
+    !Number.isInteger(limit) ||
+    limit < 1 ||
+    limit > 10_000 ||
+    !Number.isInteger(windowSeconds) ||
+    windowSeconds < 1 ||
+    windowSeconds > 86_400
+  ) {
+    return denied(60);
+  }
+  let hashedKey: string;
+  try {
+    hashedKey = await sha256hex(key);
+  } catch (err) {
+    logFailure('local: hash falló, denegando', err);
+    return denied(60);
+  }
+  if (!HASHED_KEY_SHAPE.test(hashedKey)) {
+    logFailure('local: hash con forma inesperada, denegando', new Error('hash_shape'));
+    return denied(60);
+  }
+  return checkMemory(hashedKey, limit, windowSeconds, Date.now());
 }
 
 /** Limpia el contador (p. ej. tras un login exitoso). Nunca lanza. */

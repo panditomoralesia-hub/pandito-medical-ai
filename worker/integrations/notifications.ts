@@ -1,5 +1,5 @@
 /**
- * Procesador de notification_jobs (cron cada 15 min) + encolado idempotente.
+ * Procesador de notification_jobs (cron cada 5 min) + encolado idempotente.
  *
  * - Dedupe: notification_jobs.idempotency_key UNIQUE (INSERT OR IGNORE al
  *   encolar) + dedupe en memoria del lote.
@@ -7,7 +7,12 @@
  *   si no hay fila, textos por defecto de templates.ts.
  * - Reintentos: máx. job.max_attempts (default 3, respetado aunque sea
  *   mayor, con tope de cordura 10 ante una fila corrupta) con backoff
- *   5/30/120 min. Un job pending con intentos ya agotados no se envía. Un job que truena no tumba el
+ *   rápido 1/5/15 min (cron cada 5). Agotados, el job queda failed
+ *   terminal tipo DLQ: last_error empieza con 'dead_letter:' y el
+ *   resumen lo cuenta en deadLetter, visible en el panel (Sistema)
+ *   como «Falló definitivo · sin reintentos»; el esquema no tiene un
+ *   status dead_letter y no se inventa sin migración. Un job pending
+ *   con intentos ya agotados no se envía. Un job que truena no tumba el
  *   lote (try/catch por job con reintento) y un claim atorado >30 min
  *   cuenta como intento al liberarse, para que un job veneno no gire
  *   para siempre.
@@ -30,8 +35,8 @@
  *   no se inventa destino: el job queda skipped como antes. El log del
  *   fallback lleva canal/recipient de correo, no de Messenger.
  * - Inmediatez (N-07): este procesador solo corre cuando alguien lo
- *   llama. Hoy lo llama el cron cada 15 min, así que la "confirmación
- *   inmediata" puede esperar hasta 15 min. Despacharla al momento
+ *   llama. Hoy lo llama el cron cada 5 min, así que la "confirmación
+ *   inmediata" puede esperar hasta 5 min. Despacharla al momento
  *   requiere que las rutas que crean/cancelan/reagendan (public, admin,
  *   deepseek; fuera del alcance de este archivo) llamen tras el commit
  *   `ctx.waitUntil(processDueNotificationJobs(env, { appointmentId }))`
@@ -107,6 +112,7 @@ import {
 import {
   bookingUrl,
   newId,
+  tenantPublicOrigin,
   nowIso,
   tenantTimezone,
   type IntegrationEnv,
@@ -356,6 +362,8 @@ export interface ProcessSummary {
   duplicates: number;
   /** Jobs Messenger rescatados por fallback a correo (enviado o intentado). */
   fallbackEmail: number;
+  /** Jobs que agotaron reintentos en esta corrida (DLQ: failed terminal). */
+  deadLetter: number;
 }
 
 export interface ProcessOptions {
@@ -570,12 +578,20 @@ async function loadTemplate(
     .first<{ subject: string | null; body: string; is_active: number }>();
   if (row) {
     if (row.is_active !== 1) return 'inactive';
+    const subject = typeof row.subject === 'string' ? row.subject : '';
+    const body = typeof row.body === 'string' ? row.body : '';
+    // Plantilla sembrada del demo (marcador exacto del seed): su copy
+    // dice «(Mensaje demo…)» y no trae el orden con emojis. Si ese
+    // tenant sale de demo, la paciente no debe recibir texto demo:
+    // se usa la default (emojis ordenados, sin demo ni link largo).
+    // Una plantilla editada por el admin ya no trae el marcador y se
+    // respeta tal cual; sin default para la clave, se respeta la fila.
+    if (/\(Mensaje demo\b/.test(body) && DEFAULT_TEMPLATES[key]) {
+      return DEFAULT_TEMPLATES[key];
+    }
     // body/subject corruptos no-string: plantilla vacía (failed
     // honesto en el procesador), no TypeError con reintentos.
-    return {
-      subject: typeof row.subject === 'string' ? row.subject : '',
-      body: typeof row.body === 'string' ? row.body : '',
-    };
+    return { subject, body };
   }
   return DEFAULT_TEMPLATES[key] ?? null;
 }
@@ -702,6 +718,9 @@ const ACTIVE_APPOINTMENT_STATUSES = new Set([
 ]);
 
 interface AppointmentState {
+  // Slug del tenant de la cita: el enlace manage sale en su subdominio
+  // público (tenantPublicOrigin), nunca en app. (panel, 404 ahí).
+  tenant_slug: string | null;
   status: string;
   starts_at: string;
   notify_channel: string;
@@ -755,10 +774,12 @@ async function loadAppointmentState(
 ): Promise<{ state: AppointmentState | null; error?: string }> {
   try {
     const state = await env.DB.prepare(
-      `SELECT a.status, a.starts_at, a.notify_channel, a.consent_given,
+      `SELECT t.slug AS tenant_slug, a.status, a.starts_at,
+              a.notify_channel, a.consent_given,
               a.patient_id, p.email AS patient_email,
               p.messenger_psid AS patient_psid
          FROM appointments a
+         LEFT JOIN tenants t ON t.id = a.tenant_id
          LEFT JOIN patients p
            ON p.id = a.patient_id AND p.tenant_id = a.tenant_id
         WHERE a.id = ? AND a.tenant_id = ?`,
@@ -1129,10 +1150,11 @@ function strongServerSecret(env: IntegrationEnv): string {
   return pick(env.SESSION_SECRET) || pick(env.TOKEN_ENCRYPTION_KEY);
 }
 
-/** Origen https público de APP_BASE_URL o null (sin credenciales/path). */
-function manageLinkOrigin(env: IntegrationEnv): string | null {
-  const raw =
-    typeof env.APP_BASE_URL === 'string' ? env.APP_BASE_URL.trim() : '';
+/** Origen https público del tenant o null (sin credenciales/path).
+ *  Con APP_BASE_URL en app. (panel) el origen es el subdominio del
+ *  consultorio (tenantPublicOrigin): /manage en app. es 404. */
+function manageLinkOrigin(env: IntegrationEnv, tenantSlug: string | null): string | null {
+  const raw = tenantPublicOrigin(env, tenantSlug ?? '');
   if (!raw) return null;
   try {
     const url = new URL(raw);
@@ -1203,7 +1225,7 @@ async function prepareEmailManageLink(
   ) {
     return null;
   }
-  const origin = manageLinkOrigin(env);
+  const origin = manageLinkOrigin(env, state.tenant_slug);
   const secret = strongServerSecret(env);
   if (!origin || !secret) return null;
 
@@ -1310,6 +1332,7 @@ export async function processNotificationJobs(
     skipped: 0,
     duplicates: 0,
     fallbackEmail: 0,
+    deadLetter: 0,
   };
   // Un `now` inválido de un caller no debe tronar antes del try: se
   // procesa con la hora real (el cron siempre pasa una válida).
@@ -1365,7 +1388,7 @@ export async function processNotificationJobs(
                             THEN 'failed' ELSE 'pending' END,
               last_error = CASE WHEN MAX(COALESCE(attempts, 0), 0) + 1
                                  >= MIN(MAX(COALESCE(max_attempts, 3), 1), 10)
-                            THEN 'Claim atorado más de 30 min; intentos agotados, no se reintentó.'
+                            THEN 'dead_letter: claim atorado más de 30 min; intentos agotados, no se reintentará.'
                             ELSE last_error END,
               locked_at = NULL, updated_at = ?
         WHERE status = 'processing' AND locked_at IS NOT NULL
@@ -1440,8 +1463,15 @@ export async function processNotificationJobs(
         lastError: detail,
       });
     } else {
+      // DLQ visible: failed terminal con prefijo dead_letter en
+      // last_error (el panel lo muestra como fallo definitivo sin
+      // reintentos) y conteo propio en el resumen del cron.
       summary.failed++;
-      await finishJob(env, job, 'failed', { attempts, lastError: detail });
+      summary.deadLetter++;
+      await finishJob(env, job, 'failed', {
+        attempts,
+        lastError: `dead_letter: intentos agotados (${attempts}/${job.max_attempts || MAX_ATTEMPTS}); no se reintentará. Último error: ${detail}`,
+      });
     }
   };
 
@@ -1568,8 +1598,10 @@ export async function processNotificationJobs(
       // Pending con intentos ya agotados (max_attempts bajado, fila
       // corrupta, liberación manual): enviar sería un intento extra
       // fuera del tope. Failed honesto sin tocar al proveedor.
-      const detail = 'Intentos agotados antes de enviar; no se hizo un intento extra.';
+      const detail =
+        'dead_letter: intentos agotados antes de enviar; no se hizo un intento extra ni se reintentará.';
       summary.failed++;
+      summary.deadLetter++;
       await writeLog(env, job, 'failed', 'none', detail);
       await finishJob(env, job, 'failed', {
         attempts: job.attempts,
@@ -1885,9 +1917,18 @@ export async function processNotificationJobs(
 
     if (result.status === 'sent') {
       summary.sent++;
+      // Zapier no es Meta: el log dice provider='zapier' y el job
+      // conserva la nota accepted_by_zapier en last_error (visible en
+      // Sistema); un 2xx del Catch Hook no confirma entrega final en
+      // Messenger y no se presenta como envío confirmado por Meta.
+      const acceptedByZapier = result.provider === 'zapier';
       await writeLog(
         env, effectiveJob, 'sent',
-        result.provider === 'resend' ? 'resend' : 'meta_messenger',
+        result.provider === 'resend'
+          ? 'resend'
+          : acceptedByZapier
+            ? 'zapier'
+            : 'meta_messenger',
         result.detail, result.providerMessageId,
       );
       await finishJob(env, job, 'sent', {
@@ -1899,6 +1940,9 @@ export async function processNotificationJobs(
         // comprobante sigue válido). Sin nada de eso, sent limpio.
         lastError:
           [
+            acceptedByZapier
+              ? 'accepted_by_zapier: aceptado por el Catch Hook de Zapier; entrega final en Messenger no confirmada.'
+              : null,
             effectiveJob.channel !== job.channel
               ? 'Enviado por fallback a correo: Messenger fuera de la ventana de 24 h o sin PSID válido.'
               : null,
@@ -1928,7 +1972,11 @@ export async function processNotificationJobs(
       await retryOrFail(
         job,
         result.detail,
-        result.provider === 'resend' ? 'resend' : 'meta_messenger',
+        result.provider === 'resend'
+          ? 'resend'
+          : result.provider === 'zapier'
+            ? 'zapier'
+            : 'meta_messenger',
         effectiveJob,
       );
     }

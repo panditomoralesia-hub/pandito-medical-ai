@@ -23,7 +23,15 @@
  *   (best-effort: variantes Domain/Path pueden quedar en el navegador,
  *   pero inertes porque jamás se leen).
  * - Expiración absoluta 7 días desde el login (sin sliding renewal en MVP).
- * - Logout borra la fila: revocación inmediata real.
+ * - Idle timeout 12 h (SESSION_IDLE_SECONDS): last_seen_at se toca como
+ *   máximo cada 5 min al resolver la sesión; sin actividad en 12 h la
+ *   fila se borra y audita, aunque no haya vencido el TTL absoluto.
+ *   Sesiones legadas con last_seen_at NULL reciben gracia única (se les
+ *   pone ahora) para no expulsar a todo el mundo al desplegar esto.
+ * - Logout borra la fila: revocación inmediata real. La persona puede
+ *   listar y revocar SUS sesiones (listUserSessions /
+ *   revokeOtherUserSessions / revokeUserSessionById, rutas en
+ *   worker/routes/auth.ts); jamás las de otra cuenta (user_id en el SQL).
  * - Limpieza oportunista acotada: cada login borra hasta
  *   SESSION_CLEANUP_LIMIT filas expiradas/revocadas (cleanupExpiredSessions),
  *   para que las sesiones muertas nunca presentadas no se acumulen.
@@ -51,6 +59,10 @@ export const SESSION_COOKIE = '__Host-pm_session';
 /** Nombre anterior al prefijo __Host-: solo borrado best-effort, nunca lectura. */
 export const LEGACY_SESSION_COOKIE = 'pm_session';
 export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+/** Sin actividad (last_seen_at) durante este tiempo, la sesión muere. */
+export const SESSION_IDLE_SECONDS = 12 * 60 * 60;
+/** last_seen_at se actualiza como máximo una vez por este intervalo. */
+export const SESSION_TOUCH_THROTTLE_SECONDS = 5 * 60;
 
 export function generateSessionToken(): string {
   return bytesToBase64Url(crypto.getRandomValues(new Uint8Array(32)));
@@ -115,9 +127,9 @@ export async function createSession(db: D1Database, userId: string): Promise<Cre
   const expiresAt = new Date(now.getTime() + SESSION_TTL_SECONDS * 1000).toISOString();
   await db
     .prepare(
-      'INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)',
+      'INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)',
     )
-    .bind(id(), userId, tokenHash, expiresAt, nowIso(now))
+    .bind(id(), userId, tokenHash, expiresAt, nowIso(now), nowIso(now))
     .run();
   // Oportunista y acotada; best-effort (nunca lanza): si falla, el login
   // sigue y la limpieza se reintenta en el próximo.
@@ -214,6 +226,7 @@ export async function getSessionUser(
       // Columnas explícitas: password_hash/mfa_secret jamás se cargan al
       // resolver una sesión (mínimo privilegio en cada petición).
       `SELECT s.expires_at AS __session_expires_at, s.revoked_at AS __session_revoked_at,
+              s.last_seen_at AS __session_last_seen_at,
               u.id, u.tenant_id, u.email, u.role, u.is_active, u.mfa_enabled
          FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = ?`,
@@ -291,6 +304,56 @@ export async function getSessionUser(
     });
     return null;
   }
+  // Idle timeout: sin actividad en SESSION_IDLE_SECONDS la sesión se
+  // revoca aunque el TTL absoluto siga vivo (computadora compartida
+  // olvidada con el panel abierto). last_seen_at NULL = sesión legada
+  // anterior a esta regla: gracia única, se toca ahora y el idle corre
+  // desde aquí (expulsar a todos al desplegar no aporta seguridad: la
+  // cookie robada se usaría igual antes que la legítima). Columna
+  // ausente (undefined, proyecciones de tests/adaptadores viejos): no
+  // se puede juzgar idle y no se toca nada; en D1 real la columna
+  // siempre viene (null si nunca se tocó). Valor presente pero
+  // ilegible o en el futuro lejano = fila corrupta/manipulada:
+  // fail-closed, igual que expires_at.
+  const lastSeen = row.__session_last_seen_at;
+  if (lastSeen !== undefined) {
+    const nowMs = Date.now();
+    const lastSeenMs =
+      lastSeen === null ? null : typeof lastSeen === 'string' ? Date.parse(lastSeen) : Number.NaN;
+    if (
+      lastSeenMs !== null &&
+      (!Number.isFinite(lastSeenMs) ||
+        lastSeenMs > nowMs + 5 * 60 * 1000 ||
+        nowMs - lastSeenMs >= SESSION_IDLE_SECONDS * 1000)
+    ) {
+      if (!(await tryDeleteSessionByHash(db, tokenHash))) return null;
+      await audit(db, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: 'auth.session_revoked_idle',
+        entityType: 'user',
+        entityId: user.id,
+        metadata: { reason: 'idle_timeout', idle_seconds: SESSION_IDLE_SECONDS },
+      });
+      return null;
+    }
+    // Toque acotado: como máximo un UPDATE por ventana de throttle y
+    // solo sobre la fila viva (revoked_at IS NULL: nunca resucitar).
+    // Best-effort: si D1 falla, la sesión sigue esta vez y se reintenta
+    // en la próxima petición (el idle tiene 12 h de margen).
+    if (lastSeenMs === null || nowMs - lastSeenMs >= SESSION_TOUCH_THROTTLE_SECONDS * 1000) {
+      try {
+        await db
+          .prepare(
+            'UPDATE sessions SET last_seen_at = ? WHERE token_hash = ? AND revoked_at IS NULL',
+          )
+          .bind(nowIso(), tokenHash)
+          .run();
+      } catch (err) {
+        console.error('[auth] tocar last_seen_at falló:', safeErrorName(err));
+      }
+    }
+  }
   return user;
 }
 
@@ -332,6 +395,90 @@ export async function deleteSession(
     return false;
   }
   return deleteSessionByHash(db, await hashSessionToken(token));
+}
+
+/** Sesión propia listable en «Mi cuenta»: nunca token ni token_hash. */
+export interface OwnSession {
+  id: string;
+  createdAt: string | null;
+  lastSeenAt: string | null;
+  expiresAt: string;
+  current: boolean;
+}
+
+/**
+ * Sesiones vivas de UNA cuenta (la propia: el caller pasa el userId de
+ * la sesión autenticada, nunca uno del cliente). token_hash solo se
+ * usa aquí dentro para marcar la actual; no sale en la respuesta.
+ */
+export async function listUserSessions(
+  db: D1Database,
+  userId: string,
+  currentToken: string | undefined | null,
+): Promise<OwnSession[]> {
+  const currentHash =
+    currentToken && /^[A-Za-z0-9_-]{20,200}$/.test(currentToken)
+      ? await hashSessionToken(currentToken)
+      : null;
+  const result = await db
+    .prepare(
+      `SELECT id, token_hash, created_at, last_seen_at, expires_at
+         FROM sessions
+        WHERE user_id = ? AND revoked_at IS NULL AND datetime(expires_at) > datetime(?)
+        ORDER BY created_at DESC
+        LIMIT 50`,
+    )
+    .bind(userId, nowIso())
+    .all<Record<string, unknown>>();
+  return (result.results ?? [])
+    .filter((r) => typeof r.id === 'string' && typeof r.expires_at === 'string')
+    .map((r) => ({
+      id: r.id as string,
+      createdAt: typeof r.created_at === 'string' ? r.created_at : null,
+      lastSeenAt: typeof r.last_seen_at === 'string' ? r.last_seen_at : null,
+      expiresAt: r.expires_at as string,
+      current: currentHash !== null && r.token_hash === currentHash,
+    }));
+}
+
+/**
+ * Revoca todas las sesiones de la cuenta excepto la del token dado
+ * (cambio de contraseña / «cerrar en otros dispositivos»). Devuelve
+ * cuántas filas se borraron. Lanza si D1 falla: el caller no debe
+ * afirmar una revocación no confirmada.
+ */
+export async function revokeOtherUserSessions(
+  db: D1Database,
+  userId: string,
+  keepToken: string | undefined | null,
+): Promise<number> {
+  const keepHash =
+    keepToken && /^[A-Za-z0-9_-]{20,200}$/.test(keepToken)
+      ? await hashSessionToken(keepToken)
+      : '';
+  const result = await db
+    .prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?')
+    .bind(userId, keepHash)
+    .run();
+  return result.meta?.changes ?? 0;
+}
+
+/**
+ * Revoca UNA sesión propia por id. El user_id va en el SQL: un id de
+ * otra cuenta simplemente no existe para esta (404 sin filtrar).
+ * true si se borró en esta llamada.
+ */
+export async function revokeUserSessionById(
+  db: D1Database,
+  userId: string,
+  sessionId: string,
+): Promise<boolean> {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(sessionId)) return false;
+  const result = await db
+    .prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?')
+    .bind(sessionId, userId)
+    .run();
+  return (result.meta?.changes ?? 0) > 0;
 }
 
 export function readSessionCookie(c: Context): string | undefined {

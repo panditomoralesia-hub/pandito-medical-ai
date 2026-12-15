@@ -1,10 +1,17 @@
 {
-  // PANDITO MEDICAL AI — demo gratuita (estado al 2026-12-07).
-  // Todavía NO existen el Worker, la D1 ni el bucket R2, y no hay URL viva.
-  // APP_BASE_URL se omite a propósito: se agrega solo después de habilitar
-  // workers.dev y verificar la URL real que responde (sin slash final).
-  // La foto optimizada de la doctora va como Static Assets de la demo;
-  // R2 MEDIA queda para un servido futuro y hoy no sirve objetos.
+  // PANDITO MEDICAL AI — PRODUCCIÓN PRIVADA (2026-12-15).
+  // El Worker, la D1 y el bucket R2 ya existen en Cloudflare y la app
+  // responde en https://app.recepcionmedica.com (dominio gestionado en
+  // Cloudflare; no se declara aquí para no pisarlo desde el repo).
+  // Candado de prueba controlada: el secreto MESSENGER_TEST_PSID vive
+  // SOLO en el Worker (nunca en este archivo) y NO se quita sin
+  // autorización expresa de Pandito: con él, Messenger solo atiende a
+  // esa persona; sin él se abriría a pacientes.
+  // keep_vars: las vars plain_text que ya existen en el Worker y cuyo
+  // valor no vive en el repo (site key pública de Turnstile y remitente
+  // de correo) se conservan en cada deploy; sin keep_vars, un deploy
+  // desde este archivo las borraría y rompería Turnstile/correo.
+  // Los secretos jamás van en vars: se cargan por flujo seguro.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "pandito-medical-ai",
   "main": "worker/index.ts",
@@ -13,37 +20,42 @@
     "nodejs_compat"
   ],
   "workers_dev": true,
+  "keep_vars": true,
   "vars": {
-    "APP_ENV": "demo",
-    "DEMO_MODE": "true",
+    "APP_ENV": "production",
+    "DEMO_MODE": "false",
     "TIMEZONE": "America/Mexico_City",
     "META_PAGE_ID": "1121622451045438",
-    "APP_BASE_URL": "https://pandito-medical-ai.pandito-mx.workers.dev"
+    "APP_BASE_URL": "https://app.recepcionmedica.com",
+    // Retención/ARCO en dry-run: el cron diario solo loguea conteos
+    // de registros vencidos, sin purgar nada. Cambiar a "true" es la
+    // activación de la purga real y exige autorización expresa de
+    // Pandito tras revisión legal (docs/RETENCION-ARCO.md).
+    "RETENTION_PURGE_ENABLED": "false"
   },
-  // Sin run_worker_first a propósito: un archivo que existe en dist se
-  // sirve directo como Static Asset; /api/* y las rutas SPA sin archivo
-  // caen al Worker, que delega el fallback en el binding ASSETS. Ojo:
-  // hoy nadie pone cabeceras de caché propias a sw.js/index.html (ni el
-  // Worker, que devuelve la respuesta de ASSETS tal cual, ni un
-  // _headers en public/): rigen los defaults de Static Assets hasta que
-  // se agregue una de esas dos vías y se verifique en vivo.
+  // run_worker_first: la API siempre pasa por el Worker (nunca la
+  // sirve un asset estático) y también la cáscara (/, index, manifest,
+  // offline, /manage/*, /admin*): el gate por hostname y la cáscara
+  // dinámica DEMO/noindex por tenant (lib/public-shell) necesitan
+  // correr antes que el asset. El resto de archivos de dist se sirve
+  // directo y las rutas SPA sin archivo caen al Worker, que delega el
+  // fallback en el binding ASSETS.
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/", "/index.html", "/manifest.webmanifest", "/offline.html", "/offline", "/manage", "/manage/*", "/admin", "/admin/*"]
   },
   "triggers": {
     "crons": [
-      "*/15 * * * *"
+      "*/5 * * * *"
     ]
   },
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "pandito-medical-ai",
-      // Placeholder honesto, no un ID real: reemplazar solo tras crear la
-      // D1 y verificar su UUID. No desplegar asumiendo que ya existe.
+      // UUID real de la D1 de producción (no es un secreto).
       "database_id": "3773463c-0969-4e66-8d8c-13d1cd2dba64",
       "migrations_dir": "migrations"
     }

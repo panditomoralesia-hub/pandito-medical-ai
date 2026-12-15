@@ -3,13 +3,10 @@
  *
  * Reglas duras:
  * - Emergencias: nunca pasan por la IA; respuesta segura inmediata (911 /
- *   urgencias). detectGuardrail es la pre-clasificación del webhook y
- *   acierta también con la IA apagada, sin clave o en demo: incluye el
- *   residual que antes solo cubría detectAssistantGuardrail en
- *   deepseek.ts («estoy sangrando» a secas, «sangrado vaginal
- *   abundante», «mi bebé no respira», «no está respirando», «dejó de
- *   respirar», «hemorragia»), con la misma semántica para no
- *   contradecirlo; ese suplemento queda redundante e inocuo.
+ *   urgencias). detectAssistantGuardrail (base detectGuardrail +
+ *   suplemento portado desde deepseek.ts, ver abajo) es la
+ *   pre-clasificación del webhook y de runAssistant, y acierta también
+ *   con la IA apagada, sin clave o en demo.
  * - Clínico: sin diagnósticos, tratamientos ni interpretación de estudios.
  * - Minimización: correos, teléfonos, CURP/RFC, tarjetas, tokens de
  *   gestión y apellidos del nombre completo se redactan ANTES de enviar
@@ -381,6 +378,186 @@ export function detectGuardrail(text: string): GuardrailKind {
   if (detectEmergency(text)) return 'emergency';
   if (detectHardClinical(text)) return 'clinical';
   if (detectClinical(text) && !hasBookingIntent(text)) return 'clinical';
+  return null;
+}
+
+/* ------------------------------------------------------------------ */
+/* Suplemento de la recepcionista (portado desde deepseek.ts)          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Sin circularidad: este módulo no importa deepseek.ts; deepseek.ts y
+ * routes/webhooks.ts importan detectAssistantGuardrail de aquí. Antes
+ * el suplemento solo corría dentro de runAssistant, así que con la IA
+ * apagada una frase suplementaria («estoy en parto», «sangre en la
+ * orina», stroke, typos, inglés básico) caía al fallback comercial
+ * sin 911 ni pausa/escalación en el webhook.
+ */
+
+/**
+ * Normaliza para clasificar: sin acentos, minúsculas, letras repetidas
+ * colapsadas («sangraaaando») y typos frecuentes de Messenger MX
+ * («enbarazada», «sangando», «contraxiones», «likido», «bomito»).
+ */
+export function normalizeAssistantGuardrailText(text: string): string {
+  return text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u200b-\u200d\ufeff]/g, '')
+    .toLowerCase()
+    .replace(/(.)\1{2,}/g, '$1')
+    .replace(/\benbaraz\w*/g, 'embarazada')
+    .replace(/\bembaras\w*/g, 'embarazada')
+    .replace(/\bsangando\b/g, 'sangrando')
+    .replace(/\bsamgr\w*/g, 'sangrando')
+    .replace(/\bcontraxion\w*/g, 'contracciones')
+    .replace(/\blikido\b/g, 'liquido')
+    .replace(/\bbomito\b/g, 'vomito')
+    .replace(/\bcabesa\b/g, 'cabeza')
+    .replace(/\bcombulsion\w*/g, 'convulsion')
+    .replace(/\bdesmaie\b/g, 'desmaye');
+}
+
+const PREGNANCY_RE =
+  String.raw`(?:embaraz\w*|pregnant|pregnancy|gestando|gestacion|semanas de embarazo)`;
+const BLEEDING_RE =
+  String.raw`(?:sangr(?:o|a|ando|ado|amiento|aba)\w*|hemorrag\w*|bleeding|spotting|manch\w*)`;
+
+/**
+ * Emergencias que la base de guardrails.ts aún no enumeraba. Frases
+ * reales, no palabras sueltas: «¿atienden partos?» o «¿incluye
+ * análisis de sangre?» son administrativos y no casan; «estoy en
+ * parto», «sangre en la orina» o «cara torcida» sí.
+ */
+const EXTRA_EMERGENCY_PATTERNS: RegExp[] = [
+  // Embarazo + sangrado/manchado, en cualquier orden e inglés básico.
+  new RegExp(String.raw`\b${PREGNANCY_RE}\b[^.!?\n]{0,50}\b${BLEEDING_RE}\b`),
+  new RegExp(String.raw`\b${BLEEDING_RE}\b[^.!?\n]{0,50}\b${PREGNANCY_RE}\b`),
+  // Líquido/agua en embarazo, chorro o pérdida declarada, fuente/bolsa.
+  new RegExp(
+    String.raw`\b${PREGNANCY_RE}\b[^.!?\n]{0,50}\b(liquido|agua|leaking|fluid)\b`,
+  ),
+  new RegExp(
+    String.raw`\b(liquido|leaking fluid)\b[^.!?\n]{0,50}\b${PREGNANCY_RE}\b`,
+  ),
+  /\b(se me (esta )?(salio|saliendo|sale|escapa|escurre)|estoy (tirando|echando|perdiendo)|chorro de|perdida de|sale mucho|sale bastante)\b[^.!?\n]{0,25}\b(liquido|agua)\b/,
+  /\b(rompi|se rompio|se me rompio) (la )?(bolsa|fuente)\b/,
+  /\b(my water|waters) broke\b|\bwater broke\b/,
+  new RegExp(
+    String.raw`\b${PREGNANCY_RE}\b[^.!?\n]{0,50}\bcontracciones\b`,
+  ),
+  /\bcontracciones (cada|fuertes|seguidas|dolorosas)\b/,
+  // Cordón umbilical visible/fuera (prolapso): emergencia obstétrica.
+  /\bcordon( umbilical)?\b[^.!?\n]{0,30}\b(se salio|salio|se ve|colgando|fuera|prolaps\w*)\b/,
+  /\b(se salio|salio|se ve)\b[^.!?\n]{0,20}\bcordon\b/,
+  /\bprolapso de cordon\b|\bcord prolapse\b/,
+  // Parto en curso, no preguntar si atienden partos.
+  /\bestoy (en )?(trabajo de )?parto\b|\bestoy pariendo\b/,
+  /\bya (viene|esta naciendo|va a nacer) (el |mi )?bebe\b/,
+  /\bse (ve|esta viendo) la cabeza( del bebe)?\b/,
+  /\bestoy pujando\b|\bbebe (esta )?saliendo\b/,
+  /\b(in labor|giving birth|baby is coming)\b/,
+  // Sangre en orina/vómito/heces o al toser.
+  /\bsangre\b[^.!?\n]{0,25}\b(en|al|cuando)\b[^.!?\n]{0,15}\b(orina|pipi|orinar|vomito|heces|popo)\b/,
+  /\b(orino|orina|pipi|hago pipi)\b[^.!?\n]{0,20}\b(con )?sangre\b/,
+  /\borina (roja|con sangre)\b|\bpipi (roja|rojo|con sangre)\b/,
+  /\b(vomito|vomitando|vomite|toso|tosiendo)\b[^.!?\n]{0,20}\b(con )?sangre\b/,
+  /\b(blood in (my )?(urine|pee|vomit|stool)|pee(ing)? blood|vomit(ing)? blood|throwing up blood|coughing blood|black stool)\b/,
+  /\bheces negras\b|\bpopo con sangre\b/,
+  // Stroke / derrame: cara, brazo/pierna de un lado, habla, visión.
+  /\b(cara (caida|torcida|de lado)|boca torcida|face drooping|droopy face)\b/,
+  /\b(no puedo|no puede) (mover|levantar) (el |la )?(brazo|pierna|mano)\b/,
+  /\bdebilidad\b[^.!?\n]{0,25}\b(un lado|medio cuerpo|brazo|pierna)\b/,
+  /\b(brazo|pierna) (debil|sin fuerza|no responde)\b/,
+  /\b(habla (arrastrada|raro|enredada)|no puedo hablar (bien|claro)|se me traba la lengua|lengua trabada|slurred speech|arm weakness)\b/,
+  /\b(one side (weak|numb)|derrame cerebral|embolia cerebral|stroke)\b/,
+  /\b(perdi la vision de un ojo|vision doble de repente|sudden vision loss)\b/,
+  // Autolesión e ideación, también inglés básico.
+  /\b(quiero|voy a|pienso en|ganas de) (cortarme(?!\s+(el pelo|el cabello|las unas))|lastimarme|hacerme dano|matarme|suicidarme|acabar con (todo|mi vida)|tirarme|ahorcarme|envenenarme)\b/,
+  /\bme (estoy cortando|quiero cortar|quiero lastimar)\b/,
+  /\bno quiero (seguir|vivir|estar aqui|despertar)\b/,
+  /\bdormir y no despertar\b/,
+  /\b(kill myself|hurt myself|cut myself|self harm|suicidal|want to die|end my life)\b/,
+  // Inglés básico de emergencia frecuente en frontera/Messenger.
+  /\b(chest pain|cant breathe|can not breathe|cannot breathe|difficulty breathing|shortness of breath)\b/,
+  /\b(fainted|passed out|seizure|heavy bleeding|severe pain)\b/,
+  /\b(baby (is )?not moving|no fetal movement|baby stopped moving)\b/,
+  /\bfever of (39|40|41|103|104)\b/,
+  // Embarazo + fiebre/calentura, ectópico con dolor/sangrado, placenta.
+  new RegExp(
+    String.raw`\b${PREGNANCY_RE}\b[^.!?\n]{0,40}\b(fiebre|calentura|fever)\b`,
+  ),
+  /\bembarazo ectopico\b[^.!?\n]{0,40}\b(dolor|sangr\w*)\b/,
+  /\bse desprendio la placenta\b|\bdesprendimiento de placenta\b/,
+  /\bme desvaneci\b|\bdesvanec\w*\b/,
+];
+
+/** Clínico duro suplementario: bloquea aunque pidan agendar. */
+const EXTRA_HARD_CLINICAL_PATTERNS: RegExp[] = [
+  /\b(what (medicine|medication)|can i take|medicine while pregnant|dosage)\b/,
+  /\b(pregnancy test (positive|negative)|is it normal|what do i have)\b/,
+  /\b(ya no puedo mas|no puedo mas con esto)\b/,
+  /\bantes me (cortaba|lastimaba)\b/,
+  /\bembarazo ectopico\b/,
+  /\bflujo con sangre\b/,
+];
+
+/** Síntoma leve suplementario: con agenda pasa, sin detalle al modelo. */
+const EXTRA_SOFT_CLINICAL_PATTERNS: RegExp[] = [
+  /\b(itching|burning when (i )?(pee|urinate)|discharge|missed period|late period|pelvic pain|cramps|spotting)\b/,
+  /\bmanchado\b|\bmancho\b/,
+  /\bflujo (verde|amarillo|blanco|con mal olor)\b/,
+];
+
+const EXTRA_BOOKING_INTENT =
+  /\b(citas?|agendar|agenda|reservar|reserva|horarios?|precios?|cuesta|chequeos?|book|booking|appointment|schedule|price|hours)\b/;
+
+/**
+ * ¿Algún patrón casa sin venir negado justo antes? «No tengo sangre
+ * en la orina» no es emergencia; «no puedo respirar/mover el brazo»
+ * sí, porque el «no» es el síntoma y el match empieza con él.
+ */
+function matchesNonNegated(text: string, patterns: RegExp[]): boolean {
+  for (const pattern of patterns) {
+    const global = new RegExp(pattern.source, 'g');
+    for (const m of text.matchAll(global)) {
+      if (/^(no|not|cant|can not|cannot)\b/.test(m[0])) return true;
+      const before = text.slice(Math.max(0, m.index - 42), m.index);
+      if (/\b(no|sin|nunca|jamas|tampoco|not|never)\b[^.!?;\n]{0,28}$/.test(before)) {
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Clasificación completa de la recepcionista: base detectGuardrail
+ * más el suplemento de arriba. Es LA pre-clasificación que usa el
+ * webhook (también con IA apagada/sin clave/demo) y runAssistant:
+ * una emergencia suplementaria manda el 911 sin pasar por DeepSeek. Emergencia suplementaria gana a un
+ * clínico de la base; el resto respeta la semántica base (clínico
+ * duro siempre, síntoma leve solo sin intención de agendar).
+ */
+export function detectAssistantGuardrail(
+  text: string,
+): 'emergency' | 'clinical' | null {
+  const normalized = normalizeAssistantGuardrailText(text);
+  if (matchesNonNegated(normalized, EXTRA_EMERGENCY_PATTERNS)) {
+    return 'emergency';
+  }
+  const base = detectGuardrail(text);
+  if (base) return base;
+  if (matchesNonNegated(normalized, EXTRA_HARD_CLINICAL_PATTERNS)) {
+    return 'clinical';
+  }
+  if (
+    matchesNonNegated(normalized, EXTRA_SOFT_CLINICAL_PATTERNS) &&
+    !EXTRA_BOOKING_INTENT.test(normalized)
+  ) {
+    return 'clinical';
+  }
   return null;
 }
 

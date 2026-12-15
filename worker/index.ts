@@ -65,7 +65,13 @@
  *    hosts ajenos el cuerpo conserva su forma exacta histórica. Solo
  *    el kind: ni hostname, ni slug candidato (health no valida el
  *    tenant contra la D1 ni promete que exista), ni estado de DNS o
- *    integraciones.
+ *    integraciones. GET /api/ready es la readiness separada: ping de
+ *    solo lectura a D1 (SELECT 1, timeout 1.5 s, resultado coalescido
+ *    y cacheado 2 s por binding para que un monitor —o un abuso— no
+ *    convierta el endpoint en amplificador de consultas) y respuesta
+ *    mínima {ok, service, checks:{db}} con 200/503, sin detalle del
+ *    error, sin ids, sin env/demo ni estado de integraciones: solo si
+ *    la base contesta. Health sigue sin ping (liveness barato).
  * 5. CSRF (requireSameOrigin) solo en /api/auth y /api/admin, ANTES de
  *    los routers: cubre también /api/admin/google/* (mutaciones de
  *    conexión/sync). Público y webhooks quedan fuera a propósito: la
@@ -105,7 +111,7 @@ import { isLegalPath } from './routes/legal';
 import { processNotificationJobs } from './integrations/cron';
 import type { Env } from './lib/types';
 import { ApiError } from './lib/errors';
-import { safeErrorName } from './lib/db';
+import { logError as logRedactedError } from './lib/logger';
 import { requireSameOrigin } from './auth/middleware';
 import { DEMO_EMAIL_SUFFIX, isDemoAccessBlocked } from './auth/demo-guard';
 import {
@@ -114,18 +120,21 @@ import {
   type TenantHostResolution,
 } from './lib/tenant-host';
 import { getTenantBySlug } from './booking/appointments';
+import {
+  installGuideScript,
+  shellSecurityHeaders,
+  transformPublicShell,
+  type PublicShellKind,
+} from './lib/public-shell';
 
 const app = new Hono<{ Bindings: Env }>();
 
-/** Log de error sin fuga y sin escape: solo el nombre saneado; si ni
- *  eso se puede leer (getter artesanal) o el log truena, se traga —
+/** Log de error sin fuga y sin escape: lib/logger reduce el Error a
+ *  su nombre de allowlist y redacta cualquier dato de la petición; si
+ *  ni eso se puede leer (getter artesanal) o el log truena, se traga —
  *  el contrato de respuesta/scheduled no depende del log. */
 function logError(prefix: string, err: unknown): void {
-  try {
-    console.error(prefix, safeErrorName(err));
-  } catch {
-    // Sin log posible: la respuesta genérica ya va en camino.
-  }
+  logRedactedError(prefix, err);
 }
 
 /** Misma forma que exige el constructor de ApiError (lib/errors): el
@@ -384,8 +393,8 @@ app.use('*', async (c, next) => {
   }
 
   if (isGatePath(path, '/api')) {
-    if (path === '/api/health') return next();
-    // Marca: ninguna API de datos, solo health.
+    if (path === '/api/health' || path === '/api/ready') return next();
+    // Marca: ninguna API de datos, solo health/readiness.
     if (host.kind === 'brand') return hostGateNotFound(c);
     // App: panel/auth/Google/webhooks; la pública vive en el
     // subdominio del consultorio (o en la demo), no en el panel.
@@ -558,6 +567,102 @@ app.get('/api/health', (c) => {
   );
 });
 
+/* ------------------------------------------------------------------ */
+/* Readiness: ping D1 de solo lectura, sin filtrar detalle            */
+/* ------------------------------------------------------------------ */
+
+const READY_PING_TIMEOUT_MS = 1_500;
+const READY_CACHE_MS = 2_000;
+
+interface ReadyCacheEntry {
+  at: number;
+  ok: boolean;
+  pending?: Promise<boolean>;
+}
+/** Por binding (WeakMap): un monitor agresivo o un abuso no puede
+ *  convertir /api/ready en amplificador — a lo sumo un SELECT 1 cada
+ *  2 s por isolate, con las peticiones concurrentes coalescidas en la
+ *  misma promesa. Un binding distinto (otro despliegue/test) no hereda
+ *  el resultado ajeno. */
+const readyCache = new WeakMap<object, ReadyCacheEntry>();
+
+/** Log de fallo de readiness con tope: 1/minuto e isolate, solo el
+ *  nombre saneado del error (lib/logger), nunca su mensaje. */
+let lastReadyLogMs = 0;
+function logReadyFailure(err: unknown): void {
+  const nowMs = Date.now();
+  if (nowMs - lastReadyLogMs < 60_000) return;
+  lastReadyLogMs = nowMs;
+  logRedactedError('[ready] ping D1 falló:', err);
+}
+
+async function pingDbOnce(db: object): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const prepare = (db as { prepare?: unknown }).prepare;
+    if (typeof prepare !== 'function') return false;
+    const statement: unknown = prepare.call(db, 'SELECT 1 AS ok');
+    if (
+      !statement ||
+      (typeof statement !== 'object' && typeof statement !== 'function') ||
+      typeof (statement as { first?: unknown }).first !== 'function'
+    ) {
+      return false;
+    }
+    const first = (statement as { first: () => unknown }).first;
+    const row: unknown = await Promise.race([
+      Promise.resolve().then(() => first.call(statement)),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), READY_PING_TIMEOUT_MS);
+      }),
+    ]);
+    // Forma exacta del ping: cualquier otra cosa (null por timeout o
+    // sin fila, fila corrupta) es no-listo, sin ecoar lo recibido.
+    return (
+      typeof row === 'object' &&
+      row !== null &&
+      (row as { ok?: unknown }).ok === 1
+    );
+  } catch (err) {
+    logReadyFailure(err);
+    return false;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function pingDb(db: unknown): Promise<boolean> {
+  if (!db || (typeof db !== 'object' && typeof db !== 'function')) {
+    return false;
+  }
+  const key = db as object;
+  const cached = readyCache.get(key);
+  if (cached?.pending) return cached.pending;
+  if (cached && Date.now() - cached.at < READY_CACHE_MS) return cached.ok;
+  const pending = pingDbOnce(key).then((ok) => {
+    readyCache.set(key, { at: Date.now(), ok });
+    return ok;
+  });
+  readyCache.set(key, { at: cached?.at ?? 0, ok: cached?.ok ?? false, pending });
+  return pending;
+}
+
+app.get('/api/ready', async (c) => {
+  let db: unknown;
+  try {
+    db = c.env?.DB;
+  } catch {
+    db = undefined;
+  }
+  const dbOk = await pingDb(db);
+  // Mínimo operativo: ni detalle del error, ni ids de binding, ni
+  // env/demo, ni integraciones. Solo si la D1 contesta.
+  return c.json(
+    { ok: dbOk, service: 'pandito-medical-ai', checks: { db: dbOk } },
+    dbOk ? 200 : 503,
+  );
+});
+
 app.use('/api/auth/*',requireSameOrigin);
 app.use('/api/admin/*',requireSameOrigin);
 app.route('/api/public',publicRouter);
@@ -567,6 +672,101 @@ app.route('/api/admin',adminRouter);
 app.route('/api/webhooks',webhooksRouter);
 app.all('/api/*', (c) => c.json({ error: 'Ruta no encontrada', code: 'not_found' }, 404));
 app.route('/', legalRouter);
+
+/**
+ * Cáscara pública dinámica (lib/public-shell): los estáticos nacen
+ * DEMO + noindex (fail-closed) y solo se les retira la etiqueta Demo
+ * cuando el host es de un tenant real confirmado en D1 (is_demo=0);
+ * el noindex solo cae en la landing del subdominio real. Host demo
+ * (workers.dev/localhost): si el slug demo ya no existe tras la
+ * conversión y hay un único tenant activo, su cáscara pierde el texto
+ * Demo pero conserva noindex (URL de preview, no canónica). Marca,
+ * app., hosts ajenos, tenant demo/desconocido o D1 sin contestar:
+ * passthrough intacto de ASSETS.
+ */
+async function maybeTransformShell(
+  c: EntryContext,
+  res: Response,
+): Promise<Response> {
+  if (c.req.method !== 'GET' || res.status !== 200 || c.req.header('range')) {
+    return res;
+  }
+  let url: URL;
+  try {
+    url = new URL(c.req.url);
+  } catch {
+    return res;
+  }
+  const host = resolveTenantHost(url.hostname);
+  if (host.kind !== 'tenant' && host.kind !== 'demo') return res;
+  const path = normalizedGatePath(url.pathname);
+  const contentType = res.headers.get('content-type') ?? '';
+  let kind: PublicShellKind;
+  if (path === '/manifest.webmanifest') kind = 'manifest';
+  else if (path === '/offline.html' || path === '/offline') kind = 'offline';
+  else if (!isStaticAssetPath(path) && contentType.includes('text/html')) kind = 'index';
+  else return res;
+
+  let realTenant = false;
+  try {
+    const db = c.env.DB;
+    if (host.kind === 'tenant' && host.tenantSlug) {
+      const tenant = await getTenantBySlug(db, host.tenantSlug);
+      realTenant = !!tenant && tenant.slug === host.tenantSlug
+        && (tenant.status === 'trial' || tenant.status === 'active')
+        && tenant.is_demo === 0;
+    } else {
+      const demo = await getTenantBySlug(db, 'demo');
+      if (demo) {
+        realTenant = (demo.status === 'trial' || demo.status === 'active')
+          && demo.is_demo === 0;
+      } else {
+        const { results } = await db.prepare(
+          `SELECT id, slug, name, status, timezone, is_demo FROM tenants
+            WHERE status IN ('trial', 'active') LIMIT 2`,
+        ).all<{ is_demo: number }>();
+        realTenant = results.length === 1 && results[0].is_demo === 0;
+      }
+    }
+  } catch {
+    return res; // D1 sin contestar: cáscara DEMO + noindex, fail-closed.
+  }
+  if (!realTenant) return res;
+
+  const indexable = kind === 'index'
+    && host.kind === 'tenant'
+    && url.hostname.toLowerCase().endsWith(`.${ROOT_DOMAIN}`)
+    && (path === '/' || path === '/index.html');
+  const body = transformPublicShell(await res.text(), kind, {
+    realTenant,
+    indexable,
+  });
+  const headers = new Headers(res.headers);
+  headers.delete('content-length');
+  headers.delete('etag');
+  headers.set(
+    'Cache-Control',
+    isGatePath(path, '/manage') ? 'no-store' : 'no-cache',
+  );
+  // La guía de instalación cambia de texto: su hash CSP se recalcula
+  // sobre el script ya transformado o el navegador la bloquearía.
+  let installHash: string | undefined;
+  if (kind === 'index') {
+    const script = installGuideScript(body);
+    if (script !== null) {
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(script),
+      );
+      installHash = `sha256-${btoa(String.fromCharCode(...new Uint8Array(digest)))}`;
+    }
+  }
+  for (const [name, value] of Object.entries(shellSecurityHeaders(installHash))) {
+    headers.set(name, value);
+  }
+  return new Response(body, { status: res.status, headers });
+}
+
 app.all('*', async (c) => {
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
     c.header('Cache-Control', 'no-store');
@@ -601,7 +801,7 @@ app.all('*', async (c) => {
     c.header('X-Content-Type-Options', 'nosniff');
     return c.json({ error: 'Servicio no disponible', code: 'assets_unavailable' }, 503);
   }
-  return res;
+  return maybeTransformShell(c, res);
 });
 
 export default {

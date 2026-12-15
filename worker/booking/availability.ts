@@ -58,7 +58,18 @@
  *   aún no exista (disponibilidad demo, con flags honestos); otro
  *   error D1 se propaga y una fila corrupta bloquea el día de esa
  *   doctora en vez de ignorarse.
+ * - Frescura Google por doctora (getGoogleBusyFreshness): si la
+ *   doctora tiene espejo conectado (o en error con tokens) y el busy
+ *   nunca sincronizó, es inválido o tiene >30 min, CERO slots para
+ *   ESA doctora (fail-closed: no ofrecer sobre agenda posiblemente
+ *   ocupada). Sin conexión o en demo no bloquea: la plataforma sin
+ *   espejo sigue ofreciendo su disponibilidad local/demo honesta, y
+ *   una doctora conectada stale no frena a las demás del tenant.
+ *   Esto cubre /availability, la revalidación al crear/reagendar
+ *   (appointments pasa por aquí) y las tools de la secretaria.
  */
+import { getGoogleBusyFreshness } from '../integrations/google-calendar';
+import type { IntegrationEnv } from '../integrations/types';
 
 export const DEFAULT_TIMEZONE = 'America/Mexico_City';
 
@@ -673,6 +684,13 @@ export interface AvailabilityQuery {
   now?: Date;
   /** Al reagendar: ignorar los slots de esta cita (los suyos actuales). */
   excludeAppointmentId?: string;
+  /**
+   * Env para la frescura Google (señales demo: en demo/contradicción
+   * el espejo no bloquea). Sin env se evalúa solo contra D1
+   * (producción sin espejo conectado no bloquea igual). El DB que
+   * manda es siempre el primer argumento.
+   */
+  env?: IntegrationEnv;
 }
 
 /**
@@ -726,6 +744,25 @@ export async function getAvailability(
   ).results;
 
   if (doctors.length === 0) return [];
+
+  // Frescura del espejo Google POR DOCTORA: solo bloquea a la doctora
+  // conectada (o en error con tokens) cuyo busy está stale/nunca
+  // sincronizado/ilegible; sin conexión o en demo no bloquea. Se
+  // evalúa con el `now` de la consulta para que pruebas y
+  // revalidación juzguen el mismo instante que los slots.
+  const freshnessEnv: IntegrationEnv = { ...(query.env ?? {}), DB: db };
+  const freshnessNowMs = (query.now ?? new Date()).getTime();
+  const googleBlocks = await Promise.all(
+    doctors.map(async (doctor) => {
+      const freshness = await getGoogleBusyFreshness(
+        freshnessEnv,
+        query.tenantId,
+        doctor.id,
+        freshnessNowMs,
+      );
+      return freshness.blocksAvailability;
+    }),
+  );
 
   const [hoursRes, blockedRes, slotsRes] = await Promise.all([
     db
@@ -908,7 +945,7 @@ export async function getAvailability(
     startMs: new Date(dayStartUtc).getTime(),
     endMs: new Date(dayEndUtc).getTime(),
   };
-  return doctors.map((doctor) => {
+  return doctors.map((doctor, doctorIndex) => {
     const busy: Interval[] = [
       // Bloqueos fail-closed: fila corrupta aplicable a esta
       // doctora (o a toda la clínica) bloquea el día, no se ignora.
@@ -958,7 +995,10 @@ export async function getAvailability(
     return {
       doctorId: doctor.id,
       clinicId: query.clinicId,
-      slots: generateSlots({
+      // Espejo conectado con busy stale: cero slots de esta doctora
+      // hasta que el sync refresque (cron/manual); no se ofrece ni
+      // se puede reservar sobre una agenda que no se ha podido leer.
+      slots: googleBlocks[doctorIndex] ? [] : generateSlots({
         date: query.date,
         timeZone,
         windows: windowsForDoctor(hoursRes.results, query.clinicId, doctor.id, weekday),

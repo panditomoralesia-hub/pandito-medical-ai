@@ -7,6 +7,8 @@
  * opcionales a propósito: sin ellos cada cliente cae a su adaptador de
  * prueba (registra, NO envía) y lo reporta con honestidad.
  */
+import { ROOT_DOMAIN, isReservedSubdomain } from '../lib/tenant-host';
+
 export interface IntegrationEnv {
   DB: D1Database;
   /**
@@ -30,6 +32,12 @@ export interface IntegrationEnv {
   // DeepSeek
   DEEPSEEK_API_KEY?: string;
   DEEPSEEK_MODEL?: string;
+  /**
+   * Tope de llamadas a la API por tenant y día local (string de
+   * wrangler; ver resolveDeepSeekDailyCallCap en deepseek.ts).
+   * Ausente/inválido = 500 prudente; "0" = cero llamadas.
+   */
+  DEEPSEEK_DAILY_CALL_CAP?: string;
   // Meta Messenger
   META_PAGE_ACCESS_TOKEN?: string;
   META_APP_SECRET?: string;
@@ -49,6 +57,29 @@ export interface IntegrationEnv {
   GOOGLE_REDIRECT_URI?: string;
   /** Clave para cifrar tokens OAuth en reposo (AES-GCM). Nunca en el repo. */
   TOKEN_ENCRYPTION_KEY?: string;
+  /**
+   * Retención/ARCO (retention.ts): unknown a propósito, igual que
+   * APP_ENV/DEMO_MODE; solo el string exacto 'false' (dry-run) o
+   * 'true' (purga) actúa, sin coerción de booleanos/números.
+   */
+  RETENTION_PURGE_ENABLED?: unknown;
+  // Respaldo cifrado (backup.ts/cron.ts): binding dedicado opcional y
+  // flags unknown con la misma regla sin coerción. Sin BACKUPS ni
+  // flags 'true' exactos el hook es inerte.
+  BACKUPS?: R2Bucket;
+  BACKUP_ENABLED?: unknown;
+  BACKUP_CRON_ENABLED?: unknown;
+  BACKUP_RESTORE_VERIFY_ENABLED?: unknown;
+  BACKUP_PRIVATE_BUCKET_CONFIRMED?: unknown;
+  BACKUP_ALLOW_DEMO_EXPORT?: unknown;
+  BACKUP_ALLOW_DEMO_RESTORE_VERIFY?: unknown;
+  BACKUP_ALLOW_CROSS_ENVIRONMENT_RESTORE?: unknown;
+  BACKUP_RECIPIENT_PUBLIC_KEY?: unknown;
+  BACKUP_KEY_ID?: unknown;
+  BACKUP_PRIVATE_KEY?: unknown;
+  BACKUP_PREVIOUS_PRIVATE_KEY?: unknown;
+  BACKUP_PREVIOUS_KEY_ID?: unknown;
+  BACKUP_PREFIX?: unknown;
 }
 
 export type SendStatus =
@@ -174,25 +205,87 @@ export function tenantTimezone(env: IntegrationEnv): string {
 }
 
 /**
+ * Origen público del consultorio para enlaces que salen del sitio
+ * (reserva y gestión de cita), slug-agnóstico:
+ * - Si APP_BASE_URL vive en el dominio de marca pero NO es la página
+ *   del consultorio (app. es el panel, la raíz/www es la landing,
+ *   citas. es correo), el enlace va al subdominio del tenant:
+ *   https://<slug>.recepcionmedica.com. En app. la pública y
+ *   /api/public responden 404 por host-gate, así que un enlace de
+ *   reserva/manage armado sobre APP_BASE_URL nacería muerto tras la
+ *   conversión a tenant real (p. ej. slug ginecologia ->
+ *   https://ginecologia.recepcionmedica.com). APP_BASE_URL no cambia:
+ *   el panel sigue en app. y esta función solo deriva el origen
+ *   público a partir de ella.
+ * - Slug reservado o inválido como etiqueta DNS (demo, app, citas…):
+ *   no se inventa subdominio; se conserva APP_BASE_URL tal cual (la
+ *   demo sigue en su host de siempre).
+ * - APP_BASE_URL fuera del dominio de marca (workers.dev, dominio
+ *   propio del consultorio, localhost) o ausente: se conserva tal
+ *   cual ('' = enlace relativo, solo sirve dentro del sitio).
+ */
+export function tenantPublicOrigin(
+  env: IntegrationEnv,
+  tenantSlug: string,
+): string {
+  const base = (env.APP_BASE_URL || '').trim().replace(/\/+$/, '');
+  const slug = (tenantSlug || '').trim().toLowerCase();
+  if (
+    !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(slug) ||
+    slug.startsWith('xn--') ||
+    isReservedSubdomain(slug)
+  ) {
+    return base;
+  }
+  try {
+    const url = new URL(base);
+    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    const inBrandNamespace =
+      host === ROOT_DOMAIN || host.endsWith(`.${ROOT_DOMAIN}`);
+    if (url.protocol === 'https:' && inBrandNamespace && host !== `${slug}.${ROOT_DOMAIN}`) {
+      return `https://${slug}.${ROOT_DOMAIN}`;
+    }
+  } catch {
+    // APP_BASE_URL no parseable: se conserva tal cual, como hasta hoy.
+  }
+  return base;
+}
+
+/**
  * Enlace público de agenda.
  *
  * La página pública real es `/` y la reserva es un MODAL (BookingFlow en
  * src/public/PublicApp.tsx); no existe una ruta pública de reserva aparte.
- * Por eso el enlace es `${APP_BASE_URL}/?reservar=1&tenant=<slug>&...`:
- * el coordinador/UI debe leer `reservar=1` (y serviceId/clinicId/doctorId
- * si vienen) al cargar `/` y abrir el modal de reserva con esa
- * preselección. Sin ese cableado en la UI el enlace solo abre el inicio
- * del consultorio (equivalente a `/#agenda`), sin abrir la reserva.
+ * Por eso el enlace es `<origen público del tenant>/?reservar=1&tenant=<slug>&...`
+ * (tenantPublicOrigin: con APP_BASE_URL en app. sale en el subdominio
+ * del consultorio, nunca en el panel): la UI lee `reservar=1` (y
+ * serviceId/clinicId/doctorId si vienen) al cargar `/` y abre el modal
+ * de reserva con esa preselección.
  */
 export function bookingUrl(
   env: IntegrationEnv,
   tenantSlug: string,
   params: Record<string, string | undefined> = {},
 ): string {
-  const base = (env.APP_BASE_URL || '').replace(/\/+$/, '');
+  const base = tenantPublicOrigin(env, tenantSlug);
   const qs = new URLSearchParams({ reservar: '1', tenant: tenantSlug });
   for (const [k, v] of Object.entries(params)) if (v) qs.set(k, v);
   return `${base}/?${qs.toString()}`;
+}
+
+/**
+ * Enlace seguro de gestión (/manage/<token>) sobre el origen público
+ * del tenant, mismo criterio que bookingUrl: nunca sobre app. (ahí
+ * /manage responde 404 por host-gate). Sin APP_BASE_URL queda
+ * relativo; quien lo manda fuera del sitio debe exigir origen
+ * absoluto antes (notifications ya lo hace).
+ */
+export function manageUrl(
+  env: IntegrationEnv,
+  tenantSlug: string,
+  token: string,
+): string {
+  return `${tenantPublicOrigin(env, tenantSlug)}/manage/${token}`;
 }
 
 /* ------------------------------------------------------------------ */

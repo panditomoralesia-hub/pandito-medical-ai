@@ -20,6 +20,7 @@ import {
 } from '../booking/appointments';
 import { GRID_SLOT_MINUTES, slotStartsFor } from '../booking/availability';
 import { isResendConfigured, parseResendFromEmail } from '../integrations/resend';
+import { runRetention } from '../integrations/retention';
 import { DEFAULT_TEMPLATES as MOTOR_DEFAULT_TEMPLATES } from '../integrations/templates';
 import { hasContradictoryDemoSignals, isDemo } from '../integrations/types';
 import { audit as auditLog, safeErrorName } from '../lib/db';
@@ -128,15 +129,47 @@ async function scalar(db: D1Database, sql: string, ...binds: unknown[]): Promise
   try { const r = await first(db, sql, ...binds); return num(r?.n ?? r?.total ?? r?.c); } catch { return 0; }
 }
 
-/** INSERT solo con columnas existentes. Devuelve el statement (para batch) o null si la tabla no existe. */
-async function insertStmt(db: D1Database, table: string, data: Row): Promise<D1PreparedStatement | null> {
+/**
+ * Guarda de batch para mutaciones de cita (cancelar/reagendar/PATCH):
+ * condición sobre la fila appointments TAL COMO QUEDA tras el UPDATE
+ * principal CAS (estado/horario nuevos + updated_at = sello único de
+ * ESTA operación). Los statements secundarios (slots, cancelar jobs
+ * pending, insertar avisos) se condicionan con EXISTS sobre la guarda:
+ * si otra operación ganó la carrera y el UPDATE principal cambió 0
+ * filas, la perdedora NO libera slots, NO cancela los avisos de la
+ * ganadora y NO inserta avisos duplicados — aunque su batch se ejecute
+ * entero. Mismo patrón que worker/booking/appointments.ts (REVIEW-3 #4).
+ */
+interface AdminBatchGuard {
+  conditionSql: string;
+  binds: unknown[];
+}
+const guardExistsSql = (guard: AdminBatchGuard): string =>
+  `EXISTS (SELECT 1 FROM appointments WHERE ${guard.conditionSql})`;
+/** Sello único por operación (ISO + nonce sub-ms): distingue a la
+ *  ganadora aunque dos operaciones caigan en el mismo milisegundo. */
+function operationStamp(now = new Date()): string {
+  const nonce = crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000;
+  return `${now.toISOString().slice(0, -1)}${String(nonce).padStart(6, '0')}Z`;
+}
+
+/** INSERT solo con columnas existentes. Devuelve el statement (para batch) o null si la tabla no existe.
+ *  Con guarda: INSERT ... SELECT ... WHERE EXISTS(guarda) (0 filas si la
+ *  mutación principal perdió la carrera CAS). */
+async function insertStmt(db: D1Database, table: string, data: Row, guard?: AdminBatchGuard): Promise<D1PreparedStatement | null> {
   const cols = await columns(db, table);
   if (!cols.length) return null;
   if (cols.includes('tenant_id') && !data.tenant_id) throw new Error(`insert sin tenant_id en ${table}`);
   const entries = Object.entries(data).filter(([k, v]) => cols.includes(k) && v !== undefined);
   if (!entries.length) return null;
-  const sql = `INSERT INTO ${table} (${entries.map(([k]) => k).join(',')}) VALUES (${entries.map(() => '?').join(',')})`;
-  return db.prepare(sql).bind(...entries.map(([, v]) => v as string | number | null));
+  const placeholders = entries.map(() => '?').join(',');
+  const sql = guard
+    ? `INSERT INTO ${table} (${entries.map(([k]) => k).join(',')}) SELECT ${placeholders} WHERE ${guardExistsSql(guard)}`
+    : `INSERT INTO ${table} (${entries.map(([k]) => k).join(',')}) VALUES (${placeholders})`;
+  return db.prepare(sql).bind(
+    ...entries.map(([, v]) => v as string | number | null),
+    ...(guard ? guard.binds : []),
+  );
 }
 async function insertRow(db: D1Database, table: string, data: Row): Promise<boolean> {
   const st = await insertStmt(db, table, data);
@@ -264,7 +297,7 @@ function monthRangeUtc(tz: string, offsetMonths = 0, now = new Date()): { start:
 function slotStarts(startMs: number, durationMin: number): string[] {
   return slotStartsFor(startMs, durationMin, 0, GRID_SLOT_MINUTES).map((ms) => new Date(ms).toISOString());
 }
-async function slotStmts(db: D1Database, tenant: string, appointmentId: string, doctorId: string, clinicId: string | null, starts: string[]): Promise<D1PreparedStatement[]> {
+async function slotStmts(db: D1Database, tenant: string, appointmentId: string, doctorId: string, clinicId: string | null, starts: string[], guard?: AdminBatchGuard): Promise<D1PreparedStatement[]> {
   const cols = await columns(db, 'appointment_slots');
   if (!cols.length) return [];
   const startCol = pick(cols, ['slot_start', 'start_at', 'starts_at', 'slot_at']) ?? 'slot_start';
@@ -276,7 +309,7 @@ async function slotStmts(db: D1Database, tenant: string, appointmentId: string, 
       [startCol]: s, created_at: nowIso(),
     };
     if (endCol) data[endCol] = new Date(Date.parse(s) + GRID_SLOT_MINUTES * 60000).toISOString();
-    const st = await insertStmt(db, 'appointment_slots', data);
+    const st = await insertStmt(db, 'appointment_slots', data, guard);
     if (st) stmts.push(st);
   }
   return stmts;
@@ -570,6 +603,9 @@ async function planAdminNotificationJobs(
     kind: 'created' | 'rescheduled' | 'cancelled' | 'confirmation';
     startsAt: string; endsAt: string; code: string; serviceName?: string;
     previousStartsAt?: string; explicitConsent: boolean | null; now: Date;
+    /** Guarda CAS de la mutación: los avisos solo nacen si ESTA
+     *  operación ganó (sin guarda = creación, la fila nace en el batch). */
+    guard?: AdminBatchGuard;
   },
 ): Promise<AdminJobPlan> {
   const empty: AdminJobPlan = { stmts: [], scheduled: [] };
@@ -610,12 +646,24 @@ async function planAdminNotificationJobs(
     patient_name: patient.full_name,
     source: 'admin',
   });
+  // Idempotencia de avisos: la generación por operación evita chocar
+  // con jobs cancelados (A->B->A) y la guarda CAS evita que la
+  // operación perdedora de una carrera inserte un segundo aviso; un
+  // reintento secuencial ni llega aquí (ya cancelada / mismo horario /
+  // confirmación existente se frenan antes en cada ruta).
   const stmts = scheduled.map((job) => db.prepare(
-    `INSERT OR IGNORE INTO notification_jobs
-       (id, tenant_id, appointment_id, patient_id, template_key, channel,
-        recipient, payload_json, scheduled_at, status, idempotency_key,
-        created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+    args.guard
+      ? `INSERT OR IGNORE INTO notification_jobs
+           (id, tenant_id, appointment_id, patient_id, template_key, channel,
+            recipient, payload_json, scheduled_at, status, idempotency_key,
+            created_at, updated_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?
+          WHERE ${guardExistsSql(args.guard)}`
+      : `INSERT OR IGNORE INTO notification_jobs
+           (id, tenant_id, appointment_id, patient_id, template_key, channel,
+            recipient, payload_json, scheduled_at, status, idempotency_key,
+            created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
   ).bind(
     uid(), tenant, args.appointmentId, patient.id, job.templateKey, job.channel,
     job.channel === 'email' ? patient.email!.trim() : patient.messenger_psid!.trim(),
@@ -623,6 +671,7 @@ async function planAdminNotificationJobs(
     job.scheduledAt,
     notificationIdempotencyKey(args.appointmentId, job, generation),
     nowIsoStr, nowIsoStr,
+    ...(args.guard ? args.guard.binds : []),
   ));
   return { stmts, scheduled };
 }
@@ -630,12 +679,13 @@ async function planAdminNotificationJobs(
  *  el aviso nuevo en el batch para no cancelar el que se acaba de crear. */
 async function cancelPendingJobsStmt(
   db: D1Database, tenant: string, appointmentId: string, nowIsoStr: string,
+  guard?: AdminBatchGuard,
 ): Promise<D1PreparedStatement[]> {
   if (!(await columns(db, 'notification_jobs')).length) return [];
   return [db.prepare(
     `UPDATE notification_jobs SET status = 'cancelled', updated_at = ?
-      WHERE tenant_id = ? AND appointment_id = ? AND status = 'pending'`,
-  ).bind(nowIsoStr, tenant, appointmentId)];
+      WHERE tenant_id = ? AND appointment_id = ? AND status = 'pending'${guard ? ` AND ${guardExistsSql(guard)}` : ''}`,
+  ).bind(nowIsoStr, tenant, appointmentId, ...(guard ? guard.binds : []))];
 }
 
 // ---------- Espejo Google Calendar (REVIEW-AGENDA A-02) ----------
@@ -669,7 +719,7 @@ function fireGoogleSync(
 }
 
 /** Despacho inmediato tras el commit (confirmación/cancelación/reagendado
- *  no esperan al cron de 15 min): processDueNotificationJobs acotado a la
+ *  no esperan al cron de 5 min): processDueNotificationJobs acotado a la
  *  cita, vía waitUntil, sin bloquear la respuesta. Sin credenciales el
  *  procesador deja test_logged (registrado, NO enviado): no se finge envío
  *  y la respuesta solo reporta jobs programados, no entregados. */
@@ -680,7 +730,7 @@ function fireDueNotifications(c: Ctx, appointmentId: string): void {
       const fn = mod?.processDueNotificationJobs as
         | ((env: Ctx['env'], opts: { appointmentId: string }) => Promise<unknown>) | undefined;
       if (typeof fn === 'function') await fn(c.env, { appointmentId });
-    } catch { /* el cron de 15 min es la red de seguridad */ }
+    } catch { /* el cron de 5 min es la red de seguridad */ }
   })();
   try { c.executionCtx.waitUntil(promise); } catch { void promise; }
 }
@@ -1032,10 +1082,12 @@ adminRouter.patch('/appointments/:id', async (c) => {
   if (!current) return fail(c, 404, 'Cita no encontrada.');
   const b = await body(c);
   // Guarda optimista updatedAt (la UI la manda al editar): si la cita
-  // cambió desde que se abrió el modal, 409 sin pisar nada. También va en
-  // el WHERE del UPDATE y se verifica changes (ver abajo); sin columna
-  // version queda una ventana de carrera entre lectura y batch que solo
-  // cierra una migración con version entera.
+  // cambió desde que se abrió el modal, 409 sin pisar nada. Además el
+  // UPDATE del batch lleva CAS SIEMPRE sobre la fila leída
+  // (status/starts_at/updated_at), mande o no la UI updatedAt, y todo
+  // lo secundario (slots/jobs) va condicionado a la guarda de ESTA
+  // operación: la ventana entre lectura y batch ya no pisa ni libera
+  // nada si otra operación ganó (ver AdminBatchGuard).
   const expectedUpdatedAtRaw = b.updatedAt ?? b.updated_at;
   if (expectedUpdatedAtRaw !== undefined && expectedUpdatedAtRaw !== null
     && (typeof expectedUpdatedAtRaw !== 'string' || !expectedUpdatedAtRaw.trim())) {
@@ -1144,6 +1196,18 @@ adminRouter.patch('/appointments/:id', async (c) => {
   const finalStartIso = Number.isNaN(finalStartMs) ? String(current.starts_at) : new Date(finalStartMs).toISOString();
   const finalEndIso = rescheduling || reactivating || (willBeActive && (data.doctor_id || data.service_id))
     ? new Date(finalStartMs + duration * 60000).toISOString() : String(current.ends_at);
+  // CAS + guarda de batch: el UPDATE solo gana si la fila sigue como se
+  // leyó (status/starts_at/updated_at); slots y avisos solo se tocan si
+  // la fila quedó como ESTA operación la dejó (sello único). La rama que
+  // mueve slots guarda starts_at normalizado; la otra no toca starts_at
+  // y la guarda usa el valor almacenado tal cual.
+  const movesSlots = rescheduling || reactivating || (willBeActive && !!(data.doctor_id || data.service_id));
+  const opStamp = operationStamp(now);
+  if (cancelling) data.cancelled_at = opStamp;
+  const batchGuard: AdminBatchGuard = {
+    conditionSql: 'id = ? AND tenant_id = ? AND status IS ? AND starts_at IS ? AND updated_at = ?',
+    binds: [id, tenant, newStatus, movesSlots ? finalStartIso : current.starts_at, opStamp],
+  };
   // Combo final válido cuando la cita queda viva y algo del combo cambia
   // o se reactiva (mismo criterio que al crear): cambiar a un servicio
   // inactivo o a una doctora de otra clínica no debe colarse por PATCH.
@@ -1175,14 +1239,14 @@ adminRouter.patch('/appointments/:id', async (c) => {
         appointmentId: id, patientId: String(current.patient_id), channel,
         kind: 'confirmation', startsAt: finalStartIso, endsAt: finalEndIso,
         code: str(current.code), serviceName: str(service?.name),
-        explicitConsent: explicitConsent(b), now,
+        explicitConsent: explicitConsent(b), now, guard: batchGuard,
       });
       jobStmts.push(...plan.stmts);
       notificationsScheduled = plan.scheduled.length;
     }
   }
   if (cancelling || closing || reactivating || (rescheduling && willBeActive)) {
-    jobStmts.push(...await cancelPendingJobsStmt(db, tenant, id, now.toISOString()));
+    jobStmts.push(...await cancelPendingJobsStmt(db, tenant, id, now.toISOString(), batchGuard));
     if (!closing && (wasActive || reactivating)) {
       const plan = await planAdminNotificationJobs(db, tenant, {
         appointmentId: id, patientId: String(current.patient_id), channel,
@@ -1190,7 +1254,7 @@ adminRouter.patch('/appointments/:id', async (c) => {
         startsAt: finalStartIso, endsAt: finalEndIso, code: str(current.code),
         serviceName: str(service?.name),
         previousStartsAt: rescheduling ? String(current.starts_at) : undefined,
-        explicitConsent: explicitConsent(b), now,
+        explicitConsent: explicitConsent(b), now, guard: batchGuard,
       });
       jobStmts.push(...plan.stmts);
       notificationsScheduled = plan.scheduled.length;
@@ -1209,10 +1273,16 @@ adminRouter.patch('/appointments/:id', async (c) => {
     }
   };
 
-  const guardClause = expectedUpdatedAt ? 'updated_at=? AND ' : '';
-  const guardBinds = expectedUpdatedAt ? [expectedUpdatedAt] : [];
+  // UPDATE CAS primero en el batch: si perdió la carrera cambia 0 filas
+  // y los secundarios guardados no tocan slots ni avisos. Si un slot
+  // nuevo choca, el batch entero se revierte: el horario original NO se
+  // libera por una reagenda fallida.
+  const casBinds = [fromStatus, current.starts_at, current.updated_at, tenant, id];
+  // WHERE CAS literal en cada UPDATE (con tenant_id visible para la
+  // auditoría tenant): status/starts_at/updated_at de la lectura +
+  // tenant_id + id, binds en casBinds en ese orden.
   let updateChanges: number | null = null;
-  if (rescheduling || reactivating || (willBeActive && (data.doctor_id || data.service_id))) {
+  if (movesSlots) {
     const startMs = Date.parse(startRaw || String(current.starts_at));
     if (Number.isNaN(startMs)) return fail(c, 400, 'Horario no válido.');
     const startIso = new Date(startMs).toISOString();
@@ -1224,21 +1294,23 @@ adminRouter.patch('/appointments/:id', async (c) => {
     if (await checkBlocked(db, tenant, doctorId, clinicId, startIso, endIso, wasActive ? id : undefined)) return fail(c, 409, 'Ese horario está bloqueado en la agenda.', 'blocked');
     if (await checkOverlap(db, tenant, doctorId, startIso, endIso, id)) return fail(c, 409, 'Ese horario ya está ocupado. Elige otro, por favor.', 'slot_taken');
     data.starts_at = startIso; data.ends_at = endIso;
-    const slotCols = await columns(db, 'appointment_slots');
-    const stmts: D1PreparedStatement[] = [];
-    if (slotCols.length) stmts.push(db.prepare('DELETE FROM appointment_slots WHERE tenant_id=? AND appointment_id=?').bind(tenant, id));
-    if (willBeActive) stmts.push(...await slotStmts(db, tenant, id, doctorId, clinicId, slotStarts(startMs, duration)));
-    // UPDATE dentro del mismo batch: si un slot choca, todo se revierte
     const cols = await columns(db, 'appointments');
-    const entries = Object.entries({ ...data, updated_at: nowIso() }).filter(([k, v]) => cols.includes(k) && v !== undefined);
-    const updateIndex = stmts.length;
-    stmts.push(db.prepare(`UPDATE appointments SET ${entries.map(([k]) => `${k}=?`).join(',')} WHERE ${guardClause}tenant_id=? AND id=?`)
-      .bind(...entries.map(([, v]) => v as string | number | null), ...guardBinds, tenant, id));
+    const entries = Object.entries({ ...data, updated_at: opStamp }).filter(([k, v]) => cols.includes(k) && v !== undefined);
+    const stmts: D1PreparedStatement[] = [
+      db.prepare(`UPDATE appointments SET ${entries.map(([k]) => `${k}=?`).join(',')} WHERE status IS ? AND starts_at IS ? AND updated_at IS ? AND tenant_id=? AND id=?`)
+        .bind(...entries.map(([, v]) => v as string | number | null), ...casBinds),
+    ];
+    if ((await columns(db, 'appointment_slots')).length) {
+      stmts.push(db.prepare(
+        `DELETE FROM appointment_slots WHERE tenant_id=? AND appointment_id=? AND ${guardExistsSql(batchGuard)}`,
+      ).bind(tenant, id, ...batchGuard.binds));
+    }
+    if (willBeActive) stmts.push(...await slotStmts(db, tenant, id, doctorId, clinicId, slotStarts(startMs, duration), batchGuard));
     stmts.push(...jobStmts);
     await deleteOldGoogleEvent();
     try {
       const results = await db.batch(stmts);
-      updateChanges = results[updateIndex]?.meta?.changes ?? null;
+      updateChanges = results[0]?.meta?.changes ?? null;
     } catch {
       // La cita local no cambió: restaurar el espejo borrado de la doctora anterior.
       if (googleDeletedOld) fireGoogleSync(c, tenant, id, 'upsert', String(current.doctor_id));
@@ -1246,14 +1318,16 @@ adminRouter.patch('/appointments/:id', async (c) => {
     }
   } else {
     const cols = await columns(db, 'appointments');
-    const entries = Object.entries({ ...data, updated_at: nowIso() })
+    const entries = Object.entries({ ...data, updated_at: opStamp })
       .filter(([k, v]) => cols.includes(k) && v !== undefined && k !== 'id' && k !== 'tenant_id');
     const stmts: D1PreparedStatement[] = [
-      db.prepare(`UPDATE appointments SET ${entries.map(([k]) => `${k}=?`).join(',')} WHERE ${guardClause}tenant_id=? AND id=?`)
-        .bind(...entries.map(([, v]) => v as string | number | null), ...guardBinds, tenant, id),
+      db.prepare(`UPDATE appointments SET ${entries.map(([k]) => `${k}=?`).join(',')} WHERE status IS ? AND starts_at IS ? AND updated_at IS ? AND tenant_id=? AND id=?`)
+        .bind(...entries.map(([, v]) => v as string | number | null), ...casBinds),
     ];
     if (!willBeActive && wasActive && (await columns(db, 'appointment_slots')).length) {
-      stmts.push(db.prepare('DELETE FROM appointment_slots WHERE tenant_id=? AND appointment_id=?').bind(tenant, id));
+      stmts.push(db.prepare(
+        `DELETE FROM appointment_slots WHERE tenant_id=? AND appointment_id=? AND ${guardExistsSql(batchGuard)}`,
+      ).bind(tenant, id, ...batchGuard.binds));
     }
     stmts.push(...jobStmts);
     await deleteOldGoogleEvent();
@@ -1265,11 +1339,12 @@ adminRouter.patch('/appointments/:id', async (c) => {
       throw err;
     }
   }
-  if (expectedUpdatedAt && updateChanges === 0) {
-    // Carrera entre la lectura y el batch: el UPDATE no tocó la cita.
-    // No se dispara espejo ni despacho; la ventana residual (slots/jobs
-    // del batch) solo la cierra una columna version (migración fuera de
-    // este alcance).
+  if (updateChanges === 0) {
+    // Carrera entre la lectura y el batch: el CAS no tocó la cita y los
+    // secundarios guardados tampoco tocaron slots ni avisos. No se
+    // dispara espejo ni despacho, y se restaura el espejo de la doctora
+    // anterior si el cambio de doctora ya lo había borrado.
+    if (googleDeletedOld) fireGoogleSync(c, tenant, id, 'upsert', String(current.doctor_id));
     return fail(c, 409, 'Esta cita cambió mientras la editabas. Recarga la agenda e inténtalo de nuevo.', 'appointment_changed');
   }
   // Espejo Google tras el batch (no bloqueante): cancelar o cerrar una cita
@@ -1325,6 +1400,16 @@ adminRouter.post('/appointments/:id/cancel', async (c) => {
   const now = new Date();
   const wasActive = true; // la guarda de arriba solo deja estados cancelables
   const service = await first(db, 'SELECT id, name FROM services WHERE tenant_id=? AND id=?', tenant, String(current.service_id)).catch(() => null);
+  // CAS + guarda de batch (como PATCH): el UPDATE solo gana si la cita
+  // sigue como se leyó; liberar slots, cancelar pending y el aviso de
+  // cancelación solo ocurren si ESTA operación la canceló. La perdedora
+  // de una doble cancelación concurrente no duplica el aviso ni cancela
+  // el de la ganadora.
+  const opStamp = operationStamp(now);
+  const batchGuard: AdminBatchGuard = {
+    conditionSql: "id = ? AND tenant_id = ? AND status = 'cancelled' AND cancelled_at = ? AND updated_at = ?",
+    binds: [id, tenant, opStamp, opStamp],
+  };
   // Cancelar pending (confirmación/recordatorios) + aviso de cancelación,
   // en el mismo batch que la cita. Sin aviso si ya estaba completed/no_show.
   const plan = wasActive
@@ -1334,19 +1419,29 @@ adminRouter.post('/appointments/:id/cancel', async (c) => {
         ?? validNotifyChannel(current.notify_channel) ?? 'email',
       kind: 'cancelled', startsAt: String(current.starts_at), endsAt: String(current.ends_at),
       code: str(current.code), serviceName: str(service?.name),
-      explicitConsent: explicitConsent(b), now,
+      explicitConsent: explicitConsent(b), now, guard: batchGuard,
     })
     : { stmts: [], scheduled: [] };
   const cancelReason = str(b.cancellationReason ?? b.cancellation_reason ?? b.reason).slice(0, 500) || null;
   const stmts = [db.prepare(
-    `UPDATE appointments SET status=?, cancelled_at=?, cancellation_reason=?, updated_at=? WHERE ${expectedUpdatedAt ? 'updated_at=? AND ' : ''}tenant_id=? AND id=?`,
-  ).bind('cancelled', now.toISOString(), cancelReason, nowIso(), ...(expectedUpdatedAt ? [expectedUpdatedAt] : []), tenant, id)];
+    `UPDATE appointments SET status=?, cancelled_at=?, cancellation_reason=?, updated_at=?
+      WHERE status IS ? AND starts_at IS ? AND updated_at IS ? AND tenant_id=? AND id=?`,
+  ).bind('cancelled', opStamp, cancelReason, opStamp,
+    current.status, current.starts_at, current.updated_at, tenant, id)];
   if ((await columns(db, 'appointment_slots')).length) {
-    stmts.push(db.prepare('DELETE FROM appointment_slots WHERE tenant_id=? AND appointment_id=?').bind(tenant, id));
+    stmts.push(db.prepare(
+      `DELETE FROM appointment_slots WHERE tenant_id=? AND appointment_id=? AND ${guardExistsSql(batchGuard)}`,
+    ).bind(tenant, id, ...batchGuard.binds));
   }
-  stmts.push(...await cancelPendingJobsStmt(db, tenant, id, now.toISOString()), ...plan.stmts);
+  stmts.push(...await cancelPendingJobsStmt(db, tenant, id, now.toISOString(), batchGuard), ...plan.stmts);
   const cancelResults = await db.batch(stmts);
-  if (expectedUpdatedAt && (cancelResults[0]?.meta?.changes ?? null) === 0) {
+  if ((cancelResults[0]?.meta?.changes ?? null) === 0) {
+    // Perdió la carrera: si la ganadora la canceló, para el panel es
+    // "ya está cancelada" (idempotente); si la reagendó/cerró, cambió.
+    const fresh = await first(db, 'SELECT status FROM appointments WHERE tenant_id=? AND id=?', tenant, id).catch(() => null);
+    if (String(fresh?.status) === 'cancelled') {
+      return fail(c, 409, 'Esta cita ya está cancelada.', 'already_cancelled');
+    }
     return fail(c, 409, 'Esta cita cambió mientras la editabas. Recarga la agenda e inténtalo de nuevo.', 'appointment_changed');
   }
   // Borra el evento espejo y refresca busy: el fantasma no bloquea el lugar.
@@ -2471,6 +2566,12 @@ adminRouter.post('/conversations/:id/reply', async (c) => {
     status: 'failed', created_at: nowIso(),
   });
   let result: { status: string; detail: string; providerMessageId?: string };
+  // Metadata de transporte para que el cron pueda reintentar una
+  // respuesta manual Zapier fallida igual que una automática
+  // (transport/send_status/zapier_attempts/inbound_at/page_id): antes
+  // solo se guardaba delivery/providerStatus y el reintento nunca la
+  // recogía. En correo/meta no hay reintento de mensajes hoy.
+  let transportMeta: Record<string, unknown> = {};
   try {
     if (channel === 'email') {
       const to = isEmailRecipient(patient?.email ?? null) ? patient!.email!.trim()
@@ -2502,6 +2603,15 @@ adminRouter.post('/conversations/:id/reply', async (c) => {
         // conserva el transporte directo legado.
         const zapier = await import('../integrations/zapier-messenger');
         if (zapier.zapierBridgeSecret(c.env) || zapier.zapierOutboundUrl(c.env)) {
+          transportMeta = {
+            transport: 'zapier',
+            provider: 'zapier',
+            page_id: (c.env as { META_PAGE_ID?: string }).META_PAGE_ID ?? null,
+            inbound_at: str(lastInbound?.last_at) || null,
+            zapier_attempts: 1,
+            zapier_claim_at: null,
+            manual_reply: true,
+          };
           result = await zapier.sendZapierMessengerMessage(c.env, {
             psid, text,
             pageId: (c.env as { META_PAGE_ID?: string }).META_PAGE_ID,
@@ -2510,6 +2620,7 @@ adminRouter.post('/conversations/:id/reply', async (c) => {
             lastInboundAt: str(lastInbound?.last_at) || null,
           });
         } else {
+          transportMeta = { transport: 'meta', provider: 'messenger', manual_reply: true };
           const mod = await import('../integrations/messenger');
           result = await mod.sendMessengerMessage(c.env, {
             psid, text,
@@ -2522,12 +2633,22 @@ adminRouter.post('/conversations/:id/reply', async (c) => {
     result = { status: 'failed', detail: 'No se pudo completar el envío por el canal; el mensaje quedó registrado como no enviado.' };
   }
   const sent = result.status === 'sent';
-  const delivery = sent ? 'sent'
+  // Un 2xx del Catch Hook de Zapier es accepted_by_zapier, no envío
+  // confirmado por Messenger: delivery lo dice y la UI lo pinta ámbar.
+  const acceptedByZapier = sent && transportMeta.transport === 'zapier';
+  const delivery = acceptedByZapier ? 'accepted_by_zapier'
+    : sent ? 'sent'
     : result.status === 'test_logged' || result.status === 'not_configured' ? 'queued_test'
     : 'failed';
   await updateRow(db, 'messages', msgId, tenant, {
     external_message_id: sent ? (result.providerMessageId ?? null) : null,
-    metadata_json: JSON.stringify({ delivery, providerStatus: result.status }),
+    metadata_json: JSON.stringify({
+      delivery,
+      providerStatus: result.status,
+      send_status: result.status,
+      detail: result.detail,
+      ...transportMeta,
+    }),
     status: sent ? 'sent' : 'failed',
   });
   await updateRow(db, 'conversations', id, tenant, { last_message_at: nowIso() });
@@ -2535,9 +2656,13 @@ adminRouter.post('/conversations/:id/reply', async (c) => {
   return c.json({
     ok: sent, sent, delivery, providerStatus: result.status,
     message: camelRow(await first(db, 'SELECT id, conversation_id, channel, direction, sender_type, body, status, created_at FROM messages WHERE tenant_id=? AND id=?', tenant, msgId).catch(() => null)),
-    detail: sent
-      ? (channel === 'email' ? 'Correo enviado por Resend.' : 'Mensaje enviado por Messenger.')
-      : `No se envió a la paciente. ${result.detail}`,
+    detail: acceptedByZapier
+      ? 'accepted_by_zapier: Zapier aceptó la respuesta; la entrega final en Messenger no está confirmada por esta respuesta.'
+      : sent
+        ? (channel === 'email' ? 'Correo enviado por Resend.' : 'Mensaje enviado por Messenger.')
+        : result.status === 'failed' && transportMeta.transport === 'zapier'
+          ? `No se envió a la paciente todavía; quedó registrada para reintento automático por Zapier. ${result.detail}`
+          : `No se envió a la paciente. ${result.detail}`,
   }, 201);
 });
 
@@ -3141,4 +3266,27 @@ adminRouter.delete('/knowledge-base/:id', adminOnly, async (c) => {
   }
   await audit(c, tenant, 'knowledge.delete', 'knowledge_base', id);
   return c.json({ ok: true });
+});
+
+// ---------- Retención / ARCO (solo lectura) ----------
+// GET /api/admin/retention/dry-run — conteos de registros vencidos
+// según los plazos de legal.ts, acotados a este tenant, SIN purgar
+// nada: dryRun va fijo en true y ningún parámetro de la petición
+// puede activar la purga (eso solo lo hace RETENTION_PURGE_ENABLED
+// en el cron, con autorización expresa; docs/RETENCION-ARCO.md).
+// La única escritura es la fila de auditoría de la consulta (conteo
+// total, sin PII). rate_limits es global y aquí reporta 0.
+adminRouter.get('/retention/dry-run', adminOnly, async (c) => {
+  const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
+  const report = await runRetention(c.env, { tenantId: tenant, dryRun: true });
+  await audit(c, tenant, 'retention.dry_run', 'retention', undefined, {
+    total: report.total,
+    batchLimit: report.batchLimit,
+  });
+  return c.json({
+    ok: true,
+    dryRun: true,
+    purgeEnabled: report.purgeEnabled,
+    report,
+  });
 });

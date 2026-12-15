@@ -174,6 +174,26 @@ function assertBookingInputBasics(input: {
   }
 }
 
+/**
+ * Correo de paciente OBLIGATORIO al reservar (decisión de Pandito):
+ * siempre, también si el canal de avisos es solo Messenger. Sin correo
+ * válido no nace cita ni paciente: es la identidad de la ficha y el
+ * respaldo de confirmación/recordatorios si Messenger no está
+ * vinculado. La lista de espera conserva su regla (correo solo si el
+ * canal lo incluye; solo-teléfono sigue válido ahí).
+ */
+function assertPatientEmailRequired(input: {
+  patient?: { email?: unknown } | null;
+}): void {
+  if (!cleanEmail(input.patient?.email as string | undefined)) {
+    throw new BookingError(
+      400,
+      'email_required',
+      'Escribe un correo válido: es obligatorio para registrar tu cita, aunque elijas avisos por Messenger.',
+    );
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Utilidades puras                                                    */
 /* ------------------------------------------------------------------ */
@@ -794,7 +814,7 @@ interface PatientRow {
  * '' y COALESCE('', phone) BORRABA el teléfono previo (REVIEW-3 #15).
  */
 function cleanEmail(email: string | undefined): string | null {
-  if (!email) return null;
+  if (typeof email !== 'string' || !email) return null;
   const normalized = normalizeEmail(email);
   // Forma mínima entregable (local@dominio.tld, sin espacios): un
   // "correo" como "ana@" o "ana@ejemplo" no debe pasar como identidad
@@ -1449,6 +1469,7 @@ async function assertBookable(
     config: BookingConfig;
     now: Date;
     excludeAppointmentId?: string;
+    env?: Env;
   },
 ): Promise<void> {
   const startMs = new Date(args.startAtIso).getTime();
@@ -1469,6 +1490,7 @@ async function assertBookable(
     timeZone,
     now: args.now,
     excludeAppointmentId: args.excludeAppointmentId,
+    env: args.env,
   });
   if (!availability || !isBookableStart(args.startAtIso, availability.slots)) {
     throw slotTaken();
@@ -1634,6 +1656,7 @@ export async function createAppointment(
   opts: BookingOptions = {},
 ): Promise<CreatedAppointment> {
   assertBookingInputBasics(input);
+  assertPatientEmailRequired(input);
   const now = opts.now ?? new Date();
   const nowIso = now.toISOString();
   const tenant = await requireTenant(db, input.tenantSlug);
@@ -1668,17 +1691,6 @@ export async function createAppointment(
   await requireClinicDoctor(db, tenant.id, input.clinicId, input.doctorId, service);
   const config = await getBookingConfig(db, tenant.id);
 
-  if (
-    (input.notifyChannel === 'email' || input.notifyChannel === 'both') &&
-    !cleanEmail(input.patient.email)
-  ) {
-    throw new BookingError(
-      400,
-      'email_required',
-      'Para avisarte por correo necesitamos tu correo.',
-    );
-  }
-
   const endsAt = new Date(startMs + service.duration_minutes * MINUTE_MS).toISOString();
 
   // Intentos acotados para colisiones recuperables dentro de la misma
@@ -1700,6 +1712,7 @@ export async function createAppointment(
       startAtIso: startsAt,
       config,
       now,
+      env: opts.env,
     });
 
     // Paciente existente: no se sobrescribe su contacto (REVIEW-3 #3);
@@ -1898,7 +1911,9 @@ export interface ManagedAppointment {
   clinic: { id: string; name: string; address: string | null; phone: string | null };
   doctor: { id: string; fullName: string; specialty: string | null };
   patient: { fullName: string };
-  tenant: { id: string; slug: string; name: string; timezone: string };
+  // isDemo = tenants.is_demo: el banner DEMO de /manage solo se retira
+  // con false explícito; sin fila de tenant se asume demo (fail-closed).
+  tenant: { id: string; slug: string; name: string; timezone: string; isDemo: boolean };
   /** Horarios activos de la clínica de la cita (mismo tenant). */
   businessHours: ManagedBusinessHour[];
   /** settings.site público del tenant, reducido a address/city/email. */
@@ -1992,9 +2007,9 @@ export async function getManagedAppointment(
       .bind(appointment.patient_id, appointment.tenant_id)
       .first<{ full_name: string }>(),
     db
-      .prepare(`SELECT id, slug, name, timezone FROM tenants WHERE id = ?`)
+      .prepare(`SELECT id, slug, name, timezone, is_demo FROM tenants WHERE id = ?`)
       .bind(appointment.tenant_id)
-      .first<{ id: string; slug: string; name: string; timezone: string }>(),
+      .first<{ id: string; slug: string; name: string; timezone: string; is_demo: number }>(),
     // Horarios de la clínica de la cita, siempre del mismo tenant:
     // la vista manage decide días con consulta sin adivinar fines de
     // semana. Misma forma que GET /site (businessHours).
@@ -2040,12 +2055,21 @@ export async function getManagedAppointment(
       specialty: doctor?.specialty ?? null,
     },
     patient: { fullName: patient?.full_name ?? '' },
-    tenant: tenant ?? {
-      id: appointment.tenant_id,
-      slug: '',
-      name: '',
-      timezone: DEFAULT_TIMEZONE,
-    },
+    tenant: tenant
+      ? {
+          id: tenant.id,
+          slug: tenant.slug,
+          name: tenant.name,
+          timezone: tenant.timezone,
+          isDemo: tenant.is_demo === 1,
+        }
+      : {
+          id: appointment.tenant_id,
+          slug: '',
+          name: '',
+          timezone: DEFAULT_TIMEZONE,
+          isDemo: true,
+        },
     businessHours: hours.results.map((h) => ({
       id: h.id,
       clinicId: h.clinic_id,
@@ -2302,6 +2326,7 @@ export async function rescheduleByManageToken(
     config,
     now,
     excludeAppointmentId: appointment.id,
+    env: opts.env,
   });
   const endsAt = new Date(startMs + service.duration_minutes * MINUTE_MS).toISOString();
   const patient = await patientForJobs(db, appointment.tenant_id, appointment.patient_id);

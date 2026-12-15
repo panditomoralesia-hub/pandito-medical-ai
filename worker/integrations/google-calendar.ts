@@ -53,6 +53,42 @@
  *   excluye el ocupado externo de la propia cita). Hacerlos
  *   transparentes evitaría el eco pero mostraría "libre" en Google;
  *   es decisión de producto, no se cambia en silencio.
+ * - Frescura busy (busy_synced_at): last_sync_at SOLO lo toca un
+ *   freeBusy exitoso (syncAppointment ya no lo mueve, o escribir un
+ *   espejo taparía un busy viejo). getGoogleBusyFreshness expone
+ *   blocksAvailability fail-closed si hay conexión (o error con
+ *   tokens) y el busy nunca sincronizó, es inválido o tiene >30 min;
+ *   con sync reciente no bloquea (prueba controlada intacta) y sin
+ *   conexión no bloquea (plataforma/demo sin espejo). El cableado en
+ *   disponibilidad/status vive fuera de este archivo: quien ofrece
+ *   horarios debe consultar blocksAvailability por doctora.
+ * - Espejos con visibility='private' (el título trae nombre/correo y
+ *   la descripción teléfono): privados para terceros con acceso al
+ *   calendario, pero opacos (busy) para freeBusy, como antes.
+ * - Outbox/reintento sin tabla nueva, con campos existentes:
+ *   activa futura con google_event_id NULL = espejo pendiente de
+ *   crear (un update/upsert que Google rechaza desenlaza el id para
+ *   marcarla pendiente; el id determinista se recalcula igual),
+ *   cancelada futura con google_event_id = borrado pendiente, y
+ *   previous_write_calendar_ids en config_json = destinos viejos por
+ *   limpiar tras cambiar el calendario destino. reconcileGoogle-
+ *   Appointments procesa eso (acotado) y syncBusySlots público lo
+ *   invoca, así el cron existente de 5 min reintenta sin tocar
+ *   cron.ts; tras reconciliar se refresca busy una vez (eco espejo).
+ * - Cambiar el destino no duplica: se guarda el destino viejo en
+ *   previous_write_calendar_ids, se invalida la frescura busy
+ *   (last_sync_at=NULL hasta el próximo freeBusy) y la reconciliación
+ *   primero crea/actualiza el espejo en el destino nuevo y solo
+ *   después borra el del viejo (404/410 = ya no estaba); si algo
+ *   falla, el destino viejo queda registrado para el cron. Solo
+ *   citas futuras: los espejos pasados quedan como historial.
+ * - OAuth: el JSON cifrado guarda issuedAt del refresh token (se
+ *   reinicia si Google lo rota). getGoogleCalendarHealth expone
+ *   frescura, pendientes y alerta OAuth para /status: Google no
+ *   reporta vencimiento del refresh token, así que >=5 días es
+ *   'reconnect_soon' preventivo (en app OAuth en Testing caduca a
+ *   los 7 días; en producción puede ser falsa alarma benigna) y el
+ *   access token por vencer solo informa (se refresca solo).
  * - Demo explícito o señales demo contradictorias (isDemo /
  *   hasContradictoryDemoSignals en types.ts, misma política fail-closed
  *   que Messenger/Resend): cero salidas externas. Aunque hubiera
@@ -94,6 +130,15 @@ export const GOOGLE_SCOPES = [
   GOOGLE_CALENDAR_LIST_SCOPE,
 ];
 
+/** Estados de cita que deben tener espejo en Google (outbox implícito). */
+export const GOOGLE_ACTIVE_APPOINTMENT_STATUSES = [
+  'pending',
+  'reserved',
+  'confirmed',
+  'waiting',
+  'in_consultation',
+] as const;
+
 export interface GoogleCalendarSelection {
   busyCalendarIds: string[];
   writeCalendarId: string;
@@ -132,10 +177,25 @@ export function normalizeGoogleCalendarSelection(
     writeCalendarId: isValidGoogleCalendarId(writeRaw) ? writeRaw : 'primary',
   };
 }
-function selectionFromConfigJson(
+export interface GoogleCalendarSelectionState {
+  selection: GoogleCalendarSelection;
+  /** Destinos de escritura anteriores con espejos futuros por limpiar. */
+  previousWriteCalendarIds: string[];
+}
+const MAX_PREVIOUS_WRITE_CALENDARS = 5;
+function normalizePreviousWriteCalendarIds(
+  raw: unknown,
+  currentWriteCalendarId: string,
+): string[] {
+  if (!Array.isArray(raw)) return [];
+  return [...new Set(raw.filter(isValidGoogleCalendarId))]
+    .filter((id) => id !== currentWriteCalendarId)
+    .slice(0, MAX_PREVIOUS_WRITE_CALENDARS);
+}
+function selectionStateFromConfigJson(
   configJson: string | null | undefined,
   doctorId: string,
-): GoogleCalendarSelection {
+): GoogleCalendarSelectionState {
   try {
     const parsed = configJson ? JSON.parse(configJson) : null;
     const calendars =
@@ -144,16 +204,30 @@ function selectionFromConfigJson(
       calendars && typeof calendars === 'object'
         ? calendars[doctorId]
         : null;
-    return normalizeGoogleCalendarSelection(entry);
+    const selection = normalizeGoogleCalendarSelection(entry);
+    const previousRaw =
+      entry && typeof entry === 'object'
+        ? (entry as Record<string, unknown>).previous_write_calendar_ids
+        : null;
+    return {
+      selection,
+      previousWriteCalendarIds: normalizePreviousWriteCalendarIds(
+        previousRaw,
+        selection.writeCalendarId,
+      ),
+    };
   } catch {
-    return { ...DEFAULT_GOOGLE_CALENDAR_SELECTION };
+    return {
+      selection: { ...DEFAULT_GOOGLE_CALENDAR_SELECTION },
+      previousWriteCalendarIds: [],
+    };
   }
 }
-export async function loadGoogleCalendarSelection(
+export async function loadGoogleCalendarSelectionState(
   env: IntegrationEnv,
   tenantId: string,
   doctorId: string,
-): Promise<GoogleCalendarSelection> {
+): Promise<GoogleCalendarSelectionState> {
   try {
     const row = await env.DB.prepare(
       `SELECT config_json FROM integrations
@@ -161,10 +235,21 @@ export async function loadGoogleCalendarSelection(
     )
       .bind(tenantId)
       .first<{ config_json: string | null }>();
-    return selectionFromConfigJson(row?.config_json, doctorId);
+    return selectionStateFromConfigJson(row?.config_json, doctorId);
   } catch {
-    return { ...DEFAULT_GOOGLE_CALENDAR_SELECTION };
+    return {
+      selection: { ...DEFAULT_GOOGLE_CALENDAR_SELECTION },
+      previousWriteCalendarIds: [],
+    };
   }
+}
+export async function loadGoogleCalendarSelection(
+  env: IntegrationEnv,
+  tenantId: string,
+  doctorId: string,
+): Promise<GoogleCalendarSelection> {
+  return (await loadGoogleCalendarSelectionState(env, tenantId, doctorId))
+    .selection;
 }
 export async function saveGoogleCalendarSelection(
   env: IntegrationEnv,
@@ -192,9 +277,39 @@ export async function saveGoogleCalendarSelection(
       config.calendars && typeof config.calendars === 'object'
         ? { ...(config.calendars as Record<string, unknown>) }
         : {};
+    const previousState = selectionStateFromConfigJson(
+      row?.config_json,
+      doctorId,
+    );
+    const previousSelection = previousState.selection;
+    const sameBusy =
+      previousSelection.busyCalendarIds.length ===
+        clean.busyCalendarIds.length &&
+      previousSelection.busyCalendarIds.every((id) =>
+        clean.busyCalendarIds.includes(id),
+      );
+    const writeChanged =
+      previousSelection.writeCalendarId !== clean.writeCalendarId;
+    const selectionChanged = writeChanged || !sameBusy;
+    // Outbox de destinos viejos: el anterior se registra ANTES de
+    // migrar, así un fallo a mitad lo reintenta la reconciliación del
+    // cron en vez de dejar espejos duplicados en dos calendarios.
+    let previousWriteCalendarIds = normalizePreviousWriteCalendarIds(
+      previousState.previousWriteCalendarIds,
+      clean.writeCalendarId,
+    );
+    if (writeChanged) {
+      previousWriteCalendarIds = normalizePreviousWriteCalendarIds(
+        [...previousWriteCalendarIds, previousSelection.writeCalendarId],
+        clean.writeCalendarId,
+      );
+    }
     calendars[doctorId] = {
       busy_calendar_ids: clean.busyCalendarIds,
       write_calendar_id: clean.writeCalendarId,
+      ...(previousWriteCalendarIds.length
+        ? { previous_write_calendar_ids: previousWriteCalendarIds }
+        : {}),
     };
     config = {
       ...config,
@@ -218,6 +333,37 @@ export async function saveGoogleCalendarSelection(
       'UPDATE doctors SET google_calendar_id = ?, updated_at = ? WHERE id = ? AND tenant_id = ?',
     ).bind(clean.writeCalendarId, nowIso(), doctorId, tenantId).run()
       .catch(() => undefined);
+    if (selectionChanged) {
+      // Los busy guardados son del conjunto/destino anterior: la
+      // frescura se invalida (fail-closed) hasta el próximo freeBusy
+      // exitoso, que la ruta dispara enseguida y el cron reintenta.
+      await env.DB.prepare(
+        `UPDATE google_calendar_connections
+            SET last_sync_at = NULL, updated_at = ?
+          WHERE tenant_id = ? AND doctor_id = ? AND status = 'connected'`,
+      )
+        .bind(nowIso(), tenantId, doctorId)
+        .run()
+        .catch((err: unknown) => {
+          console.error(
+            `[google-calendar] no se pudo invalidar la frescura busy (${safeErrorName(err)}).`,
+          );
+        });
+    }
+    if (
+      writeChanged &&
+      previousWriteCalendarIds.length > 0 &&
+      googleCredentialsPresent(env) &&
+      !externalCallsBlocked(env)
+    ) {
+      // Migración inmediata best-effort: crear/actualizar en el
+      // destino nuevo y borrar el espejo viejo por cita futura. Si
+      // falla, previous_write_calendar_ids queda para el cron y el
+      // guardado de la selección no se deshace.
+      await reconcileGoogleAppointments(env, tenantId, doctorId).catch(
+        () => undefined,
+      );
+    }
     return true;
   } catch (err) {
     console.error(`[google-calendar] no se pudo guardar selección (${safeErrorName(err)}).`);
@@ -239,6 +385,10 @@ export interface GoogleSyncResult {
   detail: string;
   googleEventId?: string;
   count?: number;
+  /** busy_synced_at (= last_sync_at) tras un freeBusy exitoso. */
+  busySyncedAt?: string | null;
+  /** Reconciliación de espejos pendientes disparada por syncBusySlots. */
+  reconciliation?: GoogleReconciliationResult;
   /**
    * Código cerrado y sin detalle de Google para que las rutas mapeen a
    * su enum de ?reason= sin reflejar `detail` en URL/auditoría.
@@ -464,6 +614,8 @@ interface DoctorConnection {
   accessToken: string;
   refreshToken: string;
   expiresAt: string;
+  /** Cuándo se emitió el refresh token vigente (solo en el JSON cifrado). */
+  issuedAt?: string;
   /** Scopes realmente concedidos (si Google los reportó al conectar). */
   scopes?: string[];
   /**
@@ -535,6 +687,11 @@ async function loadConnection(
       accessToken: parsed.accessToken,
       refreshToken: parsed.refreshToken,
       expiresAt: parsed.expiresAt,
+      issuedAt:
+        typeof parsed.issuedAt === 'string' &&
+        Number.isFinite(new Date(parsed.issuedAt).getTime())
+          ? parsed.issuedAt
+          : undefined,
       encryptedSnapshot: row.encrypted_tokens,
     };
   } catch (err) {
@@ -566,6 +723,7 @@ async function saveConnection(
         accessToken: conn.accessToken,
         refreshToken: conn.refreshToken,
         expiresAt: conn.expiresAt,
+        issuedAt: conn.issuedAt ?? nowIso(),
       }),
     );
     const result = await env.DB.prepare(
@@ -629,6 +787,7 @@ async function saveRefreshedTokens(
         accessToken: conn.accessToken,
         refreshToken: conn.refreshToken,
         expiresAt: conn.expiresAt,
+        ...(conn.issuedAt ? { issuedAt: conn.issuedAt } : {}),
       }),
     );
     const result = await env.DB.prepare(
@@ -668,36 +827,47 @@ async function readConnectionRow(
   return row ?? null;
 }
 
-async function touchLastSync(
+/**
+ * Registra busy_synced_at en last_sync_at (campo existente; no hay
+ * columna busy_synced_at y no se crea migración en este frente).
+ * SOLO lo llama un freeBusy exitoso: escribir/borrar un espejo ya no
+ * mueve este reloj, o taparía un busy viejo. Devuelve el timestamp
+ * guardado o null si la fila ya no era la conexión que sincronizó
+ * (snapshot) o D1 falló: el caller reporta failed y la disponibilidad
+ * queda fail-closed hasta el reintento, nunca "fresco" fingido.
+ */
+async function touchBusySyncedAt(
   env: IntegrationEnv,
   tenantId: string,
   doctorId: string,
   encryptedSnapshot?: string | null,
-): Promise<void> {
-  // Solo sobre la MISMA conexión viva que sincronizó (snapshot): un
-  // sync que termina tras una desconexión/reconexión concurrente no
-  // debe resucitar last_sync_at en la fila purgada, fingir
-  // sincronización reciente en una marcada 'error', ni atribuirle el
-  // sync del grant viejo a la conexión nueva. Snapshot null explícito
-  // (grant no identificable) no toca nada: fail-closed.
-  if (encryptedSnapshot === null) return;
-  await env.DB.prepare(
-    `UPDATE google_calendar_connections
-        SET last_sync_at = ?, updated_at = ?
-      WHERE tenant_id = ? AND doctor_id = ?
-        AND status = 'connected' AND encrypted_tokens IS NOT NULL
-        AND (? IS NULL OR encrypted_tokens = ?)`,
-  )
-    .bind(
-      nowIso(),
-      nowIso(),
-      tenantId,
-      doctorId,
-      encryptedSnapshot ?? null,
-      encryptedSnapshot ?? null,
+): Promise<string | null> {
+  if (encryptedSnapshot === null) return null;
+  const syncedAt = nowIso();
+  try {
+    const result = await env.DB.prepare(
+      `UPDATE google_calendar_connections
+          SET last_sync_at = ?, updated_at = ?
+        WHERE tenant_id = ? AND doctor_id = ?
+          AND status = 'connected' AND encrypted_tokens IS NOT NULL
+          AND (? IS NULL OR encrypted_tokens = ?)`,
     )
-    .run()
-    .catch(() => undefined);
+      .bind(
+        syncedAt,
+        syncedAt,
+        tenantId,
+        doctorId,
+        encryptedSnapshot ?? null,
+        encryptedSnapshot ?? null,
+      )
+      .run();
+    return (result?.meta?.changes ?? 0) > 0 ? syncedAt : null;
+  } catch (err) {
+    console.error(
+      `[google-calendar] no se pudo registrar busy_synced_at (${safeErrorName(err)}).`,
+    );
+    return null;
+  }
 }
 
 /** Espejo no sensible del estado en integrations (para el panel admin). */
@@ -744,6 +914,313 @@ async function mirrorIntegrationStatus(
   } catch {
     /* el panel es secundario; la conexión manda */
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Frescura busy + salud OAuth (para disponibilidad y /status)         */
+/* ------------------------------------------------------------------ */
+
+/** Busy más viejo que esto ya no es confiable para ofrecer horarios. */
+export const GOOGLE_BUSY_FRESHNESS_MAX_AGE_MS = 30 * 60 * 1000;
+const GOOGLE_BUSY_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+export type GoogleBusyFreshnessReason =
+  | 'fresh'
+  | 'never_synced'
+  | 'stale'
+  | 'invalid_timestamp'
+  | 'not_connected'
+  | 'connection_error'
+  | 'demo_blocked'
+  | 'unreadable';
+
+export interface GoogleBusyFreshness {
+  /** Hay espejo esperado (conexión viva o en error): la regla aplica. */
+  applicable: boolean;
+  fresh: boolean;
+  /**
+   * Fail-closed para disponibilidad: true solo si aplica y el busy
+   * nunca sincronizó, es inválido o tiene >30 min. Sin conexión (o en
+   * demo) es false: la plataforma sin espejo no se bloquea a sí misma.
+   */
+  blocksAvailability: boolean;
+  /** busy_synced_at persistido en last_sync_at (solo freeBusy lo toca). */
+  busySyncedAt: string | null;
+  ageMs: number | null;
+  maxAgeMs: number;
+  connectionError: boolean;
+  reason: GoogleBusyFreshnessReason;
+}
+
+export function evaluateGoogleBusyFreshness(input: {
+  connected: boolean;
+  connectionError?: boolean;
+  hasTokens?: boolean;
+  busySyncedAt?: string | null;
+  nowMs?: number;
+}): GoogleBusyFreshness {
+  const base = {
+    maxAgeMs: GOOGLE_BUSY_FRESHNESS_MAX_AGE_MS,
+    busySyncedAt: input.busySyncedAt ?? null,
+    connectionError: Boolean(input.connectionError),
+  };
+  if (!input.connected && !input.connectionError) {
+    return {
+      ...base, applicable: false, fresh: false,
+      blocksAvailability: false, ageMs: null, reason: 'not_connected',
+    };
+  }
+  // Conexión en error con busy reciente: el dato aún es fresco y no se
+  // rompe la prueba; al pasar 30 min bloquea igual que un stale. En
+  // error sin tokens (corrupción) bloquea desde ya.
+  if (input.connectionError && input.hasTokens === false) {
+    return {
+      ...base, applicable: true, fresh: false,
+      blocksAvailability: true, ageMs: null, reason: 'connection_error',
+    };
+  }
+  if (!input.busySyncedAt) {
+    return {
+      ...base, applicable: true, fresh: false,
+      blocksAvailability: true, ageMs: null, reason: 'never_synced',
+    };
+  }
+  const syncedMs = new Date(input.busySyncedAt).getTime();
+  const nowMs = input.nowMs ?? Date.now();
+  if (!Number.isFinite(syncedMs) || syncedMs > nowMs + GOOGLE_BUSY_CLOCK_SKEW_MS) {
+    return {
+      ...base, applicable: true, fresh: false,
+      blocksAvailability: true, ageMs: null, reason: 'invalid_timestamp',
+    };
+  }
+  const ageMs = Math.max(0, nowMs - syncedMs);
+  const fresh = ageMs <= GOOGLE_BUSY_FRESHNESS_MAX_AGE_MS;
+  return {
+    ...base, applicable: true, fresh,
+    blocksAvailability: !fresh, ageMs,
+    reason: fresh ? 'fresh' : 'stale',
+  };
+}
+
+/**
+ * Frescura busy de una doctora desde D1 (solo status/last_sync_at y un
+ * booleano de tokens; jamás el valor cifrado). Tabla sin migrar = sin
+ * espejo (no bloquea); otro error de lectura = fail-closed.
+ */
+export async function getGoogleBusyFreshness(
+  env: IntegrationEnv,
+  tenantId: string,
+  doctorId: string,
+  nowMs: number = Date.now(),
+): Promise<GoogleBusyFreshness> {
+  if (externalCallsBlocked(env)) {
+    return {
+      applicable: false, fresh: false, blocksAvailability: false,
+      busySyncedAt: null, ageMs: null,
+      maxAgeMs: GOOGLE_BUSY_FRESHNESS_MAX_AGE_MS,
+      connectionError: false, reason: 'demo_blocked',
+    };
+  }
+  let row: {
+    status: string;
+    last_sync_at: string | null;
+    has_tokens?: number | boolean | null;
+    encrypted_tokens?: string | null;
+  } | null;
+  try {
+    row = await env.DB.prepare(
+      `SELECT status, last_sync_at,
+              (encrypted_tokens IS NOT NULL AND encrypted_tokens <> '') AS has_tokens
+         FROM google_calendar_connections
+        WHERE tenant_id = ? AND doctor_id = ?`,
+    )
+      .bind(tenantId, doctorId)
+      .first();
+  } catch (err) {
+    if (err instanceof Error && /no such table/i.test(err.message)) {
+      return evaluateGoogleBusyFreshness({ connected: false, nowMs });
+    }
+    console.error(
+      `[google-calendar] no se pudo leer la frescura busy (${safeErrorName(err)}).`,
+    );
+    return {
+      applicable: true, fresh: false, blocksAvailability: true,
+      busySyncedAt: null, ageMs: null,
+      maxAgeMs: GOOGLE_BUSY_FRESHNESS_MAX_AGE_MS,
+      connectionError: false, reason: 'unreadable',
+    };
+  }
+  if (!row) return evaluateGoogleBusyFreshness({ connected: false, nowMs });
+  const hasTokens =
+    row.has_tokens === 1 || row.has_tokens === true ||
+    (row.has_tokens == null && Boolean(row.encrypted_tokens));
+  return evaluateGoogleBusyFreshness({
+    connected: row.status === 'connected' && hasTokens,
+    // 'connected' sin tokens o 'error' a secas es corrupción: aplica y
+    // bloquea salvo busy fresco con tokens (ver evaluador).
+    connectionError:
+      row.status === 'error' || (row.status === 'connected' && !hasTokens),
+    hasTokens,
+    busySyncedAt: row.last_sync_at ?? null,
+    nowMs,
+  });
+}
+
+export type GoogleOAuthAlert =
+  | 'none'
+  | 'not_connected'
+  | 'connection_error'
+  | 'access_token_expiring_soon'
+  | 'refresh_token_age_unknown'
+  | 'reconnect_soon';
+
+export interface GoogleOAuthHealth {
+  connected: boolean;
+  status: string | null;
+  accessTokenExpiresAt: string | null;
+  /** Informativo: el access token se refresca solo, no pide reconectar. */
+  accessTokenExpiresSoon: boolean;
+  refreshTokenIssuedAt: string | null;
+  refreshTokenAgeDays: number | null;
+  oauthAlert: GoogleOAuthAlert;
+  reconnectRecommended: boolean;
+}
+
+/** Preventivo: app OAuth en Testing caduca el refresh token a 7 días. */
+export const GOOGLE_OAUTH_RECONNECT_SOON_AGE_MS = 5 * 24 * 60 * 60 * 1000;
+const GOOGLE_ACCESS_TOKEN_SOON_MS = 15 * 60 * 1000;
+
+/**
+ * Salud OAuth local (sin salir a Google, sin exponer tokens): edad del
+ * refresh token desde issuedAt del JSON cifrado y vencimiento del
+ * access token. Conexiones viejas sin issuedAt aproximan la edad con
+ * created_at de la fila; sin ninguna de las dos, edad desconocida sin
+ * recomendar reconectar (no romper la prueba).
+ */
+export async function getGoogleOAuthHealth(
+  env: IntegrationEnv,
+  tenantId: string,
+  doctorId: string,
+  nowMs: number = Date.now(),
+): Promise<GoogleOAuthHealth> {
+  const empty: GoogleOAuthHealth = {
+    connected: false, status: null, accessTokenExpiresAt: null,
+    accessTokenExpiresSoon: false, refreshTokenIssuedAt: null,
+    refreshTokenAgeDays: null, oauthAlert: 'not_connected',
+    reconnectRecommended: false,
+  };
+  let row: {
+    status: string;
+    has_tokens?: number | boolean | null;
+    created_at?: string | null;
+  } | null;
+  try {
+    row = await env.DB.prepare(
+      `SELECT status, created_at,
+              (encrypted_tokens IS NOT NULL AND encrypted_tokens <> '') AS has_tokens
+         FROM google_calendar_connections
+        WHERE tenant_id = ? AND doctor_id = ?`,
+    )
+      .bind(tenantId, doctorId)
+      .first();
+  } catch {
+    return { ...empty, oauthAlert: 'connection_error', reconnectRecommended: true };
+  }
+  if (!row) return empty;
+  const hasTokens = row.has_tokens === 1 || row.has_tokens === true;
+  if (!hasTokens) {
+    return row.status === 'connected' || row.status === 'error'
+      ? { ...empty, status: row.status, oauthAlert: 'connection_error', reconnectRecommended: true }
+      : { ...empty, status: row.status };
+  }
+  const conn = await loadConnection(env, tenantId, doctorId, {
+    allowAnyStatus: true,
+  });
+  if (!conn) {
+    return {
+      ...empty, status: row.status,
+      oauthAlert: 'connection_error', reconnectRecommended: true,
+    };
+  }
+  const accessExpiresMs = new Date(conn.expiresAt).getTime();
+  const accessTokenExpiresSoon =
+    accessExpiresMs - nowMs <= GOOGLE_ACCESS_TOKEN_SOON_MS;
+  // Conexiones anteriores a issuedAt: created_at de la fila aproxima la
+  // emisión (puede sobreestimar tras una reconexión vieja; la alerta es
+  // preventiva y reconectar la deja exacta).
+  const issuedAtApprox = conn.issuedAt ?? row.created_at ?? null;
+  const issuedMs = issuedAtApprox ? new Date(issuedAtApprox).getTime() : NaN;
+  const refreshTokenAgeDays = Number.isFinite(issuedMs)
+    ? Math.max(0, Math.floor((nowMs - issuedMs) / 86_400_000))
+    : null;
+  const reconnectSoon =
+    Number.isFinite(issuedMs) &&
+    nowMs - issuedMs >= GOOGLE_OAUTH_RECONNECT_SOON_AGE_MS;
+  const connectionError = row.status !== 'connected';
+  return {
+    connected: row.status === 'connected',
+    status: row.status,
+    accessTokenExpiresAt: conn.expiresAt,
+    accessTokenExpiresSoon,
+    refreshTokenIssuedAt: issuedAtApprox,
+    refreshTokenAgeDays,
+    oauthAlert: connectionError
+      ? 'connection_error'
+      : reconnectSoon
+        ? 'reconnect_soon'
+        : !issuedAtApprox
+          ? 'refresh_token_age_unknown'
+          : accessTokenExpiresSoon
+            ? 'access_token_expiring_soon'
+            : 'none',
+    reconnectRecommended: connectionError || reconnectSoon,
+  };
+}
+
+export interface GoogleCalendarHealth {
+  busy: GoogleBusyFreshness;
+  oauth: GoogleOAuthHealth;
+  /** Espejos futuros pendientes (outbox implícito); null si no se pudo contar. */
+  pendingMirrors: number | null;
+  previousWriteCalendarIds: string[];
+}
+
+/** Estado completo para /status: frescura + OAuth + pendientes. */
+export async function getGoogleCalendarHealth(
+  env: IntegrationEnv,
+  tenantId: string,
+  doctorId: string,
+  nowMs: number = Date.now(),
+): Promise<GoogleCalendarHealth> {
+  const [busy, oauth, state] = await Promise.all([
+    getGoogleBusyFreshness(env, tenantId, doctorId, nowMs),
+    getGoogleOAuthHealth(env, tenantId, doctorId, nowMs),
+    loadGoogleCalendarSelectionState(env, tenantId, doctorId),
+  ]);
+  let pendingMirrors: number | null = null;
+  try {
+    const placeholders = GOOGLE_ACTIVE_APPOINTMENT_STATUSES.map(() => '?').join(', ');
+    const row = await env.DB.prepare(
+      `SELECT COUNT(*) AS n FROM appointments
+        WHERE tenant_id = ? AND doctor_id = ? AND starts_at >= ?
+          AND ((status IN (${placeholders})
+                AND (google_event_id IS NULL OR ? = 1))
+               OR (status = 'cancelled' AND google_event_id IS NOT NULL))`,
+    )
+      .bind(
+        tenantId, doctorId, new Date(nowMs).toISOString(),
+        ...GOOGLE_ACTIVE_APPOINTMENT_STATUSES,
+        state.previousWriteCalendarIds.length ? 1 : 0,
+      )
+      .first<{ n: number }>();
+    pendingMirrors = typeof row?.n === 'number' ? row.n : null;
+  } catch {
+    pendingMirrors = null;
+  }
+  return {
+    busy, oauth, pendingMirrors,
+    previousWriteCalendarIds: state.previousWriteCalendarIds,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -1156,6 +1633,7 @@ export async function connectGoogleCalendar(
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
       expiresAt: tokens.expiresAt,
+      issuedAt: nowIso(),
       // Sin scope reportado se asumen los pedidos (incl. calendarlist):
       // guardar solo los requeridos hacía que el selector pidiera
       // reconectar pese a haber aceptado los 3 permisos.
@@ -1181,6 +1659,18 @@ export async function connectGoogleCalendar(
           detail: 'No se pudo guardar la conexión en D1.',
         };
   }
+  // Grant nuevo: el busy guardado es de la conexión anterior, así que
+  // la frescura se invalida hasta el freeBusy posterior a conectar
+  // (fail-closed si ese sync falla, en vez de heredar un last_sync_at
+  // reciente de otra cuenta).
+  await env.DB.prepare(
+    `UPDATE google_calendar_connections
+        SET last_sync_at = NULL, updated_at = ?
+      WHERE tenant_id = ? AND doctor_id = ? AND encrypted_tokens = ?`,
+  )
+    .bind(nowIso(), ref.tenantId, ref.doctorId, saved.encrypted)
+    .run()
+    .catch(() => undefined);
   await mirrorIntegrationStatus(env, ref.tenantId);
   // Puntero de la doctora solo si ESTA conexión sigue vigente: una
   // desconexión concurrente posterior al guardado ya lo limpió y no
@@ -1308,8 +1798,12 @@ async function getValidAccessToken(
   }
   conn.accessToken = tokens.accessToken;
   conn.expiresAt = tokens.expiresAt;
-  // Google a veces rota el refresh token: guardar el nuevo si vino.
-  if (tokens.refreshToken) conn.refreshToken = tokens.refreshToken;
+  // Google a veces rota el refresh token: guardar el nuevo si vino y
+  // reiniciar su edad (issuedAt) solo si de verdad es otro token.
+  if (tokens.refreshToken && tokens.refreshToken !== conn.refreshToken) {
+    conn.refreshToken = tokens.refreshToken;
+    conn.issuedAt = nowIso();
+  }
   const savedSnapshot = await saveRefreshedTokens(env, tenantId, doctorId, conn);
   return {
     token: conn.accessToken,
@@ -1641,7 +2135,7 @@ async function busySyncDays(
   return Math.min(Math.max(asked, horizon + 1), 366);
 }
 
-export async function syncBusySlots(
+async function syncBusySlotsInternal(
   env: IntegrationEnv,
   tenantId: string,
   doctorId: string,
@@ -1902,12 +2396,302 @@ export async function syncBusySlots(
       detail: `No se pudieron guardar los bloqueos (${safeErrorName(err)}).`,
     };
   }
-  await touchLastSync(env, tenantId, doctorId, authSnapshot);
+  const busySyncedAt = await touchBusySyncedAt(
+    env, tenantId, doctorId, authSnapshot,
+  );
+  if (!busySyncedAt) {
+    return {
+      status: 'failed',
+      detail:
+        'Bloqueos guardados pero no se pudo registrar busy_synced_at; la disponibilidad queda fail-closed hasta el próximo sync.',
+      count: busy.length,
+      busySyncedAt: null,
+    };
+  }
   return {
     status: 'synced',
     detail: `${busy.length} bloqueos ocupados sincronizados desde Google (${days} días).`,
     count: busy.length,
+    busySyncedAt,
   };
+}
+
+/**
+ * Sync busy público (cron 5 min, ruta manual, connect, selector):
+ * freeBusy + reconciliación de espejos pendientes (outbox implícito)
+ * y, si la reconciliación creó/borró espejos, un segundo freeBusy
+ * para que el eco del espejo no quede fantasma ni falte. El refresh
+ * interno tras update/delete de una cita NO reconcilia (evita
+ * recursión y trabajo extra en cada reagendado); el cron lo cubre.
+ */
+export async function syncBusySlots(
+  env: IntegrationEnv,
+  tenantId: string,
+  doctorId: string,
+  daysAhead?: number,
+): Promise<GoogleSyncResult> {
+  const result = await syncBusySlotsInternal(env, tenantId, doctorId, daysAhead);
+  if (result.status !== 'synced') return result;
+  const reconciliation = await reconcileGoogleAppointments(
+    env, tenantId, doctorId,
+  ).catch((): GoogleReconciliationResult => ({
+    attempted: 0, synced: 0, failed: 1, previousWriteCalendarIds: [],
+  }));
+  if (reconciliation.attempted === 0) {
+    return { ...result, reconciliation };
+  }
+  let refreshed: GoogleSyncResult | null = null;
+  if (reconciliation.synced > 0) {
+    refreshed = await syncBusySlotsInternal(
+      env, tenantId, doctorId, daysAhead,
+    ).catch(() => null);
+  }
+  const base = refreshed?.status === 'synced' ? refreshed : result;
+  return {
+    ...base,
+    detail:
+      `${base.detail} Reconciliación de espejos: ` +
+      `${reconciliation.synced}/${reconciliation.attempted} ok` +
+      (reconciliation.failed
+        ? `, ${reconciliation.failed} pendientes para el próximo sync.`
+        : '.'),
+    reconciliation,
+  };
+}
+
+export interface GoogleReconciliationResult {
+  attempted: number;
+  synced: number;
+  failed: number;
+  /** Destinos viejos que aún quedan por limpiar tras este pase. */
+  previousWriteCalendarIds: string[];
+}
+
+const GOOGLE_RECONCILE_LIMIT = 20;
+const reconcileInFlight = new Map<
+  string,
+  Promise<GoogleReconciliationResult>
+>();
+
+/** Borra un espejo de un calendario destino viejo (404/410 = éxito). */
+async function deleteMirrorFromCalendar(
+  env: IntegrationEnv,
+  tenantId: string,
+  doctorId: string,
+  calendarId: string,
+  eventId: string,
+): Promise<boolean> {
+  const url =
+    `https://www.googleapis.com/calendar/v3/calendars/` +
+    `${encodeURIComponent(calendarId)}/events/${encodeURIComponent(eventId)}`;
+  const attempt = async (token: string) =>
+    fetch(url, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+  try {
+    const auth = await getValidAccessToken(env, tenantId, doctorId);
+    if (!auth) return false;
+    let res = await attempt(auth.token);
+    if (res.status === 401) {
+      const refreshed = await getValidAccessToken(env, tenantId, doctorId, {
+        forceRefresh: true,
+      });
+      if (!refreshed) return false;
+      res = await attempt(refreshed.token);
+    }
+    return res.ok || res.status === 404 || res.status === 410;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Quita de config_json los destinos viejos ya limpios, solo si la
+ * selección vigente sigue siendo la que se reconcilió (un cambio de
+ * destino concurrente registra los suyos y no se le pisan).
+ */
+async function clearPreviousWriteCalendarIds(
+  env: IntegrationEnv,
+  tenantId: string,
+  doctorId: string,
+  expectedWriteCalendarId: string,
+  cleared: string[],
+): Promise<string[]> {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT config_json, status FROM integrations
+        WHERE tenant_id = ? AND provider = 'google_calendar'`,
+    )
+      .bind(tenantId)
+      .first<{ config_json: string | null; status: string }>();
+    const state = selectionStateFromConfigJson(row?.config_json, doctorId);
+    if (state.selection.writeCalendarId !== expectedWriteCalendarId) {
+      return state.previousWriteCalendarIds;
+    }
+    const remaining = state.previousWriteCalendarIds.filter(
+      (id) => !cleared.includes(id),
+    );
+    if (remaining.length === state.previousWriteCalendarIds.length) {
+      return remaining;
+    }
+    let config: Record<string, unknown> = {};
+    try {
+      const parsed = row?.config_json ? JSON.parse(row.config_json) : null;
+      if (parsed && typeof parsed === 'object') config = parsed;
+    } catch { /* config corrupta: se reemplaza */ }
+    const calendars =
+      config.calendars && typeof config.calendars === 'object'
+        ? { ...(config.calendars as Record<string, unknown>) }
+        : {};
+    calendars[doctorId] = {
+      busy_calendar_ids: state.selection.busyCalendarIds,
+      write_calendar_id: state.selection.writeCalendarId,
+      ...(remaining.length
+        ? { previous_write_calendar_ids: remaining }
+        : {}),
+    };
+    await env.DB.prepare(
+      `INSERT INTO integrations (id, tenant_id, provider, status, config_json, created_at, updated_at)
+       VALUES (?, ?, 'google_calendar', ?, ?, ?, ?)
+       ON CONFLICT (tenant_id, provider) DO UPDATE SET
+         config_json = excluded.config_json,
+         updated_at = excluded.updated_at`,
+    )
+      .bind(
+        newId(), tenantId, row?.status ?? 'disconnected',
+        JSON.stringify({
+          ...config,
+          note: 'Espejo opcional; tokens cifrados en google_calendar_connections.encrypted_tokens',
+          calendars,
+        }),
+        nowIso(), nowIso(),
+      )
+      .run();
+    return remaining;
+  } catch (err) {
+    console.error(
+      `[google-calendar] no se pudo limpiar destinos viejos (${safeErrorName(err)}).`,
+    );
+    return cleared;
+  }
+}
+
+/**
+ * Reconciliación/outbox con campos existentes (sin tabla nueva):
+ * - activa futura sin google_event_id: crear espejo en el destino
+ *   vigente (cubre create/update que fallaron; el update fallido
+ *   desenlaza el id para caer aquí).
+ * - cancelada futura con google_event_id: borrar espejo vigente.
+ * - con destinos viejos registrados: además, toda activa futura se
+ *   crea/actualiza en el destino nuevo ANTES de borrar su espejo del
+ *   viejo, y toda cancelada futura se borra también del viejo. Solo
+ *   futuras: el pasado queda como historial en el calendario viejo.
+ * Acotado por pase y deduplicado por doctora en el isolate; lo que
+ * falle queda pendiente para el próximo cron/manual, sin duplicar
+ * (id determinista + DELETE idempotente).
+ */
+export async function reconcileGoogleAppointments(
+  env: IntegrationEnv,
+  tenantId: string,
+  doctorId: string,
+  limit: number = GOOGLE_RECONCILE_LIMIT,
+): Promise<GoogleReconciliationResult> {
+  const state = await loadGoogleCalendarSelectionState(env, tenantId, doctorId);
+  const previous = state.previousWriteCalendarIds;
+  if (!googleCredentialsPresent(env) || externalCallsBlocked(env)) {
+    return { attempted: 0, synced: 0, failed: 0, previousWriteCalendarIds: previous };
+  }
+  const flightKey = `${tenantId}\u0000${doctorId}`;
+  const inFlight = reconcileInFlight.get(flightKey);
+  if (inFlight) return inFlight;
+  const run = async (): Promise<GoogleReconciliationResult> => {
+    const cappedLimit = Math.min(
+      Math.max(1, Math.floor(limit) || GOOGLE_RECONCILE_LIMIT),
+      100,
+    );
+    let rows: { id: string; status: string; google_event_id: string | null }[];
+    try {
+      const placeholders = GOOGLE_ACTIVE_APPOINTMENT_STATUSES.map(() => '?').join(', ');
+      const { results } = await env.DB.prepare(
+        `SELECT id, status, google_event_id FROM appointments
+          WHERE tenant_id = ? AND doctor_id = ? AND starts_at >= ?
+            AND ((status IN (${placeholders})
+                  AND (google_event_id IS NULL OR ? = 1))
+                 OR (status = 'cancelled' AND google_event_id IS NOT NULL))
+          ORDER BY starts_at ASC
+          LIMIT ${cappedLimit}`,
+      )
+        .bind(
+          tenantId, doctorId, new Date().toISOString(),
+          ...GOOGLE_ACTIVE_APPOINTMENT_STATUSES,
+          previous.length ? 1 : 0,
+        )
+        .all<{ id: string; status: string; google_event_id: string | null }>();
+      rows = Array.isArray(results) ? results : [];
+    } catch (err) {
+      console.error(
+        `[google-calendar] reconciliación no pudo leer pendientes (${safeErrorName(err)}).`,
+      );
+      return { attempted: 0, synced: 0, failed: 1, previousWriteCalendarIds: previous };
+    }
+    let synced = 0;
+    let failed = 0;
+    const reconcileOne = async (row: (typeof rows)[number]): Promise<boolean> => {
+      const eventId =
+        (typeof row.google_event_id === 'string' && row.google_event_id) ||
+        (await googleEventIdFor(row.id));
+      if (row.status === 'cancelled') {
+        const deleted = await syncAppointment(env, row.id, 'delete');
+        if (deleted.status !== 'deleted') return false;
+      } else {
+        // Primero el destino nuevo: si esto falla no se borra el
+        // espejo viejo y la cita nunca queda sin espejo.
+        const upserted = await syncAppointment(env, row.id, 'upsert');
+        if (upserted.status !== 'synced') return false;
+      }
+      for (const oldCalendarId of previous) {
+        const ok = await deleteMirrorFromCalendar(
+          env, tenantId, doctorId, oldCalendarId, eventId,
+        );
+        if (!ok) return false;
+      }
+      return true;
+    };
+    for (let i = 0; i < rows.length; i += 5) {
+      const outcomes = await Promise.allSettled(
+        rows.slice(i, i + 5).map(reconcileOne),
+      );
+      for (const outcome of outcomes) {
+        if (outcome.status === 'fulfilled' && outcome.value) synced += 1;
+        else failed += 1;
+      }
+    }
+    let remaining = previous;
+    // Solo se da por limpio un destino viejo si este pase vio TODOS
+    // los pendientes (no se cortó por el límite) y ninguno falló.
+    if (previous.length && failed === 0 && rows.length < cappedLimit) {
+      remaining = await clearPreviousWriteCalendarIds(
+        env, tenantId, doctorId, state.selection.writeCalendarId, previous,
+      );
+    }
+    return {
+      attempted: rows.length, synced, failed,
+      previousWriteCalendarIds: remaining,
+    };
+  };
+  const promise = run().catch((): GoogleReconciliationResult => ({
+    attempted: 0, synced: 0, failed: 1, previousWriteCalendarIds: previous,
+  }));
+  reconcileInFlight.set(flightKey, promise);
+  try {
+    return await promise;
+  } finally {
+    if (reconcileInFlight.get(flightKey) === promise) {
+      reconcileInFlight.delete(flightKey);
+    }
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2149,13 +2933,13 @@ export async function syncAppointment(
           .bind(nowIso(), appointmentId, eventId)
           .run()
           .catch(() => undefined);
-        await touchLastSync(env, tenantId, doctorId, authSnapshot);
         // Refrescar busy aquí mismo: el espejo borrado no debe seguir
         // bloqueando como fantasma hasta el cron, venga el delete de
         // admin, booking o la IA (antes solo algunos callers refrescaban).
-        // Best-effort y fail-closed: si freeBusy falla, syncBusySlots
-        // conserva los bloqueos previos y el cron reconcilia.
-        await syncBusySlots(env, tenantId, doctorId).catch(() => undefined);
+        // Best-effort y fail-closed: si freeBusy falla, el sync interno
+        // conserva los bloqueos previos y el cron reconcilia. Interno
+        // (sin reconciliación) para no recursar desde un delete.
+        await syncBusySlotsInternal(env, tenantId, doctorId).catch(() => undefined);
         return {
           status: 'deleted',
           detail: 'Evento espejo borrado de Google (o ya no existía).',
@@ -2243,6 +3027,10 @@ export async function syncAppointment(
     // tumba debe resucitarlo; sin esto Google puede reportar ok y el
     // evento seguir cancelado/invisible.
     status: 'confirmed',
+    // private: el título trae nombre/correo y la descripción teléfono;
+    // terceros con acceso al calendario no deben verlos. Sigue opaco
+    // (busy) para freeBusy: visibility no es transparency.
+    visibility: 'private',
     summary,
     description: descriptionLines.join(' '),
     start: { dateTime: new Date(startMs).toISOString(), timeZone: tenantTimezone(env) },
@@ -2250,6 +3038,21 @@ export async function syncAppointment(
     extendedProperties: {
       private: { pandito_appointment_id: appointmentId, pandito_tenant_id: tenantId },
     },
+  };
+
+  // Outbox implícito: si Google rechaza el guardado de una cita activa
+  // se desenlaza google_event_id para que la reconciliación (cron vía
+  // syncBusySlots) la reintente; sin esto un reagendado fallido quedaba
+  // con el espejo viejo enlazado y nada lo detectaba. El id es
+  // determinista, así el reintento cae en POST 409 -> PATCH, sin
+  // duplicar. Solo si el enlace sigue siendo este evento.
+  const markMirrorPending = async (): Promise<void> => {
+    await env.DB.prepare(
+      'UPDATE appointments SET google_event_id = NULL, updated_at = ? WHERE id = ? AND google_event_id = ?',
+    )
+      .bind(nowIso(), appointmentId, eventId)
+      .run()
+      .catch(() => undefined);
   };
 
   // Secuencia idempotente completa; reejecutarla tras un 401/refresh no
@@ -2293,16 +3096,19 @@ export async function syncAppointment(
       res = await upsert(refreshed.token);
     }
     if (!res.ok) {
+      await markMirrorPending();
       return {
         status: 'failed',
-        detail: `Google respondió ${res.status} al guardar el evento espejo.`,
+        detail: `Google respondió ${res.status} al guardar el evento espejo; queda pendiente de reconciliación.`,
         googleEventId: eventId,
       };
     }
   } catch (err) {
+    await markMirrorPending();
     return {
       status: 'failed',
-      detail: `Error de red al guardar evento (${safeErrorName(err)}).`,
+      detail: `Error de red al guardar evento (${safeErrorName(err)}); queda pendiente de reconciliación.`,
+      googleEventId: eventId,
     };
   }
 
@@ -2366,6 +3172,7 @@ export async function syncAppointment(
     // refrescar a través del grant nuevo), no enlazar ni tocar
     // last_sync_at de la nueva; el reintento escribe en la vigente.
     await deleteMirrorBestEffort(false);
+    await markMirrorPending();
     return {
       status: 'failed',
       code: 'connection_changed',
@@ -2440,15 +3247,15 @@ export async function syncAppointment(
       googleEventId: eventId,
     };
   }
-  await touchLastSync(env, tenantId, doctorId, authSnapshot);
   if (action === 'update') {
     // Reagendado: el ocupado fantasma del horario viejo (eco del propio
     // espejo en freeBusy) no debe seguir bloqueando el lugar liberado
     // hasta el cron, venga el update de admin, booking o la IA. No se
     // hace en create (los slots locales ya bloquean) ni en upsert (el
     // backfill de connect/sync refresca busy una sola vez al final).
-    // Best-effort y fail-closed, igual que tras delete.
-    await syncBusySlots(env, tenantId, doctorId).catch(() => undefined);
+    // Best-effort y fail-closed, igual que tras delete. Interno (sin
+    // reconciliación) para no recursar desde un update.
+    await syncBusySlotsInternal(env, tenantId, doctorId).catch(() => undefined);
   }
   return {
     status: 'synced',
