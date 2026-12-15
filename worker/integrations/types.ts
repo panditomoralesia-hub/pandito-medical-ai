@@ -46,6 +46,8 @@ export interface IntegrationEnv {
   // Puente Zapier <-> Messenger (secretos; nunca en código)
   ZAPIER_BRIDGE_SECRET?: string;
   ZAPIER_OUTBOUND_WEBHOOK_URL?: string;
+  /** Puente Pabbly en modo sombra (secreto; nunca en código). */
+  PABBLY_BRIDGE_SECRET?: string;
   /** Prueba controlada: si existe, Messenger solo procesa/responde a este PSID. */
   MESSENGER_TEST_PSID?: string;
   // Resend
@@ -89,6 +91,15 @@ export type SendStatus =
   | 'failed'
   /** Messenger: fuera de la ventana de 24 h (o sin registro de ella). */
   | 'skipped_window'
+  /**
+   * La petición salió y no hubo respuesta definitiva (timeout/error de
+   * red tras despachar, u OK sin id): el proveedor PUDO aceptarla.
+   * Terminal sin reintento ciego: reintentar duplicaría el mensaje a la
+   * paciente (Zapier/Graph no deduplican por idempotency_key). Quien
+   * llama puede rescatar por otro canal con guarda anti-duplicado
+   * (correo sin hermano) o dejarlo visible para seguimiento humano.
+   */
+  | 'unknown_maybe_sent'
   | 'not_configured';
 
 export interface SendResult {

@@ -61,7 +61,7 @@ function workerRoutes(): string[] {
     // mencione la ruta no cuenta como ruta.
     for (const m of src.matchAll(/^\s*(\w+Router)\.(get|post|put|patch|delete)\(\s*'([^']+)'/gm)) {
       expect(m[1], `ruta declarada con otro router en ${fileOf.get(router)}.ts`).toBe(router);
-      routes.push(`${m[2].toUpperCase()} ${prefix}${m[3]}`);
+      routes.push(`${m[2].toUpperCase()} ${prefix === '/' ? m[3] : `${prefix}${m[3]}`}`);
     }
   }
   for (const m of index.matchAll(/^\s*app\.(get|post|put|patch|delete)\(\s*'([^']+)'/gm)) {
@@ -157,6 +157,10 @@ const EXPECTED_WORKER_ROUTES = [
   'GET /api/webhooks/messenger',
   'POST /api/webhooks/messenger',
   'POST /api/webhooks/zapier/messenger',
+  'POST /api/webhooks/pabbly/messenger', // sombra Pabbly 2026-12-15
+  // Landing de marca recepcionmedica.com (solo host raíz/www)
+  'GET /',
+  'GET /index.html',
 ].sort();
 
 /* ------------------------------------------------------------------ */
@@ -206,15 +210,16 @@ function frontCalls(): { calls: string[]; raw: number; parsed: number } {
 
 describe('QA contrato front↔worker (método HTTP + ruta)', () => {
   it('el worker declara exactamente las rutas del contrato, con su método', () => {
-    // Set exacto de 75 rutas método+ruta (cierre 2026-12-07 + puente
+    // Set exacto de 76 rutas método+ruta (cierre 2026-12-07 + puente
     // Zapier, multi-calendario y setup admin 2026-12-14 + readiness
     // ops, cuenta propia/picker, retención dry-run y cola humana 2026-12-15): 46 admin + 7 pública +
     // 7 google + 10 auth +
-    // 3 webhooks + health/ready.
-    expect(EXPECTED_WORKER_ROUTES).toHaveLength(75);
+    // 4 webhooks (incl. sombra Pabbly 2026-12-15) + health/ready.
+    expect(EXPECTED_WORKER_ROUTES).toHaveLength(78);
     const bucket = (route: string) => {
       const path = route.split(' ')[1];
       if (path === '/api/health' || path === '/api/ready') return 'health';
+      if (path === '/' || path === '/index.html') return 'brand';
       if (path.startsWith('/api/admin/google/')) return 'google';
       return path.split('/')[2];
     };
@@ -223,7 +228,7 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       return acc;
     }, {});
     expect(counts).toEqual({
-      admin: 46, public: 7, google: 7, auth: 10, webhooks: 3, health: 2,
+      admin: 46, public: 7, google: 7, auth: 10, webhooks: 4, health: 2, brand: 2,
     });
     expect(workerRoutes()).toEqual(EXPECTED_WORKER_ROUTES);
   });
@@ -260,6 +265,7 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       'GET /api/webhooks/messenger', // verificación de Meta
       'POST /api/webhooks/messenger', // eventos de Meta
       'POST /api/webhooks/zapier/messenger', // Zap entrante
+      'POST /api/webhooks/pabbly/messenger', // workflow Pabbly sombra
       'GET /api/auth/setup-admin', // página setup único, no fetch de la SPA
       'POST /api/auth/setup-admin', // formulario setup único, no fetch de la SPA
       // mark-read es el gesto explícito alternativo; la UI limpia el badge
@@ -268,6 +274,8 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       // ruta se prueba conductualmente abajo, no por consumidor UI.
       'POST /api/admin/conversations/:id/mark-read',
       'GET /api/admin/retention/dry-run', // dry-run operativo sin UI (solo lectura, adminOnly)
+      'GET /', // landing de marca, HTML del Worker (no fetch de la SPA)
+      'GET /index.html', // alias de la landing de marca
     ]);
     const expectedFront = EXPECTED_WORKER_ROUTES
       .filter((r) => !notFront.has(r))

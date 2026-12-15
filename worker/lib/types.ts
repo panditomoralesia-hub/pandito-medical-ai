@@ -62,6 +62,7 @@ export interface Env {
   META_PAGE_ID?: string;
   ZAPIER_BRIDGE_SECRET?: string;
   ZAPIER_OUTBOUND_WEBHOOK_URL?: string;
+  PABBLY_BRIDGE_SECRET?: string;
   MESSENGER_TEST_PSID?: string;
   RESEND_FROM_EMAIL?: string;
   APP_BASE_URL?: string;

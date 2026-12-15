@@ -56,6 +56,12 @@ META_PAGE_ID=
 # envío, tratarla como secreto. Ver docs/CONECTAR-ZAPIER-MESSENGER.md.
 ZAPIER_BRIDGE_SECRET=
 ZAPIER_OUTBOUND_WEBHOOK_URL=
+
+# --- Puente Pabbly Messenger, modo sombra (autorizado 2026-12-15) ---
+# PABBLY_BRIDGE_SECRET: secreto largo (>=32, sin espacios) que Pabbly
+# manda en X-Pandito-Pabbly-Secret. Solo registra metadatos; no responde.
+# Ver docs/CONECTAR-PABBLY-MESSENGER.md.
+PABBLY_BRIDGE_SECRET=
 # MESSENGER_TEST_PSID: opcional; si se carga, Messenger solo procesa y
 # responde a ese PSID (prueba controlada). Quitarlo para abrir a pacientes.
 MESSENGER_TEST_PSID=

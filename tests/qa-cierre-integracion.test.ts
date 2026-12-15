@@ -112,6 +112,7 @@ function backendRoutes(): Set<string> {
     '/api/admin/google googleRouter',
     '/api/admin adminRouter',
     '/api/webhooks webhooksRouter',
+    '/ brandRouter',
     '/ legalRouter',
   ]);
   const firstRoute = index.indexOf('app.route(');
@@ -198,12 +199,12 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
   it('hay rutas y llamadas que cruzar (sin falsos verdes por vacío)', () => {
     // Contrato cerrado 2026-12-07, +1 puente Zapier, +2 multi-calendario
     // y +2 setup admin 2026-12-14, +1 readiness y +5 cuenta propia/
-    // picker auth, retención dry-run y cola humana 2026-12-15: 75 rutas método+path exactas
-    // (46 admin + 10 auth + 7 google + 7 public + 3 webhooks +
+    // picker auth, retención dry-run y cola humana y sombra Pabbly 2026-12-15: 76 rutas método+path exactas
+    // (46 admin + 10 auth + 7 google + 7 public + 4 webhooks +
     // health/ready). Mismo set que tests/qa-api-contract.test.ts.
     // Una ruta nueva o borrada debe actualizar este conteo a propósito,
     // no colarse con un umbral flojo.
-    expect(backend.size).toBe(75);
+    expect(backend.size).toBe(76);
     expect(front.length).toBeGreaterThan(40);
   });
 
@@ -225,6 +226,8 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
       'POST /api/webhooks/messenger',
       // Puente Zapier: lo llama el Zap entrante, no la SPA.
       'POST /api/webhooks/zapier/messenger',
+      // Puente Pabbly sombra: lo llama el workflow, no la SPA.
+      'POST /api/webhooks/pabbly/messenger',
       // Setup único del primer superadmin: página/formulario servidos por
       // el Worker, no fetch de la SPA; inerte sin secreto o con usuario real.
       'GET /api/auth/setup-admin',
@@ -840,6 +843,7 @@ describe('QA cierre: DeepSeek/Resend/Google/correo/mark-read/teléfono/foto', ()
     expect(webhookPaths.sort()).toEqual([
       'GET /messenger',
       'POST /messenger',
+      'POST /pabbly/messenger',
       'POST /zapier/messenger',
     ]);
     expect(seed()).toContain('"whatsapp": {"enabled": false, "automation": false');

@@ -70,9 +70,11 @@
  */
 import { Hono } from 'hono';
 import {
+  classifyResultsRequest,
   contextualFallbackMessage,
   isDeepSeekConfigured,
   loadAiSettings,
+  mentionsStudyAttachment,
   runAssistant,
 } from '../integrations/deepseek';
 import {
@@ -95,6 +97,7 @@ import {
   zapierBridgeSecret,
   zapierOutboundUrl,
 } from '../integrations/zapier-messenger';
+import { pabblyBridgeSecret } from '../integrations/pabbly-messenger';
 import {
   bookingUrl,
   hasContradictoryDemoSignals,
@@ -348,7 +351,14 @@ async function processEvent(
       : typeof event.postback?.title === 'string'
         ? event.postback.title
         : undefined;
-  const text = rawText?.slice(0, 10_000);
+  // Zapier manda este placeholder exacto cuando Messenger no trae
+  // texto (foto/sticker/adjunto): es adjunto sin texto, no un mensaje
+  // para DeepSeek ni texto de la paciente en el historial.
+  const isNoTextPlaceholder =
+    rawText?.trim() === '[Mensaje sin texto en Messenger]';
+  const text = isNoTextPlaceholder
+    ? undefined
+    : rawText?.slice(0, 10_000);
   if (!psid || !isValidMessengerPsid(psid) || event.message?.is_echo) return;
   // La página nunca es la paciente: un eco sin is_echo (o mensaje
   // enviado desde otra app) crearía conversación consigo misma y un
@@ -381,8 +391,9 @@ async function processEvent(
     return;
   }
   const hasAttachment =
-    Array.isArray(event.message?.attachments) &&
-    event.message.attachments.length > 0;
+    isNoTextPlaceholder ||
+    (Array.isArray(event.message?.attachments) &&
+      event.message.attachments.length > 0);
   // Mensaje sin texto ni adjunto no es un entrante real de Messenger
   // (sticker/foto/ubicación viajan como attachment): reclamarlo
   // creaba conversación, unread y prueba de ventana de 24 h de la
@@ -652,20 +663,28 @@ async function processEvent(
     let reply: string | null = null;
     let senderType: 'ai' | 'system' = 'system';
     let transferredToHuman = false;
+    let needsHumanQueue = false;
+    const deterministicResultsOrAttachment =
+      (!text && hasAttachment) ||
+      Boolean(text && classifyResultsRequest(text)) ||
+      Boolean(hasAttachment && text && mentionsStudyAttachment(text));
     if (!text && !hasAttachment) {
       // Solo llega aquí un postback solo-payload (el mensaje vacío se
       // ignora antes de reclamar): entrante y ventana ya registrados,
       // sin respuesta automática que inventar.
       await markProcessed(env, tenant.id, eventKey, 'ignored', claimCreatedAt);
       return;
-    } else if (!text && humanHandling) {
-      // Adjunto sin texto y una persona lleva la conversación: lo ve
-      // en el panel (unread), sin acuse automático que la interrumpa.
+    } else if (guardrail === 'emergency') {
+      reply = EMERGENCY_MESSAGE;
+    } else if (humanHandling) {
+      // Una persona lleva la conversación: adjunto/resultados/clínico
+      // quedan en el panel (unread/pending), sin acuse automático que
+      // la interrumpa.
       reply = null;
-    } else if (!text) {
-      // Adjunto sin texto (foto/estudio): nunca se analiza ni se manda
-      // a la IA. Si el flujo de agendar está activo se continúa ese
-      // flujo; si no, acuse honesto con oferta principal y enlace.
+    } else if (deterministicResultsOrAttachment) {
+      // Adjunto de estudio o resultados interpretación/entrega:
+      // runAssistant responde determinista, marca pending sin pausar
+      // y no llama a DeepSeek, aunque la IA esté apagada/sin clave.
       const history = await loadHistory(
         env,
         tenant.id,
@@ -673,7 +692,7 @@ async function processEvent(
         inboundId,
         mid ?? eventKey,
       );
-      reply = await contextualFallbackMessage(
+      const result = await runAssistant(
         env,
         {
           tenantId: tenant.id,
@@ -682,18 +701,17 @@ async function processEvent(
           psid,
           clinicName: tenant.name,
           aiSettings,
+          hasAttachment,
         },
-        bookingUrl(env, tenant.slug),
-        aiSettings,
-        '',
+        text ?? '',
         history,
       );
-    } else if (guardrail === 'emergency') {
-      reply = EMERGENCY_MESSAGE;
-    } else if (guardrail === 'clinical' && !humanHandling) {
+      reply = result.reply;
+      needsHumanQueue = result.needsHumanQueue === true;
+      transferredToHuman = result.transferredToHuman === true;
+      senderType = 'system';
+    } else if (guardrail === 'clinical') {
       reply = CLINICAL_MESSAGE;
-    } else if (humanHandling) {
-      reply = null; // una persona lleva la conversación
     } else if (
       text &&
       aiActive &&
@@ -723,12 +741,14 @@ async function processEvent(
           psid,
           clinicName: tenant.name,
           aiSettings,
+          hasAttachment,
         },
         text,
         history,
       );
       reply = result.reply;
       transferredToHuman = result.transferredToHuman === true;
+      needsHumanQueue = result.needsHumanQueue === true;
       senderType = result.status === 'ok' ? 'ai' : 'system';
     } else {
       // IA apagada, sin DeepSeek o fuera de ventana: si el flujo de
@@ -758,7 +778,7 @@ async function processEvent(
       );
     }
 
-    if (reply && !guardrail && !transferredToHuman) {
+    if (reply && (!guardrail || needsHumanQueue) && !transferredToHuman) {
       // Relectura justo antes de enviar: ai_paused/ai_enabled se leyeron
       // al inicio y la IA pudo tardar segundos; si una persona tomó la
       // conversación (o apagó la IA) en ese lapso, la respuesta
@@ -848,8 +868,11 @@ async function processEvent(
             detail: sent.detail,
             // El reintento saliente respeta pausa/cierre/toma humana,
             // salvo el mensaje seguro de guardrail: ese sale siempre
-            // (la propia escalación pausó la conversación).
-            ...(guardrail ? { guardrail } : {}),
+            // (la propia escalación pausó la conversación). El acuse
+            // de resultados/adjunto en cola NO es guardrail: si una
+            // persona toma el hilo, su reintento ya no interrumpe.
+            ...(guardrail && !needsHumanQueue ? { guardrail } : {}),
+            ...(needsHumanQueue ? { needs_human_queue: true } : {}),
             // Enlace respuesta<->evento para la barrera anti-duplicado
             // en reintento reclamado (ver priorReply arriba). La clave
             // es el mid o el hash evt-…: sin PSID ni texto en claro.
@@ -1586,7 +1609,7 @@ export async function processZapierMessengerQueue(
   }
 
   const { results: replies } = await env.DB.prepare(
-    `SELECT m.id, m.tenant_id, m.body, m.metadata_json, m.sender_type,
+    `SELECT m.id, m.tenant_id, m.conversation_id, m.body, m.metadata_json, m.sender_type,
             m.created_at, c.external_id AS psid, c.status AS conversation_status,
             c.ai_enabled, c.ai_paused,
             EXISTS (
@@ -1611,6 +1634,7 @@ export async function processZapierMessengerQueue(
     .all<{
       id: string;
       tenant_id: string;
+      conversation_id: string;
       body: string;
       metadata_json: string;
       sender_type: string | null;
@@ -1804,7 +1828,7 @@ export async function processZapierMessengerQueue(
         : sent.detail,
       zapier_claim_at: null,
     };
-    await env.DB.prepare(
+    const updated = await env.DB.prepare(
       `UPDATE messages
           SET status = ?, external_message_id = ?, metadata_json = ?
         WHERE id = ? AND tenant_id = ?`,
@@ -1817,7 +1841,32 @@ export async function processZapierMessengerQueue(
         row.tenant_id,
       )
       .run()
-      .catch(() => undefined);
+      .catch(() => null);
+    // Cola humana: si el reintento de una respuesta HUMANA por fin sale,
+    // la paciente ya fue atendida y el pendiente se limpia igual que en
+    // el reply del panel (antes quedaba 'pending' esperando persona
+    // aunque la respuesta ya había llegado). Solo con el mensaje ya
+    // marcado 'sent' en DB y si la paciente no escribió de nuevo después
+    // de esa respuesta: ese entrante nuevo sí sigue esperando persona.
+    // Inés queda pausada (la persona lleva el hilo hasta devolverla).
+    if (
+      sent.status === 'sent' && isHumanReply
+      && (updated?.meta.changes ?? 0) > 0
+    ) {
+      await env.DB.prepare(
+        `UPDATE conversations
+            SET status = 'open', ai_paused = 1, updated_at = ?
+          WHERE tenant_id = ? AND id = ? AND status = 'pending'
+            AND NOT EXISTS (
+              SELECT 1 FROM messages m
+               WHERE m.tenant_id = conversations.tenant_id
+                 AND m.conversation_id = conversations.id
+                 AND m.direction = 'inbound' AND m.created_at > ?)`,
+      )
+        .bind(nowIso(), row.tenant_id, row.conversation_id, row.created_at)
+        .run()
+        .catch(() => undefined);
+    }
     outbound += 1;
   }
 
@@ -2077,6 +2126,271 @@ webhooksRouter.post('/zapier/messenger', async (c) => {
   );
 });
 
+
+/* ------------------------------------------------------------------ */
+/* Puente Pabbly: MODO SOMBRA (dry-run)                               */
+/*                                                                    */
+/* Autorizado por Pandito el 2026-12-15 para probar Pabbly en         */
+/* paralelo SIN apagar Zapier y SIN responder doble. Este endpoint    */
+/* solo valida secreto + página exacta, deduplica y registra          */
+/* metadatos redactados (hashes/conteos) en webhook_events con clave  */
+/* externa propia `pabbly-shadow:<hash>`: nunca usa el message_id     */
+/* crudo como external_event_id, así que jamás bloquea ni duplica el  */
+/* procesamiento real de Zapier/Meta del mismo mensaje. NO corre      */
+/* DeepSeek, NO crea conversación/paciente/cita y NO responde.        */
+/* ------------------------------------------------------------------ */
+
+const PABBLY_MAX_BODY_BYTES = 256 * 1024;
+const PABBLY_IP_RATE_LIMIT = 600;
+const PABBLY_PSID_RATE_LIMIT = 20;
+const PABBLY_ATTACHMENT_TYPES = new Set([
+  'image', 'video', 'audio', 'file', 'sticker', 'location', 'template',
+  'fallback', 'share', 'unknown',
+]);
+
+function pabblyObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+webhooksRouter.post('/pabbly/messenger', async (c) => {
+  const ipRate = await checkRateLimit(
+    c.env.DB,
+    `pabbly-shadow-ip:${clientIp(c.req.raw)}`,
+    PABBLY_IP_RATE_LIMIT,
+    ZAPIER_RATE_WINDOW_SECONDS,
+  );
+  if (!ipRate.allowed) {
+    return c.json(
+      { error: 'Demasiadas peticiones; reintenta en un momento.', code: 'rate_limited' },
+      429,
+      { 'Retry-After': String(ipRate.retryAfterSeconds) },
+    );
+  }
+  const declared = c.req.header('content-length')?.trim();
+  if (
+    declared !== undefined &&
+    /^\d+$/.test(declared) &&
+    Number(declared) > PABBLY_MAX_BODY_BYTES
+  ) {
+    return c.json({ error: 'Cuerpo demasiado grande.', code: 'body_too_large' }, 413);
+  }
+
+  // Fail-closed: sin secreto válido en el Worker no se registra nada,
+  // en producción ni en demo.
+  const expectedSecret = pabblyBridgeSecret(c.env);
+  if (!expectedSecret) {
+    return c.json(
+      {
+        error: 'Puente Pabbly no configurado; falta PABBLY_BRIDGE_SECRET válido.',
+        code: 'pabbly_not_configured',
+      },
+      503,
+    );
+  }
+  const providedSecret =
+    c.req.header('x-pandito-pabbly-secret')?.trim() ?? '';
+  const secretOk =
+    providedSecret.length > 0 &&
+    timingSafeEqual(
+      new TextEncoder().encode(await sha256hex(providedSecret)),
+      new TextEncoder().encode(await sha256hex(expectedSecret)),
+    );
+  if (!secretOk) {
+    return c.json({ error: 'Secreto inválido.', code: 'invalid_secret' }, 401);
+  }
+
+  const rawBytes = await readBodyWithCap(c.req.raw);
+  if (rawBytes === null || rawBytes.byteLength > PABBLY_MAX_BODY_BYTES) {
+    return c.json({ error: 'Cuerpo demasiado grande.', code: 'body_too_large' }, 413);
+  }
+  let payload: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(rawBytes)) as unknown;
+    const obj = pabblyObject(parsed);
+    if (!obj) throw new Error('payload no objeto');
+    // Pabbly a veces anida bajo data/body según el paso API elegido.
+    payload = pabblyObject(obj.data) ?? pabblyObject(obj.body) ?? obj;
+  } catch {
+    return c.json({ error: 'JSON inválido.', code: 'invalid_json' }, 400);
+  }
+
+  const messageObj = pabblyObject(payload.message);
+  const senderObj = pabblyObject(payload.sender);
+  const recipientObj = pabblyObject(payload.recipient);
+  const textRaw =
+    zapierString(zapierField(payload, ['text', 'message_text', 'messageText'])) ??
+    (typeof payload.message === 'string' ? zapierString(payload.message) : undefined) ??
+    (messageObj ? zapierString(zapierField(messageObj, ['text', 'body'])) : undefined);
+  const text = textRaw?.slice(0, 10_000);
+  const pageId =
+    zapierString(
+      zapierField(payload, ['page_id', 'pageId', 'recipient_id', 'recipientId', 'page']),
+    ) ?? (recipientObj ? zapierString(recipientObj.id) : undefined);
+  const psid =
+    zapierString(
+      zapierField(payload, ['sender_id', 'senderId', 'psid', 'sender_psid', 'from_id']),
+    ) ?? (senderObj ? zapierString(senderObj.id) : undefined);
+  const senderType = zapierString(
+    zapierField(payload, ['sender_type', 'senderType']),
+  )?.toLowerCase();
+  const fromPage =
+    zapierTruthy(
+      zapierField(payload, ['is_echo', 'isEcho', 'from_page', 'fromPage', 'is_page_message']),
+    ) ||
+    (messageObj ? zapierTruthy(messageObj.is_echo) : false) ||
+    senderType === 'page';
+
+  // Eco/propio: se ignora sin registrar ni responder.
+  if (fromPage || (pageId && psid === pageId)) {
+    return c.json({ ok: true, shadow: true, ignored: 'page_message', replied: false }, 202);
+  }
+
+  const attachmentsRaw =
+    payload.attachments ?? messageObj?.attachments ?? payload.attachment;
+  const attachments = Array.isArray(attachmentsRaw)
+    ? attachmentsRaw.slice(0, 20)
+    : attachmentsRaw !== undefined && attachmentsRaw !== null && attachmentsRaw !== ''
+      ? [attachmentsRaw]
+      : [];
+  const attachmentTypes = [
+    ...new Set(
+      attachments.map((a) => {
+        const type = pabblyObject(a)?.type;
+        return typeof type === 'string' && PABBLY_ATTACHMENT_TYPES.has(type.toLowerCase())
+          ? type.toLowerCase()
+          : 'unknown';
+      }),
+    ),
+  ];
+
+  if (
+    !pageId ||
+    !/^\d+$/.test(pageId) ||
+    !psid ||
+    !isValidMessengerPsid(psid) ||
+    (!text && attachments.length === 0)
+  ) {
+    return c.json(
+      {
+        error:
+          'Faltan o son inválidos page_id/recipient_id, sender_id/psid o text/attachments; no se registró nada.',
+        code: 'invalid_payload',
+      },
+      400,
+    );
+  }
+
+  const psidRate = await checkRateLimit(
+    c.env.DB,
+    `pabbly-shadow-psid:${pageId}:${psid}`,
+    PABBLY_PSID_RATE_LIMIT,
+    ZAPIER_RATE_WINDOW_SECONDS,
+  );
+  if (!psidRate.allowed) {
+    return c.json(
+      {
+        error: 'Demasiados mensajes seguidos de esta conversación; reintenta en un momento.',
+        code: 'rate_limited',
+      },
+      429,
+      { 'Retry-After': String(psidRate.retryAfterSeconds) },
+    );
+  }
+
+  const timestamp = zapierTimestamp(
+    zapierField(payload, ['timestamp', 'time', 'created_at', 'createdAt']),
+  );
+  if (timestamp !== undefined && timestamp > Date.now() + 10 * 60 * 1000) {
+    return c.json(
+      { error: 'Timestamp demasiado futuro; no se registró nada.', code: 'invalid_timestamp' },
+      400,
+    );
+  }
+
+  const tenant = await resolveTenant(c.env, pageId);
+  if (!tenant) {
+    return c.json(
+      {
+        error: 'La página no está configurada para ningún consultorio.',
+        code: 'page_not_configured',
+      },
+      404,
+    );
+  }
+
+  const messageId =
+    zapierString(zapierField(payload, ['message_id', 'messageId', 'mid'])) ??
+    (messageObj ? zapierString(zapierField(messageObj, ['mid', 'id'])) : undefined) ??
+    zapierString(payload.id);
+  const dedupeSeed = messageId
+    ? JSON.stringify(['mid', tenant.id, pageId, messageId.slice(0, 256)])
+    : JSON.stringify([
+        'hash',
+        tenant.id,
+        pageId,
+        psid,
+        timestamp ?? '',
+        text ?? '',
+        attachmentTypes.join(','),
+      ]);
+  const externalEventId = `pabbly-shadow:${await sha256hex(dedupeSeed)}`;
+
+  const knownFields = [
+    'page_id', 'recipient_id', 'sender_id', 'psid', 'message_id', 'id',
+    'text', 'message', 'timestamp', 'time', 'attachments', 'is_echo',
+  ];
+  const metadata = {
+    transport: 'pabbly',
+    mode: 'shadow',
+    page_id: pageId,
+    sender_sha256: await sha256hex(psid),
+    has_text: Boolean(text),
+    text_length: text?.length ?? 0,
+    ...(text ? { text_sha256: await sha256hex(text) } : {}),
+    has_attachment: attachments.length > 0,
+    attachment_count: attachments.length,
+    attachment_types: attachmentTypes,
+    message_id_present: Boolean(messageId),
+    ...(timestamp !== undefined ? { timestamp_ms: timestamp } : {}),
+    fields_present: knownFields.filter(
+      (f) => payload[f] !== undefined && payload[f] !== null && payload[f] !== '',
+    ),
+    replied: false,
+  };
+  const now = nowIso();
+  const inserted = await envInsertPabblyShadow(c.env, tenant.id, externalEventId, metadata, now);
+  const duplicate = inserted === 0;
+  return c.json(
+    {
+      ok: true,
+      shadow: true,
+      duplicate,
+      recorded: !duplicate,
+      replied: false,
+    },
+    202,
+  );
+});
+
+async function envInsertPabblyShadow(
+  env: IntegrationEnv,
+  tenantId: string,
+  externalEventId: string,
+  metadata: Record<string, unknown>,
+  now: string,
+): Promise<number> {
+  const result = await env.DB.prepare(
+    `INSERT OR IGNORE INTO webhook_events
+       (id, tenant_id, provider, external_event_id, event_type, payload_json, status, processed_at, created_at)
+     VALUES (?, ?, 'meta_messenger', ?, 'pabbly_shadow', ?, 'ignored', ?, ?)`,
+  )
+    .bind(newId(), tenantId, externalEventId, JSON.stringify(metadata), now, now)
+    .run();
+  return result.meta.changes ?? 0;
+}
+
 /**
  * Demo sin firma, fail-closed con la misma regla que el guard de cuentas
  * demo (isDemo/hasContradictoryDemoSignals de integrations/types, sin
@@ -2108,6 +2422,8 @@ function isUnsignedDemoAllowed(env: IntegrationEnv): boolean {
     env.META_VERIFY_TOKEN,
     env.ZAPIER_BRIDGE_SECRET,
     env.ZAPIER_OUTBOUND_WEBHOOK_URL,
+    (env as IntegrationEnv & { PABBLY_BRIDGE_SECRET?: string })
+      .PABBLY_BRIDGE_SECRET,
     env.RESEND_API_KEY,
     // Las tres piezas OAuth de Google cuentan como secreto configurado
     // (contrato, «Env y secretos»): un despliegue con client id o
