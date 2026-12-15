@@ -51,6 +51,12 @@ interface Conversation {
   unread_count?: number;
   messagesCount?: number;
   messages_count?: number;
+  // Cola humana (servidor): esperando persona + desde cuándo (último
+  // entrante de la paciente). Sin dato del servidor se deriva igual.
+  waitingHuman?: number | boolean;
+  waiting_human?: number | boolean;
+  waitingSince?: string | null;
+  waiting_since?: string | null;
 }
 interface Message {
   id: string;
@@ -108,31 +114,44 @@ const aiHandling = (c: Conversation) =>
 const needsHuman = (c: Conversation) =>
   !isClosedConv(c) && (isPendingConv(c) || attentionOf(c) !== 'ai');
 const unreadOf = (c: Conversation) => c.unreadCount ?? c.unread_count ?? 0;
+// Esperando persona (cola humana): derivada/pausada que aún nadie
+// atendió. Misma definición que el servidor (waiting_human): pendiente,
+// o pausada con mensajes sin leer. Una pausada ya respondida por una
+// persona no espera: la atiende la persona hasta devolverla a Inés.
+const waitingHuman = (c: Conversation): boolean => {
+  const server = flag(c.waitingHuman ?? c.waiting_human);
+  if (server !== null) return server && !isClosedConv(c);
+  return !isClosedConv(c) && (isPendingConv(c) || (isPaused(c) && unreadOf(c) > 0));
+};
+const waitingSinceOf = (c: Conversation): string | null =>
+  c.waitingSince ?? c.waiting_since ?? null;
 const nameOf = (c: Conversation) => c.patientName ?? c.patient_name ?? 'Contacto';
 const lastAtOf = (c: Conversation) => c.lastMessageAt ?? c.last_message_at ?? '';
 const isEmail = (c: Conversation) => c.channel === 'email';
 
 const ATTENTION_LABEL: Record<Attention, string> = {
   ai: 'IA activa',
-  paused: 'Humano · IA pausada',
-  disabled: 'Humano · IA desactivada',
+  paused: 'Atiende persona · Inés pausada',
+  disabled: 'Atiende persona · IA desactivada',
   unknown: 'Atención sin dato · IA sin confirmar',
 };
 const attentionLabel = (c: Conversation): string =>
   isClosedConv(c)
     ? 'Cerrada · nadie atiende aquí'
-    : isPendingConv(c) && attentionOf(c) === 'ai'
-      // Pendiente pero IA no pausada en el hilo: el webhook solo mira
-      // ai_paused, así que la IA aún podría responder encima. Se avisa.
-      ? 'Pendiente de persona · IA aún no pausada en este hilo'
-      : isPaused(c) && !aiEnabled(c)
-        ? aiFlagKnown(c)
-          ? 'Humano · IA pausada y desactivada'
-          : 'Humano · IA pausada (activación sin dato)'
-        : ATTENTION_LABEL[attentionOf(c)];
+    : waitingHuman(c) && attentionOf(c) === 'ai'
+      // Esperando pero Inés no pausada en el hilo: el webhook solo mira
+      // ai_paused, así que aún podría responder encima. Se avisa.
+      ? 'Esperando persona · Inés aún no pausada en este hilo'
+      : waitingHuman(c) && isPaused(c)
+        ? 'Esperando persona · Inés pausada'
+        : isPaused(c) && !aiEnabled(c)
+          ? aiFlagKnown(c)
+            ? 'Atiende persona · Inés pausada y desactivada'
+            : 'Atiende persona · Inés pausada (activación sin dato)'
+          : ATTENTION_LABEL[attentionOf(c)];
 const STATUS_LABEL: Record<string, string> = {
   open: 'Abierta',
-  pending: 'Pendiente de persona',
+  pending: 'Esperando persona',
   closed: 'Cerrada',
 };
 
@@ -356,7 +375,8 @@ export default function Conversations({ toast }: { toast: Toast }) {
   // rótulo de abajo lo dice y hoy atiende una persona igual.
   const counts = useMemo(() => ({
     all: conversations.length,
-    pending: conversations.filter(isPendingConv).length,
+    // Cola humana: esperando persona (no solo status pending).
+    pending: conversations.filter(waitingHuman).length,
     messenger: conversations.filter((c) => !isEmail(c)).length,
     email: conversations.filter(isEmail).length,
     ai: conversations.filter(aiHandling).length,
@@ -368,8 +388,22 @@ export default function Conversations({ toast }: { toast: Toast }) {
 
   const filtered = useMemo(() => {
     const q = normalize(query.trim());
-    return conversations.filter((c) => {
-      if (filter === 'pending' && !isPendingConv(c)) return false;
+    // Esperando persona primero (la que más lleva esperando arriba),
+    // igual que ordena el servidor; se reordena aquí para que un parche
+    // local (responder/devolver) mueva el hilo de inmediato.
+    const ordered = [...conversations].sort((a, b) => {
+      const wa = waitingHuman(a) ? 0 : 1;
+      const wb = waitingHuman(b) ? 0 : 1;
+      if (wa !== wb) return wa - wb;
+      if (wa === 0) {
+        const ta = parseTime(waitingSinceOf(a)) ?? Number.POSITIVE_INFINITY;
+        const tb = parseTime(waitingSinceOf(b)) ?? Number.POSITIVE_INFINITY;
+        if (ta !== tb) return ta - tb;
+      }
+      return (parseTime(lastAtOf(b)) ?? 0) - (parseTime(lastAtOf(a)) ?? 0);
+    });
+    return ordered.filter((c) => {
+      if (filter === 'pending' && !waitingHuman(c)) return false;
       if (filter === 'messenger' && isEmail(c)) return false;
       if (filter === 'email' && !isEmail(c)) return false;
       if (filter === 'ai' && !aiHandling(c)) return false;
@@ -508,7 +542,17 @@ export default function Conversations({ toast }: { toast: Toast }) {
       setThreadTruncated(r.messagesTruncated ?? r.truncated ?? fresh.length >= 500);
       if (r.conversation) {
         const { patientName: _pn, lastMessage: _lm, ...rest } = r.conversation;
-        patchConversation(id, rest);
+        // Abrir limpia el sin-leer: una pausada sin pending deja de
+        // esperar al verse; una pending sigue esperando hasta responder
+        // o devolverla. Se recalcula con el dato fresco del servidor.
+        const stillWaiting = rest.status !== 'closed'
+          && (rest.status === 'pending'
+            || (flag(rest.aiPaused ?? rest.ai_paused) === true && unreadOf(rest as Conversation) > 0));
+        patchConversation(id, {
+          ...rest,
+          waitingHuman: stillWaiting,
+          ...(stillWaiting ? {} : { waitingSince: null }),
+        });
       }
       return true;
     } catch (e) {
@@ -685,7 +729,11 @@ export default function Conversations({ toast }: { toast: Toast }) {
     };
   }, [autoRefresh]);
 
-  async function toggleAi() {
+  // action 'pause': pausar a Inés y atender yo (queda esperando persona
+  // hasta responder). action 'resume': «Ya atendí · devolver a Inés»,
+  // reactiva solo este hilo y limpia el pendiente. Sin action, alterna
+  // según la pausa actual.
+  async function toggleAi(action?: 'pause' | 'resume') {
     if (!selected || toggling) return;
     // Pausar/reactivar en el servidor pisa el estado a pending/open: en una
     // conversación cerrada eso la reabriría sin decirlo. No se ofrece.
@@ -693,31 +741,42 @@ export default function Conversations({ toast }: { toast: Toast }) {
       toast('Esta conversación está cerrada; pausar o reactivar la IA la reabriría, así que no se hace desde aquí.', false);
       return;
     }
-    const paused = isPaused(selected);
+    const resume = action ? action === 'resume' : isPaused(selected);
     setToggling(true);
     try {
-      const r = paused
-        ? await adminApi.resumeAi<{ detail?: string; conversation?: Conversation }>(selected.id)
-        : await adminApi.pauseAi<{ detail?: string; conversation?: Conversation }>(selected.id);
+      const r = resume
+        ? await adminApi.resumeAi<{ detail?: string; conversation?: Conversation; waitingHuman?: boolean }>(selected.id)
+        : await adminApi.pauseAi<{ detail?: string; conversation?: Conversation; waitingHuman?: boolean }>(selected.id);
       mutationSeqRef.current += 1;
       if (r.conversation) {
         const { patientName: _pn, lastMessage: _lm, ...rest } = r.conversation;
-        patchConversation(selected.id, rest);
+        patchConversation(selected.id, {
+          ...rest,
+          waitingHuman: r.waitingHuman ?? !resume,
+          waitingSince: resume ? null : waitingSinceOf(selected),
+        });
       } else {
-        patchConversation(selected.id, { aiPaused: paused ? 0 : 1, status: paused ? 'open' : 'pending' });
+        patchConversation(selected.id, {
+          aiPaused: resume ? 0 : 1,
+          status: resume ? 'open' : 'pending',
+          waitingHuman: !resume,
+          waitingSince: resume ? null : waitingSinceOf(selected),
+        });
       }
-      // El servidor dice «IA reactivada» aunque ai_enabled siga apagado o
-      // el motor global no pueda responder (sin clave/no utilizable/demo/
+      // El servidor no promete que Inés responda si ai_enabled sigue
+      // apagado o el motor global no puede (sin clave/no utilizable/demo/
       // apagado en Sistema): en esos casos manda el texto honesto de aquí.
-      toast(paused && !aiFlagKnown(selected)
-        ? 'Pausa quitada, pero no se pudo confirmar si la IA está activada en este hilo: verifica antes de dejarla sola.'
-        : paused && !aiEnabled(selected)
-          ? 'Pausa quitada, pero la IA sigue desactivada en este hilo: atiende una persona.'
-        : paused && aiMotorOff
-          ? `IA reactivada en este hilo, pero el motor sigue sin responder (${aiMotorOffLabel}): hoy atiende una persona.`
-          : paused && aiMotor === null
-            ? 'IA reactivada en este hilo; el estado del motor no se pudo consultar aquí (solo administración lo ve en IA e integraciones).'
-            : r.detail ?? (paused ? 'IA reactivada en esta conversación.' : 'IA pausada: responde una persona.'));
+      toast(resume && !aiFlagKnown(selected)
+        ? 'Ya atendiste y el pendiente se limpió, pero no se pudo confirmar si la IA está activada en este hilo: verifica antes de dejarla sola.'
+        : resume && !aiEnabled(selected)
+          ? 'Ya atendiste y el pendiente se limpió, pero la IA sigue desactivada en este hilo: sigue atendiendo una persona.'
+        : resume && aiMotorOff
+          ? `Ya atendiste: devuelta a Inés en este hilo, pero el motor sigue sin responder (${aiMotorOffLabel}): hoy atiende una persona.`
+          : resume && aiMotor === null
+            ? 'Ya atendiste: devuelta a Inés en este hilo; el estado del motor no se pudo consultar aquí (solo administración lo ve en IA e integraciones).'
+            : r.detail ?? (resume
+              ? 'Ya atendiste: conversación devuelta a Inés en este hilo.'
+              : 'Inés pausada: queda esperando persona y respondes tú.'));
     } catch (e) { toast(errMsg(e), false); }
     finally { setToggling(false); }
   }
@@ -743,6 +802,7 @@ export default function Conversations({ toast }: { toast: Toast }) {
       const r = await adminApi.replyConversation<{
         ok?: boolean; sent?: boolean; detail?: string; delivery?: string;
         providerStatus?: string; message?: Message | null;
+        conversation?: Conversation | null; waitingHuman?: boolean;
       }>(selected.id, { body });
       // Solo sent=true + delivery 'sent' es envío confirmado.
       // accepted_by_zapier = Zapier aceptó, entrega no confirmada;
@@ -769,6 +829,26 @@ export default function Conversations({ toast }: { toast: Toast }) {
         setReply((prev) => (prev.trim() === body ? '' : prev));
       }
       mutationSeqRef.current += 1;
+      // Responder como persona pausa a Inés en este hilo (servidor, antes
+      // de enviar) y limpia el pendiente solo si el canal confirmó o
+      // aceptó: se parchea con la conversación fresca del servidor; sin
+      // ella, la misma regla derivada, nunca inventar «ya no espera».
+      const delivered = sent || acceptedByZapier;
+      const convPatch: Partial<Conversation> = r.conversation
+        ? (() => {
+            const { patientName: _pn, lastMessage: _lm, ...rest } = r.conversation;
+            return {
+              ...rest,
+              waitingHuman: r.waitingHuman ?? waitingHuman({ ...selected, ...rest }),
+              waitingSince: (r.waitingHuman ?? false) ? waitingSinceOf(selected) : null,
+            };
+          })()
+        : {
+            aiPaused: 1,
+            status: delivered && selected.status === 'pending' ? 'open' : selected.status,
+            waitingHuman: r.waitingHuman ?? !delivered,
+            waitingSince: delivered ? null : waitingSinceOf(selected),
+          };
       if (r.message?.id) {
         const msg: Message = { ...r.message, delivery: r.delivery };
         if (stillOpen) {
@@ -776,11 +856,13 @@ export default function Conversations({ toast }: { toast: Toast }) {
           setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
         }
         patchConversation(selected.id, {
+          ...convPatch,
           lastMessage: body,
           lastMessageAt: msg.createdAt ?? msg.created_at ?? new Date().toISOString(),
         });
-      } else if (stillOpen) {
-        await loadThread(selected.id, true);
+      } else {
+        patchConversation(selected.id, convPatch);
+        if (stillOpen) await loadThread(selected.id, true);
       }
     } catch (e) { toast(errMsg(e), false); }
     finally { sendingRef.current = false; setSending(false); }
@@ -792,7 +874,7 @@ export default function Conversations({ toast }: { toast: Toast }) {
   // nombra el motivo real según el mode del servidor: no miente.
   const aiBadgeTone = (c: Conversation): 'green' | 'gold' | 'gray' =>
     isClosedConv(c) ? 'gray'
-      : isPendingConv(c) ? 'gold'
+      : waitingHuman(c) ? 'gold'
         : attentionOf(c) === 'ai' ? (aiMotorOff || aiMotor === null ? 'gold' : 'green')
           : attentionOf(c) === 'paused' || attentionOf(c) === 'unknown' ? 'gold' : 'gray';
   const aiBadgeLabel = (c: Conversation): string =>
@@ -803,7 +885,7 @@ export default function Conversations({ toast }: { toast: Toast }) {
 
   const FILTERS: { id: Filter; label: string; count: number }[] = [
     { id: 'all', label: 'Todas', count: counts.all },
-    { id: 'pending', label: 'Pendientes de persona', count: counts.pending },
+    { id: 'pending', label: 'Esperando persona', count: counts.pending },
     { id: 'unread', label: 'Sin leer', count: counts.unread },
     { id: 'human', label: 'Atiende humano', count: counts.human },
     { id: 'ai', label: 'IA en hilo', count: counts.ai },
@@ -829,7 +911,7 @@ export default function Conversations({ toast }: { toast: Toast }) {
       <div className={mobileThread ? 'hidden lg:block' : undefined}>
         <PageHeader
           title="Conversaciones"
-          desc="Bandeja de Messenger y correo en un solo lugar. La automatización es solo Messenger; el teléfono/WhatsApp 956 509 1964 es contacto humano visible, sin automatización. Pausa la IA para atender como persona y revisa la ventana de 24 h antes de responder."
+          desc="Bandeja de Messenger y correo en un solo lugar. La automatización es solo Messenger; el teléfono/WhatsApp 956 509 1964 es contacto humano visible, sin automatización. Las pacientes esperando persona van primero; al responder como persona, Inés se pausa en ese hilo. Revisa la ventana de 24 h antes de responder."
           actions={
             <div className="flex flex-wrap gap-2">
               <Button
@@ -921,8 +1003,8 @@ export default function Conversations({ toast }: { toast: Toast }) {
               : { background: 'var(--a-surface-2)', color: 'var(--a-text)' }}
           >
             {counts.pending > 0
-              ? `Pendientes de persona: ${counts.pending}`
-              : 'Sin pendientes de persona'}
+              ? `Esperando persona: ${counts.pending}`
+              : 'Nadie esperando persona'}
           </button>
           <button
             type="button" aria-pressed={filter === 'human'} onClick={() => setFilter('human')}
@@ -930,7 +1012,7 @@ export default function Conversations({ toast }: { toast: Toast }) {
             style={{ background: 'rgba(201,168,106,.28)', color: 'var(--a-text)' }}
           >
             <UserRound className="mr-1 inline size-4 align-[-2px]" />
-            Atiende humano: {counts.human}{counts.pending > 0 ? ' (incluye pendientes)' : ''}
+            Atiende humano: {counts.human}{counts.pending > 0 ? ' (incluye esperando persona)' : ''}
           </button>
           <button
             type="button" aria-pressed={filter === 'ai'} onClick={() => setFilter('ai')}
@@ -1076,7 +1158,7 @@ export default function Conversations({ toast }: { toast: Toast }) {
                           className="w-full cursor-pointer px-4 py-4 text-left transition hover:opacity-85 sm:px-5"
                           style={c.id === selectedId
                             ? { background: 'var(--a-accent-soft)', boxShadow: 'inset 4px 0 0 var(--a-accent)' }
-                            : isPendingConv(c)
+                            : waitingHuman(c)
                               ? { boxShadow: 'inset 4px 0 0 #b91c1c' }
                               : undefined}
                         >
@@ -1098,7 +1180,14 @@ export default function Conversations({ toast }: { toast: Toast }) {
                               {aiHandling(c) ? <Bot className="size-3" /> : att === 'unknown' && !isClosedConv(c) ? <Info className="size-3" /> : <UserRound className="size-3" />}
                               {aiBadgeLabel(c)}
                             </Badge>
-                            {c.status && c.status !== 'open' && (
+                            {waitingHuman(c) ? (
+                              <Badge tone="red">
+                                <UserRound className="size-3" />
+                                Esperando persona{waitingSinceOf(c)
+                                  ? ` · ${relTime(waitingSinceOf(c)!, now) === 'ahora' ? 'desde ahora' : `desde ${relTime(waitingSinceOf(c)!, now)}`}`
+                                  : ''}
+                              </Badge>
+                            ) : c.status && c.status !== 'open' && (
                               <Badge tone={c.status === 'closed' ? 'gray' : 'red'}>
                                 {STATUS_LABEL[c.status] ?? c.status}
                               </Badge>
@@ -1161,22 +1250,43 @@ export default function Conversations({ toast }: { toast: Toast }) {
                     </div>
                     {selected.status === 'closed' ? (
                       <Badge tone="gray"><Bot className="size-3.5" /> Cerrada · sin pausar/reactivar IA</Badge>
-                    ) : attentionOf(selected) === 'disabled' ? (
-                      <Badge tone="gray"><Bot className="size-3.5" /> IA desactivada en este hilo</Badge>
                     ) : (
-                      <Button
-                        size="sm" className="w-full sm:w-auto"
-                        variant={isPaused(selected) && aiEnabled(selected) ? 'primary' : 'secondary'}
-                        loading={toggling} onClick={() => void toggleAi()}
-                      >
-                        {isPaused(selected)
-                          ? aiEnabled(selected)
-                            ? <><Play className="size-4" /> {aiMotorOff ? 'Reactivar IA en hilo (motor sin responder)' : 'Reactivar IA'}</>
-                            : aiFlagKnown(selected)
-                              ? <><Play className="size-4" /> Quitar pausa (IA sigue desactivada)</>
-                              : <><Play className="size-4" /> Quitar pausa (IA sin confirmar)</>
-                          : <><Pause className="size-4" /> Pausar IA y atender yo</>}
-                      </Button>
+                      <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
+                        {/* Pausar a Inés para atender yo: solo si aún no está
+                            pausada (responder como persona también la pausa). */}
+                        {!isPaused(selected) && attentionOf(selected) !== 'disabled' && (
+                          <Button
+                            size="sm" className="w-full sm:w-auto" variant="secondary"
+                            loading={toggling} onClick={() => void toggleAi('pause')}
+                          >
+                            <Pause className="size-4" /> Pausar a Inés y atender yo
+                          </Button>
+                        )}
+                        {/* Ya atendí: reactiva a Inés solo en este hilo y
+                            limpia el pendiente. Visible si está pausada o
+                            esperando persona (aunque la IA esté desactivada
+                            en el hilo: limpia el pendiente y se avisa). */}
+                        {(isPaused(selected) || waitingHuman(selected)) && (
+                          <Button
+                            size="sm" className="w-full sm:w-auto"
+                            variant={aiEnabled(selected) ? 'primary' : 'secondary'}
+                            loading={toggling} onClick={() => void toggleAi('resume')}
+                          >
+                            <Play className="size-4" />
+                            {aiEnabled(selected)
+                              ? aiMotorOff
+                                ? 'Ya atendí · devolver a Inés (motor sin responder)'
+                                : 'Ya atendí · devolver a Inés'
+                              : aiFlagKnown(selected)
+                                ? 'Ya atendí · limpiar pendiente (IA desactivada en este hilo)'
+                                : 'Ya atendí · devolver a Inés (IA sin confirmar)'}
+                          </Button>
+                        )}
+                        {!isPaused(selected) && !waitingHuman(selected)
+                          && attentionOf(selected) === 'disabled' && (
+                          <Badge tone="gray"><Bot className="size-3.5" /> IA desactivada en este hilo</Badge>
+                        )}
+                      </div>
                     )}
                   </div>
 
@@ -1184,8 +1294,15 @@ export default function Conversations({ toast }: { toast: Toast }) {
                     {aiHandling(selected) ? <Bot className="a-accent mt-0.5 size-4 shrink-0" /> : attentionOf(selected) === 'unknown' && !isClosed ? <Info className="a-accent mt-0.5 size-4 shrink-0" /> : <UserRound className="a-accent mt-0.5 size-4 shrink-0" />}
                     <span>
                       {isClosed && 'Conversación cerrada: nadie atiende aquí, ni la IA ni una persona, hasta que la paciente escriba de nuevo.'}
-                      {!isClosed && isPendingConv(selected) && attentionOf(selected) === 'ai' && (
-                        'Pendiente de persona, pero la IA aún no está pausada en este hilo: podría responder encima de ti. Páusala con el botón de arriba si vas a atender tú. '
+                      {!isClosed && waitingHuman(selected) && (
+                        <b>
+                          Esperando persona{waitingSinceOf(selected)
+                            ? ` desde ${relTime(waitingSinceOf(selected)!, now)} (${fmtWhen(waitingSinceOf(selected)!)})`
+                            : ''}.{' '}
+                        </b>
+                      )}
+                      {!isClosed && waitingHuman(selected) && attentionOf(selected) === 'ai' && (
+                        'Inés aún no está pausada en este hilo: podría responder encima de ti. Páusala con el botón de arriba o responde como persona (al enviar se pausa sola en este hilo). '
                       )}
                       {!isClosed && attentionOf(selected) === 'ai' && (aiMotorOff
                         ? (aiMotorReason === 'sin_clave'
@@ -1199,12 +1316,12 @@ export default function Conversations({ toast }: { toast: Toast }) {
                                 : 'Este hilo permite IA, pero el motor no puede responder (motivo en IA e integraciones), así que hoy atiende una persona.')
                         : aiMotor === null
                           ? 'Este hilo permite IA, pero aquí no se pudo consultar el estado del motor (solo administración lo ve): si el motor está apagado o sin clave, atiende una persona. Si vas a atender tú, paúsala igual.'
-                          : 'La IA puede responder en este hilo. Si vas a atender tú, paúsala para que no responda encima de ti.')}
+                          : 'Inés puede responder en este hilo. Si vas a atender tú, páusala o responde como persona: al enviar, Inés se pausa en este hilo y no contesta encima.')}
                       {!isClosed && attentionOf(selected) === 'paused' && (aiEnabled(selected)
-                        ? 'Atiende una persona: la IA está pausada solo en esta conversación. Reactívala cuando quieras que vuelva a responder.'
+                        ? 'Inés está pausada solo en esta conversación y no contesta encima. Cuando termines, pulsa «Ya atendí · devolver a Inés»: retoma solo la recepción (información y agendar), no diagnostica ni valora síntomas; ante emergencia o duda clínica sigue derivando a persona/doctora.'
                         : aiFlagKnown(selected)
-                          ? 'Atiende una persona: la IA está pausada y además desactivada para este hilo. Quitar la pausa no la enciende.'
-                          : 'Atiende una persona: la IA está pausada y no se pudo confirmar si está activada para este hilo.')}
+                          ? 'Inés está pausada y además desactivada para este hilo: devolverla limpia el pendiente, pero no la enciende.'
+                          : 'Inés está pausada y no se pudo confirmar si está activada para este hilo.')}
                       {!isClosed && attentionOf(selected) === 'disabled' && 'Atiende una persona: la IA está desactivada para este hilo, así que aquí no se puede reactivar.'}
                       {!isClosed && attentionOf(selected) === 'unknown' && 'No se pudo confirmar si la IA está activada en este hilo (el servidor no mandó ese dato): trátalo como que atiende una persona y páusala si vas a responder tú.'}
                     </span>
@@ -1431,7 +1548,7 @@ export default function Conversations({ toast }: { toast: Toast }) {
                             ? 'Responder como persona… (IA en hilo, motor sin responder)'
                             : aiMotor === null
                               ? 'Responder como persona… (IA en hilo, motor sin dato aquí)'
-                              : 'Responder como persona… (la IA sigue activa en este hilo)'
+                              : 'Responder como persona… (al enviar, Inés se pausa en este hilo)'
                           : 'Responder como persona…'}
                       onChange={(e) => setReply(e.target.value)}
                       onKeyDown={(e) => {

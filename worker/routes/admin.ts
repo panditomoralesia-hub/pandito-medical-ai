@@ -2441,6 +2441,22 @@ const CONV_SELECT = `SELECT conv.id, conv.tenant_id,
   FROM conversations conv
   LEFT JOIN patients p ON p.id = conv.patient_id AND p.tenant_id = conv.tenant_id
   WHERE conv.tenant_id=? AND conv.id=?`;
+// Cola humana (punto 1): «esperando persona» = derivada/pausada que aún
+// nadie atendió. status='pending' es la marca que ponen transfer_to_human,
+// la emergencia y pause-ai; una pausada con mensajes sin leer también
+// espera (p. ej. filas viejas pausadas sin pending, o un entrante nuevo
+// mientras una persona llevaba el hilo). Una pausada ya respondida por
+// una persona (status='open', sin sin-leer) NO cuenta: la atiende la
+// persona y el badge no debe quedarse encendido hasta devolverla a Inés.
+// waiting_since = último mensaje entrante de la paciente (dato seguro,
+// sin columna nueva); si no hay entrante, el updated_at de la derivación.
+const WAITING_HUMAN_SQL = `(conv.status = 'pending'
+  OR (conv.ai_paused = 1 AND conv.unread_count > 0 AND conv.status != 'closed'))`;
+const WAITING_SINCE_SQL = `COALESCE(
+  (SELECT MAX(m.created_at) FROM messages m
+    WHERE m.tenant_id = conv.tenant_id AND m.conversation_id = conv.id
+      AND m.direction = 'inbound'),
+  conv.updated_at, conv.created_at)`;
 /** Resta solo el unread observado al abrir: si un entrante llega en
  *  carrera (webhook incrementa entre la lectura y este UPDATE), su
  *  sin-leer sobrevive en vez de borrarse sin haberse visto. Devuelve la
@@ -2457,18 +2473,41 @@ async function markConversationRead(db: D1Database, tenant: string, id: string, 
 adminRouter.get('/conversations', async (c) => {
   const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
   const db = c.env.DB;
+  // Esperando persona PRIMERO (la que más lleva esperando arriba) y el
+  // resto por actividad reciente: con el tope de 200, una derivada vieja
+  // ya no puede quedar fuera de la lista por hilos recientes.
   const rows = await all(db,
     `SELECT conv.id, conv.tenant_id,
             CASE WHEN p.id IS NOT NULL THEN conv.patient_id END AS patient_id,
             conv.channel, conv.status, conv.ai_enabled, conv.ai_paused,
             conv.unread_count, conv.last_message_at, conv.created_at, conv.updated_at, p.full_name AS patient_name,
+       CASE WHEN ${WAITING_HUMAN_SQL} THEN 1 ELSE 0 END AS waiting_human,
+       CASE WHEN ${WAITING_HUMAN_SQL} THEN ${WAITING_SINCE_SQL} END AS waiting_since,
        (SELECT body FROM messages m WHERE m.tenant_id=conv.tenant_id AND m.conversation_id=conv.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,
        (SELECT COUNT(*) FROM messages m WHERE m.tenant_id=conv.tenant_id AND m.conversation_id=conv.id) AS messages_count
      FROM conversations conv
      LEFT JOIN patients p ON p.id=conv.patient_id AND p.tenant_id=conv.tenant_id
-     WHERE conv.tenant_id=? ORDER BY COALESCE(conv.last_message_at, conv.updated_at, conv.created_at) DESC LIMIT 200`, tenant).catch(() => []);
+     WHERE conv.tenant_id=?
+     ORDER BY waiting_human DESC,
+              CASE WHEN waiting_human = 1 THEN waiting_since END ASC,
+              COALESCE(conv.last_message_at, conv.updated_at, conv.created_at) DESC
+     LIMIT 200`, tenant).catch(() => []);
   const items = camelRows(rows);
   return c.json({ conversations: items, items });
+});
+// Contador de la cola humana para el badge fuera de Conversaciones:
+// solo conteo y antigüedad de la más vieja, SIN nombres ni mensajes
+// (el shell del panel lo consulta seguido y no necesita PII).
+adminRouter.get('/conversations/human-queue', async (c) => {
+  const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
+  const row = await first(c.env.DB,
+    `SELECT COUNT(*) AS waiting_count, MIN(${WAITING_SINCE_SQL}) AS oldest_waiting_since
+       FROM conversations conv
+      WHERE conv.tenant_id = ? AND ${WAITING_HUMAN_SQL}`, tenant).catch(() => null);
+  return c.json({
+    waitingCount: num(row?.waiting_count),
+    oldestWaitingSince: (row?.oldest_waiting_since as string | null) ?? null,
+  });
 });
 adminRouter.get('/conversations/:id/messages', async (c) => {
   const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
@@ -2521,10 +2560,20 @@ async function setAiPaused(c: Ctx, paused: boolean) {
   if (cols.includes('status')) data.status = paused ? 'pending' : 'open';
   await updateRow(db, 'conversations', id, tenant, data);
   await audit(c, tenant, paused ? 'conversation.pause_ai' : 'conversation.resume_ai', 'conversation', id);
+  // «Ya atendí · devolver a Inés» (resume-ai): quita la pausa y limpia el
+  // pendiente SOLO en esta conversación. Devolverla no diagnostica ni
+  // valora síntomas: Inés retoma recepción/información para agendar y
+  // sigue derivando lo clínico/emergencia como siempre. Si la IA está
+  // desactivada en el hilo, quitar la pausa no la enciende y se dice.
+  const aiEnabledInThread = num(conv.ai_enabled) === 1;
   return c.json({
-    ok: true, aiPaused: paused,
+    ok: true, aiPaused: paused, waitingHuman: paused,
     conversation: camelRow(await first(db, CONV_SELECT, tenant, id)),
-    detail: paused ? 'IA pausada en esta conversación: responde una persona.' : 'IA reactivada en esta conversación.',
+    detail: paused
+      ? 'Inés pausada en esta conversación: queda esperando persona y responde una persona.'
+      : aiEnabledInThread
+        ? 'Ya atendiste: conversación devuelta a Inés, que retoma solo la recepción en este hilo (no diagnostica; lo clínico sigue derivando a persona/doctora).'
+        : 'Ya atendiste: pendiente limpio, pero la IA sigue desactivada en este hilo, así que sigue atendiendo una persona.',
   });
 }
 adminRouter.post('/conversations/:id/pause-ai', (c) => setAiPaused(c, true));
@@ -2545,6 +2594,16 @@ adminRouter.post('/conversations/:id/reply', async (c) => {
   if (!text) return fail(c, 400, 'Escribe el mensaje antes de enviarlo.');
   if (text.length > 2000) return fail(c, 400, 'El mensaje es demasiado largo (máx. 2000 caracteres).');
   const channel = str(conv.channel) === 'email' ? 'email' : 'messenger';
+  // Responder como persona toma la conversación: Inés se pausa en ESTE
+  // hilo ANTES de enviar, para que no conteste encima mientras sale la
+  // respuesta (el webhook relee ai_paused justo antes de enviar lo suyo).
+  // Si esta escritura falla, propaga y no se envía nada: fail-closed.
+  // El pendiente se limpia más abajo solo si el canal confirma/acepta;
+  // si el envío falla, la paciente sigue esperando persona.
+  const replyStartedAt = nowIso();
+  if (convCols.includes('ai_paused')) {
+    await updateRow(db, 'conversations', id, tenant, { ai_paused: 1 });
+  }
   const patient = conv.patient_id
     ? await loadNotifyPatient(db, tenant, String(conv.patient_id))
     : null;
@@ -2651,18 +2710,48 @@ adminRouter.post('/conversations/:id/reply', async (c) => {
     }),
     status: sent ? 'sent' : 'failed',
   });
-  await updateRow(db, 'conversations', id, tenant, { last_message_at: nowIso() });
+  // Pendiente consistente con el resultado: envío confirmado o aceptado
+  // por Zapier (con reintento automático si luego falla) = ya atendió una
+  // persona, status vuelve a 'open' con Inés pausada. Fallo o cola de
+  // prueba = no llegó, sigue 'pending' esperando persona. Si la paciente
+  // escribió de nuevo mientras salía la respuesta, ese entrante no se
+  // limpia: el hilo sigue esperando persona (NOT EXISTS por hora de
+  // inicio de esta respuesta).
+  if (sent && convCols.includes('status')) {
+    await db.prepare(
+      `UPDATE conversations
+          SET status = 'open', last_message_at = ?, updated_at = ?
+        WHERE tenant_id = ? AND id = ? AND status = 'pending'
+          AND NOT EXISTS (
+            SELECT 1 FROM messages m
+             WHERE m.tenant_id = conversations.tenant_id
+               AND m.conversation_id = conversations.id
+               AND m.direction = 'inbound' AND m.created_at > ?)`,
+    ).bind(nowIso(), nowIso(), tenant, id, replyStartedAt).run();
+    await updateRow(db, 'conversations', id, tenant, { last_message_at: nowIso() });
+  } else {
+    await updateRow(db, 'conversations', id, tenant, { last_message_at: nowIso() });
+  }
   await audit(c, tenant, 'conversation.reply', 'conversation', id, { channel, delivery, providerStatus: result.status });
+  const freshConv = await first(db, CONV_SELECT, tenant, id).catch(() => null);
+  const waitingHuman = !!freshConv && String(freshConv.status) !== 'closed'
+    && (String(freshConv.status) === 'pending'
+      || (num(freshConv.ai_paused) === 1 && num(freshConv.unread_count) > 0));
   return c.json({
     ok: sent, sent, delivery, providerStatus: result.status,
+    aiPaused: true, waitingHuman,
+    conversation: camelRow(freshConv),
     message: camelRow(await first(db, 'SELECT id, conversation_id, channel, direction, sender_type, body, status, created_at FROM messages WHERE tenant_id=? AND id=?', tenant, msgId).catch(() => null)),
-    detail: acceptedByZapier
+    detail: (acceptedByZapier
       ? 'accepted_by_zapier: Zapier aceptó la respuesta; la entrega final en Messenger no está confirmada por esta respuesta.'
       : sent
         ? (channel === 'email' ? 'Correo enviado por Resend.' : 'Mensaje enviado por Messenger.')
         : result.status === 'failed' && transportMeta.transport === 'zapier'
           ? `No se envió a la paciente todavía; quedó registrada para reintento automático por Zapier. ${result.detail}`
-          : `No se envió a la paciente. ${result.detail}`,
+          : `No se envió a la paciente. ${result.detail}`)
+      + (waitingHuman
+        ? ' Inés quedó pausada en esta conversación y sigue esperando persona.'
+        : ' Inés quedó pausada en esta conversación; ya no está esperando persona. Devuélvela con «Ya atendí · devolver a Inés» cuando termines.'),
   }, 201);
 });
 
@@ -3076,8 +3165,8 @@ const DEFAULT_AI = {
   // afirma conexión: configured/mode del GET dicen si hay clave utilizable
   // y sin verificar en vivo; sin clave la IA sigue en prueba/apagado.
   enabled: false, provider: 'deepseek', model: 'deepseek-flash', tone: 'cálido y profesional',
-  greeting: 'Hola, gracias por escribirnos. ¿En qué te puedo ayudar?',
-  fallbackMessage: 'Con gusto te ayudo. Para temas médicos específicos, la doctora te atiende en consulta; ¿quieres que te agende una cita?',
+  greeting: 'Hola, gracias por escribirnos. ¿En qué le puedo ayudar?',
+  fallbackMessage: 'Con gusto le ayudo. Para temas médicos específicos, la doctora le atiende en consulta; ¿quiere que le agende una cita?',
   canBook: true, canReschedule: true, escalateOnMedical: true,
   rules: 'Solo información administrativa (horarios, servicios, precios, cómo agendar). Sin diagnósticos ni consejos médicos. Escalar a humano ante cualquier duda clínica.',
 };

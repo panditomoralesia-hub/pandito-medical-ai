@@ -146,12 +146,16 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
     </div>}
   </div> : null;
 
-  // Honestidad de confirmación: sin availabilityDemo=false explícito
-  // (espejo conectado) todo se trata como demo y no se promete ningún
-  // mensaje real. Con espejo, tampoco se garantiza entrega: solo se
-  // afirma que la preferencia de avisos quedó registrada y que el
-  // código en pantalla es la constancia.
-  const demoAvailability = availabilityDemo !== false;
+  // Honestidad de confirmación: en tenant DEMO, sin
+  // availabilityDemo=false explícito (espejo conectado) todo se trata
+  // como demo y no se promete ningún mensaje real. En tenant REAL
+  // (isDemo=false) el espejo de Google solo matiza la disponibilidad:
+  // la confirmación y los recordatorios por correo y Messenger ya
+  // operan y se afirman, sin garantizar entrega (el código en pantalla
+  // sigue siendo la constancia de respaldo).
+  const realTenant = site.isDemo === false;
+  const demoAvailability = !realTenant && availabilityDemo !== false;
+  const availabilityCaveat = realTenant && availabilityDemo !== false;
   const channelLabel = channel === 'email' ? 'correo electrónico'
     : channel === 'messenger' ? 'Messenger (solo si ya escribiste a la página del consultorio)'
     : 'correo electrónico y Messenger (Messenger solo si ya escribiste a la página del consultorio)';
@@ -369,7 +373,7 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
       <p className="mx-auto mt-4 max-w-md text-xs leading-relaxed text-ink/65">Esta pantalla es tu constancia: guarda tu código{manage ? ' y tu enlace seguro' : ''}.{' '}
         {demoAvailability
           ? 'Como la disponibilidad de esta demo es de ejemplo hasta conectar el espejo de Google Calendar, tu horario queda sujeto a confirmación del consultorio. La automatización por correo y Messenger está en prueba y aún no envía mensajes reales, así que no esperes confirmación por esos canales todavía. DEMO — plataforma en demostración.'
-          : `Tu preferencia de avisos quedó registrada para ${channelLabel}. Guarda tu código por si un mensaje tarda o no llega; esta pantalla es tu respaldo.`}</p>
+          : `${availabilityCaveat ? 'Tu horario queda sujeto a confirmación del consultorio. ' : ''}Tu confirmación y tus recordatorios se envían por ${channelLabel}. Guarda tu código por si un mensaje tarda o no llega; esta pantalla es tu respaldo.`}</p>
     </div>;
   }
 
@@ -495,14 +499,21 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
     {step === 2 && <div>
       <h3 ref={headingRef} tabIndex={-1} className="flex items-center gap-2 font-serif text-2xl [overflow-wrap:anywhere] focus:outline-none"><CalendarDays aria-hidden className="size-6 shrink-0 text-[var(--site-primary-strong,#a55e6a)]" /> <span className="min-w-0">Elige fecha y hora</span></h3>
       {availabilityDemo !== false && <div className="mt-4 flex items-start gap-3 rounded-3xl border border-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_30%,white)] bg-gradient-to-r from-[var(--site-soft,#f6e8ea)] via-white to-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_12%,white)] px-4 py-3.5 shadow-[0_8px_20px_-12px_color-mix(in_srgb,var(--site-primary,#b76e79)_40%,transparent)] sm:px-5"
-        role="note" aria-label="Aviso sobre la disponibilidad en esta demostración">
+        role="note" aria-label={realTenant ? 'Aviso sobre la disponibilidad en línea' : 'Aviso sobre la disponibilidad en esta demostración'}>
         <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-full bg-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_16%,white)] text-[var(--site-accent-strong,#7a5aa0)]">
           <CalendarDays className="size-5" aria-hidden="true" />
         </span>
         <p className="min-w-0 text-sm leading-relaxed text-ink/70">
-          <strong className="font-semibold text-[var(--site-primary-strong,#8a4b58)]">Plataforma en demostración.</strong>{' '}
-          Estos horarios son de ejemplo: todavía no reflejan las citas ya agendadas en el calendario del consultorio.{' '}
-          La disponibilidad real se confirmará al conectar ese calendario; mientras tanto, el horario que elijas quedará sujeto a confirmación.
+          {realTenant ? <>
+            <strong className="font-semibold text-[var(--site-primary-strong,#8a4b58)]">Disponibilidad en línea.</strong>{' '}
+            Puede no reflejar citas agendadas fuera de esta página; el horario que elijas queda sujeto a confirmación
+            del consultorio. Tu confirmación y tus recordatorios te llegan por correo y por Messenger cuando ese canal
+            está vinculado.
+          </> : <>
+            <strong className="font-semibold text-[var(--site-primary-strong,#8a4b58)]">Plataforma en demostración.</strong>{' '}
+            Estos horarios son de ejemplo: todavía no reflejan las citas ya agendadas en el calendario del consultorio.{' '}
+            La disponibilidad real se confirmará al conectar ese calendario; mientras tanto, el horario que elijas quedará sujeto a confirmación.
+          </>}
         </p>
       </div>}
       <div className="-mx-1 mt-4 flex snap-x gap-2 overflow-x-auto px-1 pb-2" role="group" aria-label="Elige una fecha">
@@ -584,7 +595,7 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
           Messenger solo se vincula si primero escribes a la página de Facebook del consultorio; sin ese paso no podemos enviarte avisos por ahí.{' '}
           {demoAvailability
             ? <>En esta demo la automatización por correo y Messenger está en prueba y aún no envía mensajes reales{waitlistMode ? ', así que el aviso de lista de espera no es automático ni está garantizado' : '; tu código se muestra en pantalla al confirmar y esa es tu constancia'}.</>
-            : <>Guardamos tu preferencia de avisos{waitlistMode ? ' para contactarte si se libera un lugar; el aviso no es automático ni está garantizado' : '; al confirmar verás tu código en pantalla, guárdalo por si un mensaje tarda o no llega'}.</>}
+            : <>Guardamos tu preferencia de avisos{waitlistMode ? ' para contactarte si se libera un lugar; el aviso no es automático ni está garantizado' : '; tu confirmación y tus recordatorios se envían por el canal elegido y al confirmar verás tu código en pantalla, guárdalo por si un mensaje tarda o no llega'}.</>}
           {site.phone ? ` El teléfono y WhatsApp del consultorio (${site.phone}) son solo contacto directo, no un canal de recordatorios.` : ''}
           {site.messengerUrl && <> <a className="inline-flex min-h-11 max-w-full items-center px-1 font-semibold text-[var(--site-primary-strong,#a55e6a)] underline [overflow-wrap:anywhere]" href={site.messengerUrl} target="_blank" rel="noreferrer">Escribir a la página</a></>}
         </p>
@@ -638,7 +649,7 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
         <Button className="min-w-0 flex-1 hover:brightness-95" size="lg" style={WRAP_BTN} loading={submitting} disabled={turnstileMisconfigured} onClick={() => void confirm()}>
           {submitting ? 'Agendando…' : `Confirmar mi cita${priceLabel ? ` · ${priceLabel}` : ''}`}</Button>
       </div>
-      <p className="mt-3 text-center text-xs leading-relaxed text-ink/65">Aquí no pagas en línea. Al confirmar verás tu código en pantalla; guárdalo como tu constancia.{demoAvailability ? ' Demo: la disponibilidad es de ejemplo hasta conectar el espejo de Google Calendar, así que tu horario queda sujeto a confirmación y aún no se envían mensajes reales.' : ''}{site.disclaimer ? ` ${site.disclaimer}` : ''}</p>
+      <p className="mt-3 text-center text-xs leading-relaxed text-ink/65">Aquí no pagas en línea. Al confirmar verás tu código en pantalla; guárdalo como tu constancia.{demoAvailability ? ' Demo: la disponibilidad es de ejemplo hasta conectar el espejo de Google Calendar, así que tu horario queda sujeto a confirmación y aún no se envían mensajes reales.' : availabilityCaveat ? ' Tu horario queda sujeto a confirmación del consultorio; tu confirmación y tus recordatorios te llegan por correo y por Messenger cuando ese canal está vinculado.' : ''}{site.disclaimer ? ` ${site.disclaimer}` : ''}</p>
     </div>}
 
     {step < 3 && <div className="mt-6 flex items-stretch gap-2 sm:gap-3">

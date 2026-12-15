@@ -6,7 +6,8 @@
  * `robots noindex,nofollow`: es el estado fail-closed correcto
  * mientras el tenant es demo (is_demo=1), desconocido o la D1 no
  * contesta. Cuando el Worker sirve la cáscara en el host de un tenant
- * real (is_demo=0, ver worker/index.ts), esta transformación retira
+ * real (is_demo=0, ver worker/index.ts) —o en app. cuando el
+ * despliegue no es demo—, esta transformación retira
  * la etiqueta Demo del título/meta/OG/JSON-LD/noscript/guía de
  * instalación, del manifest y de offline, sin tocar el resto.
  *

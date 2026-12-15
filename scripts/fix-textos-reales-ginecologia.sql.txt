@@ -1,0 +1,112 @@
+-- ============================================================================
+-- Punto 2: textos que contradicen la realidad en el tenant REAL
+-- Ginecología Integral Gto (id interno tenant-demo, slug ginecologia,
+-- is_demo=0). Preparado 2026-12-15; NO ejecutado por este cambio.
+--
+-- Qué corrige (solo fragmentos EXACTOS de la etapa demo que la API
+-- pública viva seguía sirviendo el 2026-12-15):
+--   * settings.site: contactNote y disclaimer que decían que no se
+--     promete confirmación ni recordatorio por correo.
+--   * settings.faq: «¿Cómo agendo?» y «¿Me llegará confirmación o
+--     recordatorio por correo?» (esta última con la redacción viva
+--     exacta, que el parche histórico del seed no coincidía).
+--   * settings.privacy: título «Aviso de privacidad (DEMO)» y cuerpo
+--     «Texto demo editable… en modo prueba no se envían… Sustituye
+--     este texto…» -> resumen real (encargados/Inés/ARCO se conservan
+--     en el resumen; el aviso completo sigue en /privacidad).
+--   * knowledge_base: fragmentos exactos que negaban el correo.
+--
+-- Seguridad:
+--   * Cada UPDATE exige el tenant real (slug ginecologia, is_demo=0):
+--     en un tenant demo no toca nada.
+--   * Solo reemplaza fragmentos exactos: si el admin editó un texto,
+--     su fragmento ya no coincide y no se pisa su edición (la
+--     privacidad solo se sustituye si sigue el texto demo del seed).
+--   * Idempotente: correrlo dos veces deja el mismo resultado.
+--   * No toca precios, horarios, reglas clínicas, plantillas,
+--     automations, ai-settings ni pacientes/citas. Sin PII.
+--
+-- Extensión .sql.txt a propósito: el .gitignore trata todo .sql suelto
+-- como dump de D1; este parche revisado sí debe entrar al repo.
+-- Uso (con autorización, tras respaldo y verificando el tenant):
+--   wrangler d1 execute pandito-medical-ai --remote \
+--     --file=scripts/fix-textos-reales-ginecologia.sql.txt
+-- Verificación posterior: GET /api/public/site?tenant=ginecologia en
+-- ginecologia.recepcionmedica.com ya no debe traer «no se promete»,
+-- «Por ahora no» ni «(DEMO)» en site/faq/privacy.
+-- ============================================================================
+
+-- site: contactNote + disclaimer -------------------------------------------
+UPDATE settings SET value = replace(replace(value,
+  'El correo es solo de contacto: Resend tiene el dominio verificado pero aún sin clave ni remitente cargados, así que no se promete confirmación ni recordatorio por correo; la constancia de la cita se muestra en pantalla.',
+  'El correo de contacto es ginecologiaintegralgto@gmail.com; los avisos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo): confirmación y recordatorios 24 h y 2 h por correo y Messenger. Para agendar pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico obligatorio, si es paciente de RED MEDICA o particular y si es recurrente o primera vez.'),
+  'La constancia de tu cita se muestra en pantalla; por ahora no se promete confirmación ni recordatorio por correo.',
+  'La constancia de tu cita se muestra en pantalla y también te llega confirmación y recordatorios por correo y Messenger.')
+ WHERE tenant_id = 'tenant-demo' AND key = 'site'
+   AND EXISTS (SELECT 1 FROM tenants
+                WHERE id = 'tenant-demo' AND slug = 'ginecologia' AND is_demo = 0)
+   AND (instr(value, 'sin clave ni remitente') > 0
+        OR instr(value, 'no se promete confirmación ni recordatorio por correo') > 0);
+
+-- faq: cómo agendo + confirmación por correo (redacción viva exacta) -------
+UPDATE settings SET value = replace(replace(replace(value,
+  'guárdala, porque por ahora no se promete confirmación por correo.',
+  'guárdala; también te llega la confirmación por correo y Messenger. Para confirmar te pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico obligatorio, si es paciente de RED MEDICA o particular y si es recurrente o primera vez.'),
+  'Por ahora no: el correo automático aún no está activado, así que no prometemos confirmación ni recordatorio por correo. Al reservar, guarda la constancia que se muestra en pantalla, con tu folio y tu enlace personal de gestión.',
+  'Sí. Al agendar te pedimos tu correo electrónico (obligatorio) y ahí te llegan la confirmación y los recordatorios de 24 h y 2 h; también te llegan por Messenger cuando ese canal está vinculado, es decir, si primero escribiste a la página de Facebook del consultorio. Guarda también la constancia que se muestra en pantalla, con tu código de cita y tu enlace seguro.'),
+  'Por ahora no prometemos confirmación ni recordatorio por correo, porque el correo automático aún no está activado. Al reservar, guarda la constancia que se muestra en pantalla, con tu folio y tu enlace personal de gestión.',
+  'Sí. Al agendar te pedimos tu correo electrónico (obligatorio) y ahí te llegan la confirmación y los recordatorios de 24 h y 2 h; también te llegan por Messenger cuando ese canal está vinculado, es decir, si primero escribiste a la página de Facebook del consultorio. Guarda también la constancia que se muestra en pantalla, con tu código de cita y tu enlace seguro.')
+ WHERE tenant_id = 'tenant-demo' AND key = 'faq'
+   AND EXISTS (SELECT 1 FROM tenants
+                WHERE id = 'tenant-demo' AND slug = 'ginecologia' AND is_demo = 0)
+   AND (instr(value, 'no se promete confirmación por correo') > 0
+        OR instr(value, 'correo automático aún no está activado') > 0);
+
+-- privacy: solo si sigue el texto demo del seed ----------------------------
+UPDATE settings SET value = json_set(value,
+  '$.demo', json('false'),
+  '$.title', 'Aviso de privacidad',
+  '$.version', '1',
+  '$.body', 'Tus datos de contacto y de cita se usan solo para gestionar tu cita y enviarte confirmación y recordatorios por correo y Messenger cuando ese canal está vinculado. Si escribes por Messenger puede atenderte «Inés», una asistente automatizada (no es una persona ni personal médico); puedes pedir hablar con una persona en cualquier momento. No es expediente clínico: no envíes diagnósticos ni estudios por formularios o mensajes. El aviso completo está en la página de Privacidad enlazada al pie de esta página. Derechos ARCO: ginecologiaintegralgto@gmail.com.',
+  '$.text', 'Tus datos de contacto y de cita se usan solo para gestionar tu cita y enviarte confirmación y recordatorios por correo y Messenger cuando ese canal está vinculado. Si escribes por Messenger puede atenderte «Inés», una asistente automatizada (no es una persona ni personal médico); puedes pedir hablar con una persona en cualquier momento. No es expediente clínico: no envíes diagnósticos ni estudios por formularios o mensajes. El aviso completo está en la página de Privacidad enlazada al pie de esta página. Derechos ARCO: ginecologiaintegralgto@gmail.com.')
+ WHERE tenant_id = 'tenant-demo' AND key = 'privacy'
+   AND EXISTS (SELECT 1 FROM tenants
+                WHERE id = 'tenant-demo' AND slug = 'ginecologia' AND is_demo = 0)
+   AND (CASE WHEN json_valid(value) = 1 THEN json_type(value) END) = 'object'
+   AND (instr(value, 'Texto demo editable') > 0
+        OR instr(value, 'Aviso de privacidad (DEMO)') > 0);
+
+-- knowledge_base: fragmentos exactos que negaban el correo ------------------
+UPDATE knowledge_base SET answer = replace(answer,
+  'guárdala, porque por ahora no se promete confirmación por correo. ¿Qué día te queda mejor?',
+  'guárdela; también le llega la confirmación por correo y Messenger. Para confirmar le pido nombre completo, teléfono de WhatsApp o móvil, correo electrónico obligatorio, si es paciente de RED MEDICA o particular y si es recurrente o primera vez, una pregunta a la vez. ¿Qué día le queda mejor?')
+ WHERE tenant_id = 'tenant-demo' AND id = 'kb-demo-agendar'
+   AND EXISTS (SELECT 1 FROM tenants
+                WHERE id = 'tenant-demo' AND slug = 'ginecologia' AND is_demo = 0)
+   AND instr(answer, 'no se promete confirmación por correo') > 0;
+UPDATE knowledge_base SET
+  answer = replace(answer,
+    'Guárdala: por ahora el correo automático está en modo prueba y no prometemos confirmación ni recordatorio por correo.',
+    'Guárdela: también le llega la confirmación por correo y Messenger, y recordatorios 24 h y 2 h antes.'),
+  content = replace(content,
+    'Resend con dominio verificado pero sin clave ni remitente cargados: nunca prometer confirmación ni recordatorio por correo; la constancia válida es la de pantalla (folio + enlace personal).',
+    'Resend ACTIVO (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h/2 h por correo y Messenger; antes de confirmar pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico obligatorio, si es paciente de RED MEDICA o particular y si es recurrente o primera vez. La constancia en pantalla (folio + enlace personal) también se guarda.')
+ WHERE tenant_id = 'tenant-demo' AND id = 'kb-confirmacion'
+   AND EXISTS (SELECT 1 FROM tenants
+                WHERE id = 'tenant-demo' AND slug = 'ginecologia' AND is_demo = 0)
+   AND (instr(answer, 'modo prueba y no prometemos') > 0
+        OR instr(content, 'sin clave ni remitente') > 0);
+UPDATE knowledge_base SET answer = replace(answer,
+  'por ahora no prometemos aviso por correo.',
+  'el aviso también le llega por correo y Messenger.')
+ WHERE tenant_id = 'tenant-demo' AND id IN ('kb-demo-cancelar', 'kb-reagendar')
+   AND EXISTS (SELECT 1 FROM tenants
+                WHERE id = 'tenant-demo' AND slug = 'ginecologia' AND is_demo = 0)
+   AND instr(answer, 'no prometemos aviso por correo') > 0;
+UPDATE knowledge_base SET content = replace(content,
+  'es solo contacto, no remitente automático. Resend con dominio verificado pero sin clave ni remitente: no prometer confirmación ni recordatorio por correo; constancia en pantalla.',
+  'es solo contacto, no remitente automático; los correos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo: confirmación y recordatorios 24 h/2 h por correo y Messenger). Para confirmar pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico obligatorio, si es paciente de RED MEDICA o particular y si es recurrente o primera vez.')
+ WHERE tenant_id = 'tenant-demo' AND id = 'kb-telefono-correo'
+   AND EXISTS (SELECT 1 FROM tenants
+                WHERE id = 'tenant-demo' AND slug = 'ginecologia' AND is_demo = 0)
+   AND instr(content, 'sin clave ni remitente') > 0;

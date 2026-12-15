@@ -105,7 +105,10 @@ import { isResendConfigured, sendEmail } from './resend';
 import {
   DEFAULT_TEMPLATES,
   MAX_ATTEMPTS,
+  buildAppointmentConfirmation,
   dedupeJobs,
+  hasInformalTu,
+  maskEmail,
   nextRetryAt,
   renderTemplate,
 } from './templates';
@@ -487,7 +490,8 @@ async function buildVars(
               s.name AS service_name, c.name AS clinic_name,
               c.address AS clinic_address, c.phone AS clinic_phone,
               c.email AS clinic_email,
-              d.full_name AS doctor_name, p.full_name AS patient_name
+              d.full_name AS doctor_name, p.full_name AS patient_name,
+              p.email AS patient_email
          FROM appointments a
          LEFT JOIN services s ON s.id = a.service_id AND s.tenant_id = a.tenant_id
          LEFT JOIN clinics c ON c.id = a.clinic_id AND c.tenant_id = a.tenant_id
@@ -513,6 +517,10 @@ async function buildVars(
       if (str(row.doctor_name)) vars.doctor_name = str(row.doctor_name);
       // La ficha manda sobre el payload: nombre corregido tras reservar.
       if (str(row.patient_name)) vars.patient_name = str(row.patient_name);
+      // Correo solo enmascarado para plantillas/confirmación: el
+      // completo jamás entra a vars (no debe ecoar en un aviso).
+      const masked = maskEmail(str(row.patient_email));
+      if (masked) vars.patient_email_masked = masked;
       if (row.starts_at) {
         const { date, time } = formatDateTime(row.starts_at, timeZone);
         vars.date = date;
@@ -544,11 +552,15 @@ async function buildVars(
       ? bookingUrl(env, tenantSlug)
       : 'el sitio web del consultorio';
   vars.booking_url = publicBookingUrl;
-  vars.manage_url = 'el enlace seguro de tu comprobante de reserva';
+  vars.manage_url = 'el enlace seguro de su comprobante de reserva';
   vars.patient_name = vars.patient_name ?? 'paciente';
-  vars.clinic_name = vars.clinic_name ?? 'tu consultorio';
-  vars.doctor_name = vars.doctor_name ?? 'tu doctora';
-  vars.service_name = vars.service_name ?? vars.serviceName ?? 'tu cita';
+  vars.clinic_name = vars.clinic_name ?? 'su consultorio';
+  vars.doctor_name = vars.doctor_name ?? 'su doctora';
+  vars.service_name = vars.service_name ?? vars.serviceName ?? 'su cita';
+  // Dirección siempre respaldada: sin dirección cargada va el nombre
+  // del consultorio, nunca una línea 📍 vacía ni missing que mate el
+  // aviso (las plantillas default usan {{clinic_address}}).
+  vars.clinic_address = vars.clinic_address ?? vars.clinic_name;
   // Defensa en profundidad: ni una variable del payload/ficha puede
   // llevar un token /manage/ pegado hasta la plantilla.
   for (const k of Object.keys(vars)) vars[k] = redactManageTokens(vars[k]);
@@ -587,6 +599,17 @@ async function loadTemplate(
     // Una plantilla editada por el admin ya no trae el marcador y se
     // respeta tal cual; sin default para la clave, se respeta la fila.
     if (/\(Mensaje demo\b/.test(body) && DEFAULT_TEMPLATES[key]) {
+      return DEFAULT_TEMPLATES[key];
+    }
+    // Usted siempre (Punto 3): una plantilla guardada en D1 con trato
+    // de tú («tu cita», «te esperamos»…) no sale así; cae a la default
+    // en usted de esa clave. Así el trato se corrige en código sin
+    // tener que reescribir D1 en vivo ni pisar el resto del copy que
+    // el admin haya editado en usted. Sin default, se respeta la fila.
+    if (
+      DEFAULT_TEMPLATES[key] &&
+      (hasInformalTu(subject) || hasInformalTu(body))
+    ) {
       return DEFAULT_TEMPLATES[key];
     }
     // body/subject corruptos no-string: plantilla vacía (failed
@@ -1112,7 +1135,7 @@ async function emailFallbackRecipient(
 /* ------------------------------------------------------------------ */
 
 /** Texto honesto de {{manage_url}} cuando no procede enlace real. */
-const MANAGE_URL_HONEST_TEXT = 'el enlace seguro de tu comprobante de reserva';
+const MANAGE_URL_HONEST_TEXT = 'el enlace seguro de su comprobante de reserva';
 
 /** Avisos donde cancelar/reagendar esta cita tiene sentido. */
 const MANAGE_LINK_TEMPLATES = new Set([
@@ -1254,7 +1277,7 @@ async function prepareEmailManageLink(
   const manageUrl = `${origin}/manage/${token}`;
   const finalBody = body.includes(MANAGE_URL_HONEST_TEXT)
     ? body.split(MANAGE_URL_HONEST_TEXT).join(manageUrl)
-    : `${body}\n\n🔗 O usa tu enlace seguro:\n${manageUrl}\nEste enlace sustituye al del comprobante.`;
+    : `${body}\n\n🔗 O use su enlace seguro:\n${manageUrl}\nEste enlace sustituye al del comprobante.`;
   // Mismos topes que sendEmail: si el cuerpo con enlace no cupiera, se
   // manda el aviso sin enlace (texto honesto) en vez de quemar el job
   // contra la validación del proveedor.
@@ -1662,20 +1685,30 @@ export async function processNotificationJobs(
     const vars = await buildVars(env, job, payload);
     const renderedBody = renderTemplate(template.body, vars);
     const renderedSubject = renderTemplate(
-      template.subject || 'Aviso de tu cita',
+      template.subject || 'Aviso de su cita',
       vars,
     );
     // El asunto solo existe en correo: una variable faltante en el
     // subject de una plantilla Messenger no debe matar un aviso cuyo
     // cuerpo está completo (el fallback a correo valida su asunto).
+    const isConfirmation =
+      job.template_key === 'appointment_confirmation' ||
+      job.template_key === 'appointment_rescheduled' ||
+      job.template_key === 'appointment_reminder';
     const missing = [
       ...new Set([
         ...renderedBody.missing,
         ...(job.channel === 'email' ? renderedSubject.missing : []),
+        // La confirmación determinista exige fecha/hora/folio reales
+        // aunque la plantilla guardada no los referencie: sin ellos no
+        // sale una confirmación incompleta.
+        ...(isConfirmation
+          ? (['date', 'time', 'code'] as const).filter((k) => !vars[k])
+          : []),
       ]),
     ];
     if (missing.length > 0 || !renderedBody.text) {
-      // No sale un aviso en blanco ("Hola , tu cita el a las"): failed
+      // No sale un aviso en blanco ("Hola , su cita el a las"): failed
       // con nombres de variable, nunca valores.
       const detail = missing.length
         ? `Faltan variables de plantilla (${missing.join(', ')}); no se envió un aviso incompleto.`
@@ -1688,14 +1721,39 @@ export async function processNotificationJobs(
       });
       continue;
     }
-    const body = redactManageTokens(renderedBody.text);
+    // Confirmación/reagendado deterministas (Punto 3): el cuerpo lo
+    // arma el servidor con datos reales (paciente, servicio, doctora,
+    // fecha, hora, dirección, folio, correo enmascarado y requisitos
+    // exactos), en usted, aunque la plantilla en D1 sea vieja o traiga
+    // otro orden. La plantilla ya validó variables (missing arriba) y
+    // su asunto se respeta si viene en usted (loadTemplate). En
+    // Messenger se avisa que también llega al correo; en el propio
+    // correo esa línea sobra.
+    const body = redactManageTokens(
+      isConfirmation
+        ? buildAppointmentConfirmation({
+            patientName: vars.patient_name,
+            serviceName: vars.service_name,
+            doctorName: vars.doctor_name,
+            date: vars.date,
+            time: vars.time,
+            code: vars.code,
+            address: vars.clinic_address,
+            clinicName: vars.clinic_name,
+            emailMasked: vars.patient_email_masked,
+            emailNote: job.channel === 'messenger',
+            rescheduled: job.template_key === 'appointment_rescheduled',
+            reminder: job.template_key === 'appointment_reminder',
+          })
+        : renderedBody.text,
+    );
     // Asunto en una línea: un nombre con saltos no rompe encabezados
     // ni quema reintentos contra la validación de Resend.
     const subject =
       redactManageTokens(renderedSubject.text)
         .replace(/[\u0000-\u001f\u007f]+/g, ' ')
         .replace(/\s+/g, ' ')
-        .trim() || 'Aviso de tu cita';
+        .trim() || 'Aviso de su cita';
     // 3b) Revalidación inmediata pre-envío: plantilla/variables ya se
     //     cargaron; si la cita se canceló, se revocó el consentimiento,
     //     cambió el canal/paciente o el destinatario de la ficha en ese
@@ -1841,7 +1899,7 @@ export async function processNotificationJobs(
         ? renderTemplate(emailTemplate.body, vars)
         : null;
       const renderedEmailSubject = emailTemplate
-        ? renderTemplate(emailTemplate.subject || 'Aviso de tu cita', vars)
+        ? renderTemplate(emailTemplate.subject || 'Aviso de su cita', vars)
         : null;
       if (
         fallbackEmail &&
@@ -1868,12 +1926,29 @@ export async function processNotificationJobs(
         }
         if (recheck.email && recheck.state) {
           summary.fallbackEmail++;
-          const emailBody = redactManageTokens(renderedEmailBody.text);
+          const emailBody = redactManageTokens(
+            isConfirmation
+              ? buildAppointmentConfirmation({
+                  patientName: vars.patient_name,
+                  serviceName: vars.service_name,
+                  doctorName: vars.doctor_name,
+                  date: vars.date,
+                  time: vars.time,
+                  code: vars.code,
+                  address: vars.clinic_address,
+                  clinicName: vars.clinic_name,
+                  emailMasked: vars.patient_email_masked,
+                  rescheduled:
+                    job.template_key === 'appointment_rescheduled',
+                  reminder: job.template_key === 'appointment_reminder',
+                })
+              : renderedEmailBody.text,
+          );
           const emailSubject =
             redactManageTokens(renderedEmailSubject.text)
               .replace(/[\u0000-\u001f\u007f]+/g, ' ')
               .replace(/\s+/g, ' ')
-              .trim() || 'Aviso de tu cita';
+              .trim() || 'Aviso de su cita';
           const manageLink = await prepareEmailManageLink(
             env,
             job,

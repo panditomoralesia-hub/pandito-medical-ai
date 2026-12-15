@@ -611,6 +611,8 @@ export const adminApi = {
   getSettings: <T = unknown>(key: string) => apiGet<T>(`/api/admin/settings/${encodeURIComponent(key)}`),
   putSettings: <T = unknown>(key: string, body: unknown) => apiPut<T>(`/api/admin/settings/${encodeURIComponent(key)}`, body),
   conversations: <T = unknown>() => apiGet<T>('/api/admin/conversations'),
+  // Cola humana: solo conteo + antigüedad, sin PII (badge del panel).
+  humanQueue: <T = unknown>() => apiGet<T>('/api/admin/conversations/human-queue'),
   conversationMessages: <T = unknown>(id: string) => apiGet<T>(`/api/admin/conversations/${encodeURIComponent(id)}/messages`),
   pauseAi: <T = unknown>(id: string) => apiPost<T>(`/api/admin/conversations/${encodeURIComponent(id)}/pause-ai`),
   resumeAi: <T = unknown>(id: string) => apiPost<T>(`/api/admin/conversations/${encodeURIComponent(id)}/resume-ai`),

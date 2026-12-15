@@ -154,6 +154,10 @@ export default function ManageView({ token }: { token: string }) {
   const showDemoBanner = data
     ? !(tenantIsDemo === false || tenantIsDemo === 0)
     : !!error;
+  // Tenant real: la falta de espejo de Google solo matiza la
+  // disponibilidad; no vuelve demo la cita ni niega los avisos por
+  // correo y Messenger, que ya operan.
+  const realTenant = tenantIsDemo === false || tenantIsDemo === 0;
   const rawData = (data ?? {}) as unknown as Record<string, unknown>;
   // Contenedor presente vs ausente: undefined/null = ausente; cualquier
   // otro valor (objeto, JSON string, ''/inválido) = presente, y si no es
@@ -360,10 +364,14 @@ export default function ManageView({ token }: { token: string }) {
 
             <p className="rounded-2xl border border-[color-mix(in_srgb,var(--site-accent-strong,#7a5aa0)_35%,white)] bg-[var(--site-soft,#f6e8ea)] px-4 py-3 text-sm leading-relaxed text-ink/80" role="note">
               {scheduleText}
-              {demoAvailability !== false && <>{' '}<strong className="font-semibold">Disponibilidad de ejemplo (demo):</strong>{' '}
-                los horarios mostrados aún no reflejan las citas ya agendadas en el consultorio. La disponibilidad
-                real se mostrará al conectar el espejo de Google Calendar; mientras tanto, tu horario queda sujeto
-                a confirmación.</>}
+              {demoAvailability !== false && (realTenant
+                ? <>{' '}<strong className="font-semibold">Disponibilidad en línea:</strong>{' '}
+                    puede no reflejar citas agendadas fuera de esta página; tu horario queda sujeto a confirmación
+                    del consultorio. Tus avisos te llegan por correo y por Messenger cuando ese canal está vinculado.</>
+                : <>{' '}<strong className="font-semibold">Disponibilidad de ejemplo (demo):</strong>{' '}
+                    los horarios mostrados aún no reflejan las citas ya agendadas en el consultorio. La disponibilidad
+                    real se mostrará al conectar el espejo de Google Calendar; mientras tanto, tu horario queda sujeto
+                    a confirmación.</>)}
             </p>
 
             {cancelled ? <Alert tone="info">Esta cita está cancelada, así que ya no se puede reagendar. Si necesitas otra, agenda una nueva cuando quieras.
@@ -397,10 +405,14 @@ export default function ManageView({ token }: { token: string }) {
                 Todavía no cambia nada: el cambio se hace solo cuando confirmas el horario nuevo.
               </p>
               <p className="mt-3 rounded-2xl border border-[color-mix(in_srgb,var(--site-accent-strong,#7a5aa0)_35%,white)] bg-[var(--site-soft,#f6e8ea)] px-4 py-3 text-sm leading-relaxed text-ink/80" role="note">
-                {demoAvailability !== false && <><strong className="font-semibold">Disponibilidad de ejemplo (demo):</strong>{' '}
-                  estos horarios aún no reflejan las citas ya agendadas en el consultorio. La disponibilidad real se
-                  mostrará al conectar el espejo de Google Calendar; mientras tanto, tu nuevo horario quedará sujeto
-                  a confirmación.{' '}</>}
+                {demoAvailability !== false && (realTenant
+                  ? <><strong className="font-semibold">Disponibilidad en línea:</strong>{' '}
+                      puede no reflejar citas agendadas fuera de esta página; tu nuevo horario quedará sujeto a
+                      confirmación del consultorio.{' '}</>
+                  : <><strong className="font-semibold">Disponibilidad de ejemplo (demo):</strong>{' '}
+                      estos horarios aún no reflejan las citas ya agendadas en el consultorio. La disponibilidad real se
+                      mostrará al conectar el espejo de Google Calendar; mientras tanto, tu nuevo horario quedará sujeto
+                      a confirmación.{' '}</>)}
                 {scheduleText}
               </p>
               <h3 className="mt-5 text-sm font-semibold">1. Elige la fecha</h3>

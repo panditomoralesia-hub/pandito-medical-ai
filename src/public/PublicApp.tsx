@@ -245,6 +245,11 @@ function SitePage() {
   // explícito del API (is_demo=0). Ausente o true = demo visible
   // (fail-closed); nunca se inventa un tenant real desde el slug.
   const showDemo = site.isDemo !== false;
+  // Tenant real: que el espejo de Google no conste conectado
+  // (availabilityDemo) solo matiza la disponibilidad; nunca vuelve demo
+  // la página ni niega la confirmación/recordatorios por correo y
+  // Messenger, que ya operan. La negación demo solo vive en tenant demo.
+  const realTenant = site.isDemo === false;
   // «Inés» es el nombre de la asistente de este consultorio; en otro
   // tenant no se le atribuye ese nombre.
   const esGinecologiaIntegral = /ginecolog[ií]a integral/i.test(site.clinicName);
@@ -375,9 +380,16 @@ function SitePage() {
           {site.whatsapp && <p className="fade-up-3 mt-4"><a href={whatsappHref(site.whatsapp)} target="_blank" rel="noreferrer" aria-label={`WhatsApp del consultorio: ${site.whatsapp}`}
             className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-[var(--site-accent)] bg-white/85 px-4 py-2 text-sm font-semibold text-ink/85 transition hover:bg-white"><MessageCircle className="size-4 shrink-0 text-[var(--site-accent-strong)]" />WhatsApp {site.whatsapp}</a></p>}
           {site.availabilityDemo !== false && <p className="fade-up-3 mt-4 max-w-xl rounded-2xl border border-[var(--site-accent-tint)] bg-white/85 px-4 py-3 text-[13px] leading-relaxed text-ink/80" role="note">
-            <strong className="font-semibold text-[var(--site-accent-strong)]">Disponibilidad de ejemplo (demo):</strong>{' '}
-            los horarios mostrados aún no reflejan las citas ya agendadas en el consultorio. La disponibilidad real se
-            mostrará al conectar el espejo de Google Calendar; mientras tanto, el horario que elijas quedará sujeto a confirmación.
+            {realTenant ? <>
+              <strong className="font-semibold text-[var(--site-accent-strong)]">Disponibilidad en línea:</strong>{' '}
+              puede no reflejar citas agendadas fuera de esta página, así que el horario que elijas queda sujeto a
+              confirmación del consultorio. Tu confirmación y tus recordatorios te llegan por correo y por Messenger
+              cuando ese canal está vinculado.
+            </> : <>
+              <strong className="font-semibold text-[var(--site-accent-strong)]">Disponibilidad de ejemplo (demo):</strong>{' '}
+              los horarios mostrados aún no reflejan las citas ya agendadas en el consultorio. La disponibilidad real se
+              mostrará al conectar el espejo de Google Calendar; mientras tanto, el horario que elijas quedará sujeto a confirmación.
+            </>}
           </p>}
           {site.disclaimer && <p className="fade-up-3 mt-4 max-w-xl text-[13px] leading-relaxed text-ink/75 [overflow-wrap:anywhere]"><RichText text={site.disclaimer} /></p>}
         </div>
@@ -418,7 +430,7 @@ function SitePage() {
         {[
           ['1', 'Elige tu horario', scheduleLine || 'Consulta los horarios disponibles en línea.'],
           ['2', 'Deja tus datos', 'Nombre y contacto, sin crear cuenta.'],
-          ['3', 'Recibe tu código de cita', `Al confirmar lo ves en pantalla, con tu enlace seguro para cancelar o reagendar.${site.availabilityDemo !== false ? ' Mientras la disponibilidad sea de ejemplo, los avisos por correo o Messenger están en prueba y aún no se envían.' : ''}`],
+          ['3', 'Recibe tu código de cita', `Al confirmar lo ves en pantalla, con tu enlace seguro para cancelar o reagendar.${realTenant ? ' Tu confirmación y tus recordatorios te llegan por correo y por Messenger cuando ese canal está vinculado.' : site.availabilityDemo !== false ? ' Mientras la disponibilidad sea de ejemplo, los avisos por correo o Messenger están en prueba y aún no se envían.' : ''}`],
         ].map(([n, t, d]) => <div key={n} className="flex gap-4">
           <span aria-hidden className="grid size-12 shrink-0 place-items-center rounded-t-full rounded-b-2xl border border-[#e7d3ae] bg-gradient-to-br from-white to-[#f7efe3] font-serif text-[22px] font-semibold italic text-[var(--site-primary-strong)] shadow-sm">{n}</span>
           <span><span className="block font-serif text-[22px] font-semibold leading-snug">{t}</span>
@@ -631,7 +643,7 @@ function SitePage() {
               {site.email && <a href={`mailto:${site.email}`}
                 className="site-cta-btn inline-flex min-h-[52px] max-w-full items-center justify-center gap-2 break-all rounded-full border border-white/60 px-5 text-sm font-semibold transition hover:bg-white/10 sm:px-7 sm:text-base"><Mail className="size-5 shrink-0" /> {site.email}</a>}
             </div>
-            <p className="mx-auto mt-6 max-w-xl text-sm leading-relaxed text-white">{site.phone || site.whatsapp ? 'El teléfono y WhatsApp son contacto directo con el consultorio; la' : 'La'} confirmación y los recordatorios de tu cita llegan por correo o Messenger{site.availabilityDemo !== false ? ' — mientras la disponibilidad sea de ejemplo, esa automatización está en prueba y aún no envía mensajes reales' : ''}.</p>
+            <p className="mx-auto mt-6 max-w-xl text-sm leading-relaxed text-white">{site.phone || site.whatsapp ? 'El teléfono y WhatsApp son contacto directo con el consultorio; la' : 'La'} confirmación y los recordatorios de tu cita llegan por correo y por Messenger cuando ese canal está vinculado{!realTenant && site.availabilityDemo !== false ? ' — mientras la disponibilidad sea de ejemplo, esa automatización está en prueba y aún no envía mensajes reales' : ''}.</p>
             {site.messengerUrl && esGinecologiaIntegral && <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-white">Si escribes por Messenger puede atenderte <strong>«Inés», nuestra asistente automatizada</strong>: no es una persona ni personal médico, solo ayuda con información y citas. Puedes pedir hablar con una persona en cualquier momento. No compartas diagnósticos ni estudios por el chat.</p>}
           </div>
         </div>

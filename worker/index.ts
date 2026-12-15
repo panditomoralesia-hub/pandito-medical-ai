@@ -419,7 +419,9 @@ app.use('*', async (c, next) => {
   }
 
   if (host.kind === 'app') {
-    if (path === '/') {
+    // Raíz de app. (y su /index.html): nunca la landing pública/demo,
+    // siempre el panel real. El resto de rutas públicas no existe aquí.
+    if (path === '/' || path === '/index.html') {
       const target = redirectUrl(url);
       target.pathname = '/admin';
       target.searchParams.delete('tenant');
@@ -680,9 +682,15 @@ app.route('/', legalRouter);
  * el noindex solo cae en la landing del subdominio real. Host demo
  * (workers.dev/localhost): si el slug demo ya no existe tras la
  * conversión y hay un único tenant activo, su cáscara pierde el texto
- * Demo pero conserva noindex (URL de preview, no canónica). Marca,
- * app., hosts ajenos, tenant demo/desconocido o D1 sin contestar:
- * passthrough intacto de ASSETS.
+ * Demo pero conserva noindex (URL de preview, no canónica). En app.
+ * (panel) la cáscara pierde la etiqueta Demo cuando el despliegue no
+ * es demo según la misma regla fail-closed del login demo
+ * (APP_ENV=production o DEMO_MODE=false, sin señal positiva que la
+ * contradiga vía demo-guard): la raíz de app. ya redirige a /admin y
+ * el panel real no debe titularse «— Demo» ni decir disponibilidad de
+ * ejemplo; conserva noindex (superficie privada). Marca, hosts
+ * ajenos, tenant demo/desconocido o D1 sin contestar: passthrough
+ * intacto de ASSETS.
  */
 async function maybeTransformShell(
   c: EntryContext,
@@ -698,7 +706,7 @@ async function maybeTransformShell(
     return res;
   }
   const host = resolveTenantHost(url.hostname);
-  if (host.kind !== 'tenant' && host.kind !== 'demo') return res;
+  if (host.kind !== 'tenant' && host.kind !== 'demo' && host.kind !== 'app') return res;
   const path = normalizedGatePath(url.pathname);
   const contentType = res.headers.get('content-type') ?? '';
   let kind: PublicShellKind;
@@ -710,7 +718,11 @@ async function maybeTransformShell(
   let realTenant = false;
   try {
     const db = c.env.DB;
-    if (host.kind === 'tenant' && host.tenantSlug) {
+    if (host.kind === 'app') {
+      // Panel de producción: sin etiqueta Demo en la cáscara. Solo un
+      // despliegue demo explícito (cuentas demo operables) la conserva.
+      realTenant = isDemoAccessBlocked(c.env, `shell${DEMO_EMAIL_SUFFIX}`);
+    } else if (host.kind === 'tenant' && host.tenantSlug) {
       const tenant = await getTenantBySlug(db, host.tenantSlug);
       realTenant = !!tenant && tenant.slug === host.tenantSlug
         && (tenant.status === 'trial' || tenant.status === 'active')

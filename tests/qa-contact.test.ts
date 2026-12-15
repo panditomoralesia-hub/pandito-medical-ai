@@ -657,8 +657,8 @@ describe('QA contacto: correo confirmado en docs, teléfono confirmado o pendien
       expect(doc, `${name}: sin 62 rutas`).not.toMatch(/62 rutas/);
       expect(doc, `${name}: sin cron 15 vigente`).not.toMatch(/cron (de|cada) 15 min/);
     }
-    expect(readme).toMatch(/74 rutas método\+ruta/);
-    expect(contract).toMatch(/74 rutas método\+ruta/);
+    expect(readme).toMatch(/75 rutas método\+ruta/);
+    expect(contract).toMatch(/75 rutas método\+ruta/);
     expect(contract).toContain('GET /api/ready');
     expectNear('CONTRACT', contract, CONTACT_EMAIL, [
       /editable en admin/i,
@@ -890,6 +890,6 @@ describe('QA contacto: teléfono autorizado, solo contacto visible', () => {
     expect(deadLinks, `Enlaces de contacto vacíos en otro tenant:\n${deadLinks.join('\n')}`).toEqual([]);
     // Frase condicional: sin teléfono/WhatsApp (otro tenant) no se afirma
     // contacto directo; con contacto, la automatización sigue correo/Messenger.
-    expect(publicApp).toMatch(/\{site\.phone \|\| site\.whatsapp \? 'El teléfono y WhatsApp son contacto directo con el consultorio; la' : 'La'\} confirmación y los recordatorios de tu cita llegan por correo o Messenger/);
+    expect(publicApp).toMatch(/\{site\.phone \|\| site\.whatsapp \? 'El teléfono y WhatsApp son contacto directo con el consultorio; la' : 'La'\} confirmación y los recordatorios de tu cita llegan por correo y por Messenger cuando ese canal está vinculado/);
   });
 });

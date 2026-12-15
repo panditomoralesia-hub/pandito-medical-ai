@@ -6,7 +6,7 @@ import {
   Moon, RefreshCw, ShieldCheck, Stethoscope, Sun, Users, Wallet, WifiOff, X, Bot,
 } from 'lucide-react';
 import { Alert, Badge, Button, Input, Label, Spinner } from '../components';
-import { apiDelete, apiGet, apiPost, ApiError, authApi, errMsg, type AuthUser } from '../lib/api';
+import { adminApi, apiDelete, apiGet, apiPost, ApiError, authApi, errMsg, type AuthUser } from '../lib/api';
 import type { Toast } from './ui';
 // Vistas con carga diferida: el login no descarga Agenda/FullCalendar ni
 // las demás vistas; cada chunk baja al entrar a su sección.
@@ -159,6 +159,9 @@ export default function AdminApp() {
     return NAV.some((n) => n.id === h) ? h : 'dashboard';
   });
   const [menuOpen, setMenuOpen] = useState(false);
+  // Cola humana: pacientes esperando persona (derivadas/pausadas sin
+  // atender). Solo conteo, sin PII; null = sin dato (no se inventa 0).
+  const [esperandoPersona, setEsperandoPersona] = useState<number | null>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
     let inicial: 'light' | 'dark' = window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     try {
@@ -561,6 +564,32 @@ export default function AdminApp() {
     return () => { vivo = false; };
   }, [user?.role]);
 
+  // Badge de cola humana fuera de Conversaciones: se consulta al entrar,
+  // al cambiar de sección (volver de atender actualiza el contador) y
+  // cada 30 s con la pestaña visible. Un fallo conserva el último dato
+  // conocido sin inventar; sin sesión o sin tenant (superadmin) no hay
+  // badge. El endpoint solo devuelve conteo/antigüedad, sin PII.
+  useEffect(() => {
+    if (!user) { setEsperandoPersona(null); return; }
+    let vivo = true;
+    const consultar = () => {
+      if (document.visibilityState !== 'visible') return;
+      adminApi.humanQueue<{ waitingCount?: number }>()
+        .then((r) => {
+          if (vivo && typeof r.waitingCount === 'number') setEsperandoPersona(r.waitingCount);
+        })
+        .catch(() => { /* sin dato nuevo: se conserva el último conocido */ });
+    };
+    consultar();
+    const timer = window.setInterval(consultar, 30_000);
+    document.addEventListener('visibilitychange', consultar);
+    return () => {
+      vivo = false;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', consultar);
+    };
+  }, [user, view]);
+
   // Conexión y ausencia: sin conexión se dice tal cual (lo visible
   // puede estar viejo y guardar puede fallar); al volver tras una
   // ausencia larga o recuperar conexión, las secciones que no se
@@ -823,8 +852,18 @@ export default function AdminApp() {
             style={activeView === n.id
               ? { background: 'var(--a-accent-soft)', color: 'var(--a-accent)', fontWeight: 700 }
               : { color: 'var(--a-muted)' }}
-            aria-current={activeView === n.id ? 'page' : undefined}>
+            aria-current={activeView === n.id ? 'page' : undefined}
+            aria-label={n.id === 'conversaciones' && esperandoPersona
+              ? `Conversaciones, ${esperandoPersona} esperando persona`
+              : undefined}>
             <n.icon className="size-5 shrink-0" />{n.label}
+            {n.id === 'conversaciones' && esperandoPersona !== null && esperandoPersona > 0 && (
+              <span className="ml-auto shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold"
+                style={{ background: '#b91c1c', color: '#fff' }}
+                title={`${esperandoPersona} paciente(s) esperando persona`}>
+                {esperandoPersona} esperando persona
+              </span>
+            )}
             {activeView === n.id && sucio && (
               <span className="ml-auto shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold"
                 style={{ background: 'var(--a-accent-soft)', color: 'var(--a-accent)' }}>Sin guardar</span>
@@ -876,8 +915,17 @@ export default function AdminApp() {
           className="min-w-0 flex-1 px-4 py-5 sm:px-7 sm:py-8">
           <div className="mb-5 flex items-center justify-between lg:hidden">
             <button type="button" ref={menuBtnRef} className="a-surface flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-4 py-2.5 font-semibold"
-              aria-expanded={menuOpen} aria-haspopup="dialog" aria-controls="menu-panel" onClick={() => setMenuOpen(true)}>
+              aria-expanded={menuOpen} aria-haspopup="dialog" aria-controls="menu-panel" onClick={() => setMenuOpen(true)}
+              aria-label={esperandoPersona
+                ? `Menú, ${esperandoPersona} paciente(s) esperando persona en Conversaciones`
+                : undefined}>
               <Menu className="size-5" /> Menú
+              {esperandoPersona !== null && esperandoPersona > 0 && (
+                <span className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold"
+                  style={{ background: '#b91c1c', color: '#fff' }}>
+                  {esperandoPersona} esperando persona
+                </span>
+              )}
             </button>
             <p className="font-serif text-lg">Ginecología Integral Gto</p>
             <button type="button" aria-label={theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'} className="a-surface grid size-11 cursor-pointer place-items-center rounded-full"

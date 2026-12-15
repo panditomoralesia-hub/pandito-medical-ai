@@ -125,7 +125,11 @@ export { detectAssistantGuardrail } from './guardrails';
 import { checkRateLimit } from '../lib/ratelimit';
 import { syncAppointment } from './google-calendar';
 import { enqueueNotification } from './notifications';
-import { notificationDedupeKey } from './templates';
+import {
+  buildAppointmentConfirmation,
+  hasInformalTu,
+  notificationDedupeKey,
+} from './templates';
 import {
   bookingUrl,
   errorName,
@@ -1433,12 +1437,13 @@ export function validateAssistantReply(
   const allowedTexts = [...(facts.allowedTexts ?? [])];
 
   if (facts.requireUsted) {
-    // Usted siempre: formas claras de tú no salen; el fallback
-    // contextual continúa el flujo en usted.
+    // Usted siempre: cualquier forma clara de tú (tú/tu/te/puedes/
+    // quieres/escríbenos/ayudarte…) no sale; el fallback contextual
+    // continúa el flujo en usted. Imperativos de tú al inicio de frase
+    // («llama al…», «acude a…») también cuentan.
     if (
-      /\b(tú|puedes|quieres|necesitas|llama|acude|respóndeme|respondeme)\b|\bte (ayudo|agendo|reviso|paso)\b|\btu (cita|chequeo|nombre|teléfono|telefono|correo|horario)\b/i.test(
-        reply,
-      )
+      hasInformalTu(reply) ||
+      /(^|[.!?¡¿\n]\s*)(llama|acude|ven|escribe|déjame|dejame)\b/i.test(reply)
     ) {
       reasons.add('trato_tu');
     }
@@ -2526,7 +2531,7 @@ async function resolveOwnAppointment(
 
 function formatAppointmentLocal(env: IntegrationEnv, startsAt: unknown): string {
   const date = new Date(String(startsAt));
-  if (Number.isNaN(date.getTime())) return 'tu próxima cita';
+  if (Number.isNaN(date.getTime())) return 'su próxima cita';
   return new Intl.DateTimeFormat('es-MX', {
     timeZone: tenantTimezone(env),
     weekday: 'long',
@@ -2536,6 +2541,78 @@ function formatAppointmentLocal(env: IntegrationEnv, startsAt: unknown): string 
     minute: '2-digit',
     hour12: true,
   }).format(date);
+}
+
+function formatAppointmentParts(
+  env: IntegrationEnv,
+  startsAt: unknown,
+): { date: string; time: string } {
+  const d = new Date(String(startsAt));
+  if (Number.isNaN(d.getTime())) return { date: '', time: '' };
+  const timeZone = tenantTimezone(env);
+  return {
+    date: new Intl.DateTimeFormat('es-MX', {
+      timeZone,
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    }).format(d),
+    time: new Intl.DateTimeFormat('es-MX', {
+      timeZone,
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    }).format(d),
+  };
+}
+
+/**
+ * Confirmación determinista (Punto 3) para la cita recién creada o
+ * reagendada: la arma el servidor con datos reales (doctora/dirección
+ * de la ficha, respaldo oferta principal) y requisitos exactos, en
+ * usted. No pasa por el modelo: ni mezcla tú/usted ni omite datos.
+ * El correo solo va enmascarado (buildAppointmentConfirmation).
+ */
+async function deterministicConfirmation(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  input: {
+    appointmentId: string;
+    patientName?: string | null;
+    serviceName?: string | null;
+    code?: string | null;
+    startsAt: unknown;
+    email?: string | null;
+    rescheduled?: boolean;
+  },
+): Promise<string> {
+  const row = await env.DB.prepare(
+    `SELECT d.full_name AS doctor_name, c.name AS clinic_name,
+            c.address AS clinic_address
+       FROM appointments a
+       LEFT JOIN doctors d ON d.id = a.doctor_id AND d.tenant_id = a.tenant_id
+       LEFT JOIN clinics c ON c.id = a.clinic_id AND c.tenant_id = a.tenant_id
+      WHERE a.id = ? AND a.tenant_id = ?`,
+  )
+    .bind(input.appointmentId, ctx.tenantId)
+    .first<Record<string, string | null>>()
+    .catch(() => null);
+  const offer = effectiveMainOffer(ctx.aiSettings);
+  const { date, time } = formatAppointmentParts(env, input.startsAt);
+  return buildAppointmentConfirmation({
+    patientName: input.patientName,
+    serviceName: input.serviceName || offer?.name,
+    doctorName: row?.doctor_name || offer?.doctor,
+    date,
+    time,
+    code: input.code,
+    address: row?.clinic_address || offer?.address,
+    clinicName: row?.clinic_name || ctx.clinicName,
+    email: input.email,
+    emailNote: Boolean(input.email),
+    rescheduled: input.rescheduled,
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -2836,6 +2913,8 @@ async function enqueueAppointmentNotices(
 interface ToolSideEffects {
   manageUrl?: string;
   appointmentCode?: string;
+  /** Confirmación determinista ya armada en servidor (Punto 3). */
+  confirmationText?: string;
   cancelledCode?: string;
   rescheduledCode?: string;
 }
@@ -4080,6 +4159,18 @@ async function executeToolInternal(
               sideEffects.manageUrl = manageUrl(env, ctx.tenantSlug, created.manageToken);
             }
             sideEffects.appointmentCode = created.appointment.code;
+            sideEffects.confirmationText = await deterministicConfirmation(
+              env,
+              ctx,
+              {
+                appointmentId: created.appointment.id,
+                patientName: fullName,
+                serviceName: created.appointment.serviceName,
+                code: created.appointment.code,
+                startsAt: created.appointment.startAt,
+                email: patientEmail,
+              },
+            );
           }
           return {
             created: true,
@@ -4093,9 +4184,7 @@ async function executeToolInternal(
             emailSaved: emailKnown,
             fullNameSaved: true,
             phoneSaved: true,
-            note: emailKnown
-              ? 'Confirma folio, fecha y hora local ordenados con emojis, di breve que la confirmación también le llega a su correo, y avisa los requisitos del estudio un requisito por línea: «Para tu estudio, por favor: 🚫🩸 No venir menstruando 🚫🧴 No lavado vaginal 🚫💑 No relaciones sexuales 48 horas antes 🚫💊 No crema ni óvulos vaginales». No repitas nombre completo, teléfono ni correo. El enlace para gestionar la cita se adjunta automáticamente; no lo inventes ni lo pidas. No pidas datos clínicos.'
-              : 'Confirma folio, fecha y hora local ordenados con emojis, y avisa los requisitos del estudio un requisito por línea: «Para tu estudio, por favor: 🚫🩸 No venir menstruando 🚫🧴 No lavado vaginal 🚫💑 No relaciones sexuales 48 horas antes 🚫💊 No crema ni óvulos vaginales». No repitas nombre completo ni teléfono. El enlace para gestionar la cita se adjunta automáticamente; no lo inventes ni lo pidas. No pidas datos clínicos.',
+            note: 'La confirmación determinista (paciente, servicio, doctora, fecha, hora, dirección, folio, correo enmascarado y requisitos exactos del estudio, en usted) ya la adjunta el servidor; no la reescribas ni repitas teléfono o correo completo. El enlace para gestionar la cita también se adjunta automáticamente; no lo inventes ni lo pidas. No pidas datos clínicos.',
           };
         } catch (err) {
           return {
@@ -4264,7 +4353,29 @@ async function executeToolInternal(
         // esperar al cron; demo/contradicción = test_logged.
         await dispatchDueAppointmentNotifications(env, ctx, String(appt.id));
         await syncAppointment(env, String(appt.id), 'update').catch(() => undefined);
-        if (sideEffects) sideEffects.rescheduledCode = String(appt.code);
+        if (sideEffects) {
+          sideEffects.rescheduledCode = String(appt.code);
+          sideEffects.confirmationText = await deterministicConfirmation(
+            env,
+            ctx,
+            {
+              appointmentId: String(appt.id),
+              patientName:
+                typeof appt.patient_name === 'string'
+                  ? appt.patient_name
+                  : null,
+              serviceName:
+                typeof service.name === 'string' ? service.name : null,
+              code: String(appt.code),
+              startsAt: updated.starts_at,
+              email:
+                typeof appt.patient_email === 'string'
+                  ? appt.patient_email
+                  : null,
+              rescheduled: true,
+            },
+          );
+        }
         return { rescheduled: true, code: appt.code, startAt: updated.starts_at, endAt: endsAt };
       }
       case 'transfer_to_human': {
@@ -4413,7 +4524,7 @@ function isCancelNegation(normalized: string): boolean {
 
 function isCancelConfirmation(normalized: string): boolean {
   if (isCancelNegation(normalized)) return false;
-  return /^\s*(si|claro|va|dale|ok|confirmo|confirmado|cancela|cancelala|si,? cancela|adelante|yes|cancel it)\b/.test(
+  return /^\s*(si|claro|va|dale|ok|confirmo|confirmado|cancela|cancele|cancelala|si,? cancela|si,? cancele|adelante|yes|cancel it)\b/.test(
     normalized,
   );
 }
@@ -4526,7 +4637,7 @@ function cancelConfirmReply(
   env: IntegrationEnv,
   appt: Record<string, unknown>,
 ): string {
-  return `Claro 😊 ¿Cancelo su cita?\n📅 ${formatAppointmentLocal(env, appt.starts_at)}\n🎟️ Folio: ${String(appt.code ?? '')}\nRespóndame «sí, cancela» o «no, no canceles».`;
+  return `Claro 😊 ¿Cancelo su cita?\n📅 ${formatAppointmentLocal(env, appt.starts_at)}\n🎟️ Folio: ${String(appt.code ?? '')}\nRespóndame «sí, cancele» o «no, no cancele».`;
 }
 
 interface ChatMessage {
@@ -4808,7 +4919,13 @@ export async function runAssistant(
       return `Listo 😊 Su cita quedó cancelada.\n🎟️ Folio: ${sideEffects.cancelledCode}\n¿Quiere reagendarla?`;
     }
     if (sideEffects.rescheduledCode) {
-      return `Listo 😊 Su cita quedó reagendada.\n🎟️ Folio: ${sideEffects.rescheduledCode}\n¿Necesita algo más?`;
+      return (
+        sideEffects.confirmationText ??
+        `Listo 😊 Su cita quedó reagendada.\n🎟️ Folio: ${sideEffects.rescheduledCode}\n¿Necesita algo más?`
+      );
+    }
+    if (sideEffects.confirmationText) {
+      return withManageLink(sideEffects.confirmationText);
     }
     return sideEffects.appointmentCode
       ? withManageLink(
@@ -4912,9 +5029,9 @@ export async function runAssistant(
             !/\b(cuanto cuesta|precio|liga|enlace|link|quien eres|como te llamas|tu nombre)\b/.test(
               normalizedUser,
             ),
-          requireUsted:
-            isInesCarranza(effectiveAssistantName(settings)) ||
-            /usted siempre/i.test(settings?.rules ?? ''),
+          // Usted siempre (Punto 3), sin depender del nombre ni de
+          // que las rules lo repitan.
+          requireUsted: true,
         });
         if (violations.length) {
           console.error(
@@ -5026,6 +5143,18 @@ export async function runAssistant(
                 });
           })(),
         });
+      }
+      // Confirmación determinista (Punto 3): cita creada/reagendada en
+      // esta ronda = respuesta final del servidor, sin otra vuelta del
+      // modelo que pueda mezclar tú/usted, omitir requisitos o repetir
+      // datos. El enlace de gestión se adjunta igual que siempre.
+      if (sideEffects.confirmationText) {
+        return {
+          reply: withManageLink(sideEffects.confirmationText),
+          status: 'ok',
+          toolsUsed,
+          transferredToHuman,
+        };
       }
     }
     return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed, transferredToHuman };

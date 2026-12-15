@@ -54,6 +54,126 @@ export interface DefaultTemplate {
   body: string;
 }
 
+/* ------------------------------------------------------------------ */
+/* Usted siempre + confirmación determinista (Punto 3, 2026-12-15)     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Requisitos exactos del estudio, un requisito por línea. Única fuente:
+ * confirmación Messenger/correo, reagendado y KB dicen lo mismo, sin
+ * que el modelo los reescriba ni omita alguno.
+ */
+export const STUDY_REQUIREMENTS_LINES: readonly string[] = [
+  '🚫🩸 No venir menstruando',
+  '🚫🧴 No lavado vaginal',
+  '🚫💑 No relaciones sexuales 48 horas antes',
+  '🚫💊 No crema ni óvulos vaginales',
+];
+
+export const STUDY_REQUIREMENTS_BLOCK = [
+  '📌 Requisitos para su estudio, por favor:',
+  ...STUDY_REQUIREMENTS_LINES,
+].join('\n');
+
+/** Correo enmascarado para mostrar: `a***@dominio.mx`; inválido = ''. */
+export function maskEmail(email: unknown): string {
+  if (typeof email !== 'string') return '';
+  const clean = email.trim().toLowerCase();
+  const match = clean.match(/^([^@\s]{1,64})@([^@\s]+\.[^@\s]+)$/);
+  if (!match) return '';
+  const [, local, domain] = match;
+  return `${local.charAt(0)}***@${domain}`;
+}
+
+const INFORMAL_TU_RE =
+  /\b(tú|tu|tus|te|ti|contigo|puedes|quieres|necesitas|tienes|eres|estás|vienes|escríbenos|escribenos|respóndeme|respondeme|llámanos|llamanos|déjanos|dejanos|ayudarte|agendarte|confirmarte|recordarte|avisarte|escribirte|llamarte|saludarte|atenderte|orientarte|pasarte)\b/i;
+
+/**
+ * ¿El texto trae trato de tú claro? Para plantillas se revisa el texto
+ * sin variables {{...}} ni URLs/correos: un valor insertado (nombre,
+ * servicio) no debe tumbar la plantilla, y el copy fijo sí debe salir
+ * en usted siempre. Una plantilla guardada en D1 con tú no se envía:
+ * el procesador cae a la default en usted (notifications.ts).
+ */
+export function hasInformalTu(text: string): boolean {
+  const stripped = String(text ?? '')
+    .replace(/\{\{[^{}]*\}\}/g, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/\S+@\S+/g, ' ');
+  return INFORMAL_TU_RE.test(stripped);
+}
+
+export interface AppointmentConfirmationInput {
+  patientName?: string | null;
+  serviceName?: string | null;
+  doctorName?: string | null;
+  date?: string | null;
+  time?: string | null;
+  code?: string | null;
+  /** Dirección completa; si falta, nombre del consultorio. */
+  address?: string | null;
+  clinicName?: string | null;
+  /** Correo completo: solo se muestra enmascarado. */
+  email?: string | null;
+  /** Ya enmascarado (buildVars); manda sobre `email`. */
+  emailMasked?: string | null;
+  /** «también le llega a su correo» (Messenger, no en el propio correo). */
+  emailNote?: boolean;
+  rescheduled?: boolean;
+  reminder?: boolean;
+}
+
+const cleanLine = (v: string | null | undefined): string =>
+  String(v ?? '').replace(/\s+/g, ' ').trim();
+
+/**
+ * Confirmación de cita determinista, clara y ordenada con emojis:
+ * paciente, servicio, doctora, fecha, hora, dirección, folio, correo
+ * enmascarado (si se muestra) y requisitos exactos. La arma el
+ * servidor con datos reales de la cita; el modelo no la redacta, así
+ * nunca mezcla tú/usted ni omite un requisito. Campos vacíos se
+ * omiten (el procesador bloquea antes si falta una variable clave).
+ */
+export function buildAppointmentConfirmation(
+  input: AppointmentConfirmationInput,
+): string {
+  const patient = cleanLine(input.patientName);
+  const service = cleanLine(input.serviceName);
+  const doctor = cleanLine(input.doctorName);
+  const date = cleanLine(input.date);
+  const time = cleanLine(input.time);
+  const code = cleanLine(input.code);
+  const address = cleanLine(input.address) || cleanLine(input.clinicName);
+  const masked = cleanLine(input.emailMasked) || maskEmail(input.email);
+  const lines: string[] = [
+    input.reminder
+      ? '⏰ ¡Hola! Le recordamos su cita 😊'
+      : input.rescheduled
+        ? '🔄 ¡Listo! Su cita quedó reagendada 😊'
+        : '✅ ¡Listo! Su cita quedó reservada 😊',
+    '',
+  ];
+  if (patient) lines.push(`👩 Paciente: ${patient}`);
+  if (service) lines.push(`🩺 Servicio: ${service}`);
+  if (doctor) lines.push(`👩‍⚕️ Doctora: ${doctor}`);
+  if (date) lines.push(`📅 Fecha: ${date}`);
+  if (time) lines.push(`🕐 Hora: ${time}`);
+  if (address) lines.push(`📍 Dirección: ${address}`);
+  if (code) lines.push(`🎟️ Folio: ${code}`);
+  if (masked) lines.push(`📧 Correo: ${masked}`);
+  lines.push('', STUDY_REQUIREMENTS_BLOCK, '');
+  if (input.emailNote && masked) {
+    lines.push('📩 Su confirmación también le llega a su correo.', '');
+  }
+  lines.push(
+    '💬 ¿Necesita cancelar o reagendar?',
+    'Escríbanos por Messenger y le ayudamos 😊',
+    '',
+    '¡Le esperamos! 🌸',
+  );
+  return lines.join('\n');
+}
+
 /**
  * Textos por defecto en español MX. Variables alineadas con el seed
  * ({{code}}, {{date}}, {{time}}, {{doctor_name}}...); el procesador de
@@ -84,82 +204,92 @@ export interface DefaultTemplate {
  * lo define cada consultorio. Solo variables administrativas que el
  * procesador siempre provee o respalda con texto genérico
  * (patient_name, service_name, doctor_name, clinic_name, date, time,
- * code; booking_url solo en lista de espera); sin variables
- * opcionales de contacto
- * (clinic_phone/clinic_email/clinic_address), que al faltar bloquearían
- * el aviso completo por `missing`.
+ * code; booking_url solo en lista de espera). clinic_address sí va:
+ * buildVars la respalda siempre (dirección o nombre del consultorio),
+ * así no bloquea por `missing`; clinic_phone/clinic_email no van.
  */
 export const DEFAULT_TEMPLATES: Record<string, DefaultTemplate> = {
+  // Usted siempre (Punto 3): ningún default trae tú/te. La confirmación
+  // que sale por correo/Messenger la arma buildAppointmentConfirmation
+  // en el procesador (misma forma + correo enmascarado si existe); esta
+  // plantilla es el espejo visible en el panel y valida variables.
   appointment_confirmation: {
-    subject: '✅ Tu cita quedó reservada · {{code}}',
+    subject: '✅ Su cita quedó reservada · {{code}}',
     body: [
-      '✅ ¡Listo, {{patient_name}}!',
-      'Tu cita quedó reservada 😊',
+      '✅ ¡Listo! Su cita quedó reservada 😊',
       '',
-      '🩺 {{service_name}}',
-      '👩‍⚕️ {{doctor_name}}',
-      '📅 {{date}}',
-      '🕐 {{time}}',
-      '📍 {{clinic_name}}',
+      '👩 Paciente: {{patient_name}}',
+      '🩺 Servicio: {{service_name}}',
+      '👩‍⚕️ Doctora: {{doctor_name}}',
+      '📅 Fecha: {{date}}',
+      '🕐 Hora: {{time}}',
+      '📍 Dirección: {{clinic_address}}',
       '🎟️ Folio: {{code}}',
       '',
-      '💬 ¿Necesitas cancelar o reagendar?',
-      'Escríbenos por Messenger y te ayudamos 😊',
+      STUDY_REQUIREMENTS_BLOCK,
       '',
-      '¡Te esperamos! 🌸',
+      '💬 ¿Necesita cancelar o reagendar?',
+      'Escríbanos por Messenger y le ayudamos 😊',
+      '',
+      '¡Le esperamos! 🌸',
     ].join('\n'),
   },
   appointment_reminder: {
-    subject: '⏰ Recordatorio de tu cita · {{code}}',
+    subject: '⏰ Recordatorio de su cita · {{code}}',
     body: [
       '⏰ ¡Hola, {{patient_name}}!',
-      'Te recordamos tu cita 😊',
+      'Le recordamos su cita 😊',
       '',
-      '🩺 {{service_name}}',
-      '👩‍⚕️ {{doctor_name}}',
-      '📅 {{date}}',
-      '🕐 {{time}}',
-      '📍 {{clinic_name}}',
+      '👩 Paciente: {{patient_name}}',
+      '🩺 Servicio: {{service_name}}',
+      '👩‍⚕️ Doctora: {{doctor_name}}',
+      '📅 Fecha: {{date}}',
+      '🕐 Hora: {{time}}',
+      '📍 Dirección: {{clinic_address}}',
       '🎟️ Folio: {{code}}',
       '',
-      '💬 ¿Necesitas cancelar o reagendar?',
-      'Escríbenos por Messenger y te ayudamos 😊',
+      STUDY_REQUIREMENTS_BLOCK,
       '',
-      '¡Te esperamos! 🌸',
+      '💬 ¿Necesita cancelar o reagendar?',
+      'Escríbanos por Messenger y le ayudamos 😊',
+      '',
+      '¡Le esperamos! 🌸',
     ].join('\n'),
   },
   appointment_cancelled: {
-    subject: '❌ Tu cita fue cancelada · {{code}}',
+    subject: '❌ Su cita fue cancelada · {{code}}',
     body: [
       '❌ Hola, {{patient_name}}.',
-      'Tu cita fue cancelada.',
+      'Su cita fue cancelada.',
       '',
-      '📅 {{date}}',
-      '🕐 {{time}}',
-      '📍 {{clinic_name}}',
+      '📅 Fecha: {{date}}',
+      '🕐 Hora: {{time}}',
+      '📍 Dirección: {{clinic_address}}',
       '🎟️ Folio: {{code}}',
       '',
-      '💬 Cuando quieras agendar otra,',
-      'escríbenos por Messenger 😊',
+      '💬 Cuando quiera agendar otra,',
+      'escríbanos por Messenger 😊',
     ].join('\n'),
   },
   appointment_rescheduled: {
-    subject: '🔄 Tu cita cambió de horario · {{code}}',
+    subject: '🔄 Su cita cambió de horario · {{code}}',
     body: [
-      '🔄 ¡Hola, {{patient_name}}!',
-      'Tu cita tiene un nuevo horario 😊',
+      '🔄 ¡Listo! Su cita quedó reagendada 😊',
       '',
-      '🩺 {{service_name}}',
-      '👩‍⚕️ {{doctor_name}}',
-      '📅 {{date}}',
-      '🕐 {{time}}',
-      '📍 {{clinic_name}}',
+      '👩 Paciente: {{patient_name}}',
+      '🩺 Servicio: {{service_name}}',
+      '👩‍⚕️ Doctora: {{doctor_name}}',
+      '📅 Fecha: {{date}}',
+      '🕐 Hora: {{time}}',
+      '📍 Dirección: {{clinic_address}}',
       '🎟️ Folio: {{code}}',
       '',
-      '💬 ¿Necesitas cancelar o reagendar?',
-      'Escríbenos por Messenger y te ayudamos 😊',
+      STUDY_REQUIREMENTS_BLOCK,
       '',
-      '¡Te esperamos! 🌸',
+      '💬 ¿Necesita cancelar o reagendar?',
+      'Escríbanos por Messenger y le ayudamos 😊',
+      '',
+      '¡Le esperamos! 🌸',
     ].join('\n'),
   },
   waitlist_available: {
@@ -171,7 +301,7 @@ export const DEFAULT_TEMPLATES: Record<string, DefaultTemplate> = {
       '🩺 {{service_name}}',
       '📍 {{clinic_name}}',
       '',
-      '🔗 Agenda aquí:',
+      '🔗 Agende aquí:',
       '{{booking_url}}',
     ].join('\n'),
   },

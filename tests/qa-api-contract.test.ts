@@ -125,6 +125,7 @@ const EXPECTED_WORKER_ROUTES = [
   'GET /api/admin/settings/:key',
   'PUT /api/admin/settings/:key',
   'GET /api/admin/conversations',
+  'GET /api/admin/conversations/human-queue',
   'GET /api/admin/conversations/:id/messages',
   'POST /api/admin/conversations/:id/mark-read',
   'POST /api/admin/conversations/:id/pause-ai',
@@ -205,12 +206,12 @@ function frontCalls(): { calls: string[]; raw: number; parsed: number } {
 
 describe('QA contrato front↔worker (método HTTP + ruta)', () => {
   it('el worker declara exactamente las rutas del contrato, con su método', () => {
-    // Set exacto de 74 rutas método+ruta (cierre 2026-12-07 + puente
+    // Set exacto de 75 rutas método+ruta (cierre 2026-12-07 + puente
     // Zapier, multi-calendario y setup admin 2026-12-14 + readiness
-    // ops, cuenta propia/picker y retención dry-run 2026-12-15): 45 admin + 7 pública +
+    // ops, cuenta propia/picker, retención dry-run y cola humana 2026-12-15): 46 admin + 7 pública +
     // 7 google + 10 auth +
     // 3 webhooks + health/ready.
-    expect(EXPECTED_WORKER_ROUTES).toHaveLength(74);
+    expect(EXPECTED_WORKER_ROUTES).toHaveLength(75);
     const bucket = (route: string) => {
       const path = route.split(' ')[1];
       if (path === '/api/health' || path === '/api/ready') return 'health';
@@ -222,7 +223,7 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       return acc;
     }, {});
     expect(counts).toEqual({
-      admin: 45, public: 7, google: 7, auth: 10, webhooks: 3, health: 2,
+      admin: 46, public: 7, google: 7, auth: 10, webhooks: 3, health: 2,
     });
     expect(workerRoutes()).toEqual(EXPECTED_WORKER_ROUTES);
   });

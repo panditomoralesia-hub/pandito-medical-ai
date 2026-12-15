@@ -198,12 +198,12 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
   it('hay rutas y llamadas que cruzar (sin falsos verdes por vacío)', () => {
     // Contrato cerrado 2026-12-07, +1 puente Zapier, +2 multi-calendario
     // y +2 setup admin 2026-12-14, +1 readiness y +5 cuenta propia/
-    // picker auth y retención dry-run 2026-12-15: 74 rutas método+path exactas
-    // (45 admin + 10 auth + 7 google + 7 public + 3 webhooks +
+    // picker auth, retención dry-run y cola humana 2026-12-15: 75 rutas método+path exactas
+    // (46 admin + 10 auth + 7 google + 7 public + 3 webhooks +
     // health/ready). Mismo set que tests/qa-api-contract.test.ts.
     // Una ruta nueva o borrada debe actualizar este conteo a propósito,
     // no colarse con un umbral flojo.
-    expect(backend.size).toBe(74);
+    expect(backend.size).toBe(75);
     expect(front.length).toBeGreaterThan(40);
   });
 

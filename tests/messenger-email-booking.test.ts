@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   executeTool,
+  runAssistant,
   extractCoverageFromText,
   extractEmailDeclinedFromText,
   extractEmailFromText,
@@ -45,7 +46,7 @@ class Stmt {
   }
   private rows(): Row[] {
     const stmt = this.db.prepare(this.sql);
-    if (/^\s*(SELECT|PRAGMA|WITH)\b/i.test(this.sql)) {
+    if (/^\s*(SELECT|PRAGMA|WITH)\b/i.test(this.sql) || /\bRETURNING\b/i.test(this.sql)) {
       return (stmt.all(...this.binds) as Row[]).map((r) => ({ ...r }));
     }
     stmt.run(...this.binds);
@@ -233,6 +234,91 @@ describe('correo de Messenger guardado en la cita', () => {
     expect(emailJobs.some((j) => j.status === 'sent')).toBe(true);
   });
 
+  it('confirmación determinista en usted con requisitos, sin segunda vuelta del modelo', async () => {
+    const db = new RealD1();
+    setupConversation(db, [
+      'Hola quiero agendar mi chequeo',
+      'María Fernanda Sintética López',
+      'mi teléfono es 477 123 4567',
+      'mi correo es paciente.sintetica@example.com',
+    ]);
+    const service = db.one(
+      `SELECT id, clinic_id, doctor_id FROM services
+        WHERE tenant_id='tenant-demo' AND is_active=1 ORDER BY sort_order LIMIT 1`,
+    );
+    let deepseekCalls = 0;
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (String(url).includes('api.deepseek.com')) {
+        deepseekCalls++;
+        return new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [
+                    {
+                      id: 'call-sint',
+                      type: 'function',
+                      function: {
+                        name: 'request_appointment',
+                        arguments: JSON.stringify({
+                          serviceId: service?.id,
+                          clinicId: service?.clinic_id,
+                          doctorId: service?.doctor_id,
+                          startAt: futureSlotIso(),
+                          patientName: 'María Fernanda Sintética López',
+                          consentConfirmed: true,
+                        }),
+                      },
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ id: 'sint' }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await runAssistant(
+      { ...makeEnv(db), DEEPSEEK_API_KEY: 'clave-prueba-local' },
+      {
+        tenantId: 'tenant-demo',
+        tenantSlug: 'demo',
+        conversationId: 'conv-1',
+        psid: PSID,
+        aiSettings: { enabled: true },
+      },
+      'Sí, agéndeme por favor, acepto el aviso de privacidad',
+      [
+        { role: 'assistant', content: 'Para agendar el miércoles 6 de enero a las 4:40 p. m. 📧 ¿Me deja su correo electrónico? Es obligatorio para enviarle su confirmación y recordatorios.' },
+        { role: 'user', content: 'mi correo es paciente.sintetica@example.com' },
+        { role: 'assistant', content: '¿Está de acuerdo con el aviso de privacidad para agendar el miércoles 6 de enero a las 4:40 p. m.?' },
+      ],
+    );
+    expect(result.status, result.reply + ' | ' + (result.detail ?? '') + ' | ' + result.toolsUsed.join(',')).toBe('ok');
+    expect(deepseekCalls).toBe(1);
+    expect(result.reply).toContain('✅ ¡Listo! Su cita quedó reservada 😊');
+    expect(result.reply).toContain('👩 Paciente: María Fernanda Sintética López');
+    expect(result.reply).toContain('🩺 Servicio:');
+    expect(result.reply).toContain('👩‍⚕️ Doctora:');
+    expect(result.reply).toContain('📅 Fecha:');
+    expect(result.reply).toContain('🕐 Hora: 4:40 p.m.');
+    expect(result.reply).toContain('📍 Dirección:');
+    expect(result.reply).toContain('🎟️ Folio: PM-');
+    expect(result.reply).toContain('📧 Correo: p***@example.com');
+    expect(result.reply).not.toContain('paciente.sintetica@example.com');
+    expect(result.reply).toContain('🚫🩸 No venir menstruando');
+    expect(result.reply).toContain('🚫🧴 No lavado vaginal');
+    expect(result.reply).toContain('🚫💑 No relaciones sexuales 48 horas antes');
+    expect(result.reply).toContain('🚫💊 No crema ni óvulos vaginales');
+    expect(result.reply).not.toMatch(/\b(tu|te|puedes|quieres)\b/i);
+  });
+
   it('sin correo («no tengo»): NO agenda, correo obligatorio a fuerzas', async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
       new Response('{}', { status: 200 }));
@@ -296,8 +382,8 @@ describe('correo de Messenger guardado en la cita', () => {
     expect(extractEmailDeclinedFromText('mi correo es a@b.com')).toBe(false);
     // El aviso de requisitos pasa el validador de salida.
     const aviso =
-      '✅ ¡Listo! Tu cita quedó reservada 😊\nPara tu estudio, por favor:\n🚫🩸 No venir menstruando\n🚫🧴 No lavado vaginal\n🚫💑 No relaciones sexuales 48 horas antes\n🚫💊 No crema ni óvulos vaginales';
-    expect(validateAssistantReply(aviso, null, { appointmentActionConfirmed: true })).toEqual([]);
+      '✅ ¡Listo! Su cita quedó reservada 😊\n📌 Requisitos para su estudio, por favor:\n🚫🩸 No venir menstruando\n🚫🧴 No lavado vaginal\n🚫💑 No relaciones sexuales 48 horas antes\n🚫💊 No crema ni óvulos vaginales';
+    expect(validateAssistantReply(aviso, null, { appointmentActionConfirmed: true, requireUsted: true })).toEqual([]);
   });
 
   it('correo inválido en el chat: tampoco agenda', async () => {

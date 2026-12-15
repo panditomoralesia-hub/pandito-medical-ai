@@ -89,7 +89,7 @@ y las citas de la plataforma se copian al calendario destino
   candado (ver «Estado de integraciones» abajo y
   `docs/INTEGRATIONS-SETUP.md`); sin credenciales cada adaptador se apaga
   honesto (`test_logged`/`not_configured`), sin fingir envío.
-- **API:** set exacto de **74 rutas método+ruta** (45 admin + 10 auth +
+- **API:** set exacto de **75 rutas método+ruta** (46 admin + 10 auth +
   7 pública + 7 Google + 3 webhooks Messenger/Zapier + `GET /api/health` y
   `GET /api/ready`), incluido
   `POST /api/admin/conversations/:id/mark-read`; el set completo y su

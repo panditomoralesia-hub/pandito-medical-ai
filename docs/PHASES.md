@@ -28,7 +28,7 @@ Gto (app de Meta en revisión), **Resend activo** (dominio
 `avisos@citas.recepcionmedica.com`) y **Google Calendar conectado**
 (bloquean «Dra.Blanca Carranza» y «GINECOLOGIA INTEGRAL»; OAuth en
 Prueba, refresh puede expirar ~2026-12-22). Cron: `*/5` en
-`wrangler.jsonc`; en vivo sigue `*/15` hasta desplegar. API: **74 rutas
+`wrangler.jsonc`; en vivo sigue `*/15` hasta desplegar. API: **75 rutas
 método+ruta**. La **automatización es solo Messenger + Resend** (nada de
 WhatsApp Cloud API). Sin cumplimiento normativo declarado ni cobros
 reales; Workers Paid no autorizado.
@@ -46,7 +46,7 @@ reales; Workers Paid no autorizado.
 | PWA (manifest + service worker v6) | Hecho (candado) | **Service worker v6**; iconos en `public/icons/`; sin push. Verificar versión servida tras cada deploy |
 | Seed demo | Hecho | Idempotente (`INSERT OR IGNORE` + upserts guardados), **tombstone de foto corregido (re-seed no resucita la foto quitada)**, FK limpias; datos del primer consultorio reales en tenant demo etiquetado (`is_demo`), resto ficticio etiquetado; usuarios demo a cambiar/eliminar antes de cualquier uso real |
 | Correo Resend (confirmación/recordatorios) | **Activo (candado)** | **Cuenta Resend abierta a nombre de Pandito**, dominio `citas.recepcionmedica.com` verificado, clave como secreto y remitente `avisos@citas.recepcionmedica.com`; confirmación/cancelación probadas, recordatorios 24 h/2 h. `reply_to` no se usa y el correo de contacto solo va en cuerpo/contacto, nunca remitente ni `reply_to`; ver Fase 2 |
-| Mark-read / validaciones de settings | Hecho (candado) | Sí existe `POST /api/admin/conversations/:id/mark-read`, **idempotente y tenant-scoped**; la UI **no** lo llama y limpia el no leído por `GET /api/admin/conversations/:id/messages` (**excepción documentada**). API: set exacto de **74 rutas método+ruta** en `CONTRACT.md` y `tests/qa-api-contract.test.ts`, incluidos `GET /api/health` y `GET /api/ready` |
+| Mark-read / validaciones de settings | Hecho (candado) | Sí existe `POST /api/admin/conversations/:id/mark-read`, **idempotente y tenant-scoped**; la UI **no** lo llama y limpia el no leído por `GET /api/admin/conversations/:id/messages` (**excepción documentada**). API: set exacto de **75 rutas método+ruta** en `CONTRACT.md` y `tests/qa-api-contract.test.ts`, incluidos `GET /api/health` y `GET /api/ready` |
 | Turnstile en reserva pública | Llaves cargadas (candado) | `configured` exige **ambas** llaves tras recortar, techo `configured_not_verified`, también en demo: es la **única excepción al freno demo**. Hoy ambas están cargadas; falta evidencia de reserva completa superada con Turnstile. Fuera de demo sin ambas llaves, la escritura pública es 503 fail-closed |
 | MFA (TOTP) | **No expuesto** | Existe la librería TOTP y las columnas `mfa_secret`/`mfa_enabled`, pero **no hay endpoints de enrolamiento/verificación ni paso MFA en el login** (fail-closed: `mfa_enabled=1` recibe 403 `mfa_not_available`); no prometer MFA hasta completar ese flujo (ver `docs/SECURITY-PRIVACY.md`) |
 

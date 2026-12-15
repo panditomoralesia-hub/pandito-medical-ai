@@ -28,7 +28,7 @@ Español MX en UI y mensajes. Sin expedientes ni diagnósticos.
   D1 fuente de verdad; OAuth en Prueba (refresh puede expirar
   ~2026-12-22).
 - Cron: `*/5` en `wrangler.jsonc`; en vivo sigue `*/15` hasta desplegar
-  esa configuración. API: **74 rutas método+ruta** (ver § API), incluidos
+  esa configuración. API: **75 rutas método+ruta** (ver § API), incluidos
   `GET /api/health` y `GET /api/ready`.
 - GitHub: repo privado `panditomoralesia-hub/pandito-medical-ai`. Cualquier
   conteo de archivos/tests caduca si el árbol cambia: la evidencia vigente
@@ -409,7 +409,7 @@ Montaje en `worker/index.ts`: cabeceras `no-store`/`nosniff` en toda
 Google); 404 JSON en `/api/*` sin ruta; fallback SPA solo GET/HEAD fuera de
 `/api`.
 
-**Set exacto: 74 rutas método+ruta** (45 admin + 10 auth + 7 pública + 7 Google + 3 webhooks + health/ready) (ni falta ni sobra; los `app.all` de
+**Set exacto: 75 rutas método+ruta** (46 admin + 10 auth + 7 pública + 7 Google + 3 webhooks + health/ready) (ni falta ni sobra; los `app.all` de
 404 `/api/*` y fallback SPA no son rutas API declaradas). Agregar, quitar
 o cambiar el método de una ruta exige actualizar este set y
 `tests/qa-api-contract.test.ts` en el mismo cambio; fijar el set en código
@@ -429,7 +429,7 @@ y tests **no** afirma suite/build finales verdes sobre el árbol congelado
   `DELETE /api/auth/sessions/:id`, `GET /api/auth/tenants` (picker, solo
   superadmin), `GET /api/auth/setup-admin`, `POST /api/auth/setup-admin`
   (setup único, inerte sin secreto o con usuario real).
-- Admin (44): `GET /api/admin/dashboard`, `GET /api/admin/meta`,
+- Admin (46): `GET /api/admin/dashboard`, `GET /api/admin/meta`,
   `GET /api/admin/appointments`, `POST /api/admin/appointments`,
   `PATCH /api/admin/appointments/:id`,
   `POST /api/admin/appointments/:id/cancel`, `GET /api/admin/waitlist`,
@@ -444,6 +444,7 @@ y tests **no** afirma suite/build finales verdes sobre el árbol congelado
   `POST /api/admin/payments`, `GET /api/admin/finance/summary`,
   `GET /api/admin/settings/:key`, `PUT /api/admin/settings/:key`,
   `GET /api/admin/conversations`,
+  `GET /api/admin/conversations/human-queue`,
   `GET /api/admin/conversations/:id/messages`,
   `POST /api/admin/conversations/:id/mark-read`,
   `POST /api/admin/conversations/:id/pause-ai`,
@@ -456,7 +457,8 @@ y tests **no** afirma suite/build finales verdes sobre el árbol congelado
   `GET /api/admin/notification-logs`, `GET /api/admin/ai-settings`,
   `PUT /api/admin/ai-settings`, `GET /api/admin/knowledge-base`,
   `POST /api/admin/knowledge-base`,
-  `DELETE /api/admin/knowledge-base/:id`.
+  `DELETE /api/admin/knowledge-base/:id`,
+  `GET /api/admin/retention/dry-run`.
 - Google espejo opcional (7): `GET /api/admin/google/status`,
   `GET /api/admin/google/calendars`, `POST /api/admin/google/calendars`,
   `POST /api/admin/google/connect`, `GET /api/admin/google/callback`,
@@ -744,8 +746,20 @@ lectura: no repara ni borra la fila contaminada en DB.
   `invalid_doctor_photo_url`. Guardar `''` es quitar la foto (la página
   muestra iniciales). Guardar el campo tampoco sube ni publica archivo
   alguno: solo guarda la ruta/URL (sin subida a R2 hoy).
-- `GET /conversations`; `GET /conversations/:id/messages`;
+- `GET /conversations`; `GET /conversations/human-queue`;
+  `GET /conversations/:id/messages`;
   `POST /conversations/:id/mark-read`.
+  **Cola humana:** «esperando persona» = `status='pending'` (derivada,
+  emergencia o pausa manual) o pausada con mensajes sin leer, nunca
+  cerrada; la lista ordena esas primero (la que más lleva esperando
+  arriba, `waiting_since` = último entrante) y `human-queue` devuelve
+  solo `{waitingCount, oldestWaitingSince}` sin PII para el badge del
+  panel fuera de Conversaciones. Responder como persona (`reply`)
+  pausa a Inés en ese hilo antes de enviar y limpia el pendiente solo
+  si el canal confirma/acepta; si falla, sigue esperando persona.
+  «Ya atendí · devolver a Inés» (`resume-ai`) reactiva solo ese hilo y
+  limpia el pendiente: Inés retoma recepción, no diagnostica. Un
+  entrante nuevo con Inés pausada vuelve a poner el hilo en `pending`.
   **Mark-read, dos gestos equivalentes:** sí existe el endpoint separado
   `POST /api/admin/conversations/:id/mark-read` (sin cuerpo;
   **idempotente** y **tenant-scoped**: resta solo el `unread_count`

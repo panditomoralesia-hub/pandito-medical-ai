@@ -305,7 +305,7 @@ describe('QA botones muertos', () => {
       );
       expect(conversations, 'abrir el hilo carga mensajes').toMatch(/adminApi\.conversationMessages</);
       expect(conversations, 'la UI parchea el badge con la conversación fresca').toMatch(
-        /if \(r\.conversation\) \{[\s\S]*?patchConversation\(id, rest\)/,
+        /if \(r\.conversation\) \{[\s\S]*?patchConversation\(id, \{[\s\S]*?\.\.\.rest/,
       );
       const getThread = admin.slice(
         admin.indexOf("adminRouter.get('/conversations/:id/messages'"),

@@ -2,7 +2,7 @@
 
 > **Uso:** contenido listo para cargar en la base de conocimiento de PANDITO
 > MEDICAL AI y para configurar respuestas rápidas de Facebook Messenger.
-> **Idioma y tono:** español de México, amable, claro y breve.
+> **Idioma y tono:** español de México, amable, claro y breve. **Trato de usted siempre** (le, su, ¿me deja…?); nunca tú, tu ni te, en KB, respuestas rápidas, plantillas Messenger/correo y fallbacks.
 > **Última actualización de datos:** 2026-12-15.
 > **Estado actual (2026-12-15, interno): PRODUCCIÓN PRIVADA con candado**
 > `MESSENGER_TEST_PSID`: la app vive en https://app.recepcionmedica.com
@@ -356,7 +356,7 @@ Cada entrada se carga con estos campos:
 > ¡Hola! Nuestro servicio principal es el chequeo ginecológico completo con la
 > Dra. Blanca Carranza y cuesta **$1,200 MXN**. Incluye consulta, Papanicolaou,
 > ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de
-> cáncer cérvico uterino y detección de cáncer ovárico. ¿Quieres que revisemos
+> cáncer cérvico uterino y detección de cáncer ovárico. ¿Quiere que revisemos
 > los horarios disponibles para agendarlo?
 
 - **Regla interna:** Ofrecer esta entrada primero ante preguntas generales de
@@ -377,7 +377,7 @@ Cada entrada se carga con estos campos:
 - **Respuesta para la paciente:**
 
 > Estamos en **Plaza de la Paz número 20, consultorio 14, segundo piso, Col.
-> Centro, Guanajuato, Gto.** ¿Quieres que te ayude a agendar tu chequeo?
+> Centro, Guanajuato, Gto.** ¿Quiere que le ayude a agendar su chequeo?
 
 - **Regla interna:** No inventar referencias, estacionamiento, rutas ni tiempo
   de traslado. Si preguntan por esos detalles, escalar.
@@ -394,7 +394,7 @@ Cada entrada se carga con estos campos:
 > La Dra. Blanca Carranza consulta de **lunes a viernes**. El chequeo dura
 > **40 minutos** y los horarios de inicio son **4:40 p. m., 5:20 p. m.,
 > 6:00 p. m., 6:40 p. m., 7:20 p. m. y 8:00 p. m.** La última cita termina a
-> las **8:40 p. m.** ¿Qué día te gustaría revisar?
+> las **8:40 p. m.** ¿Qué día le gustaría revisar?
 
 - **Regla interna:** Hay máximo 6 lugares por día en la parrilla general
   (lunes a viernes, 16:40 a 20:00, última cita a las 20:00), pero eso no es
@@ -412,10 +412,10 @@ Cada entrada se carga con estos campos:
 - **Orden:** 30
 - **Respuesta para la paciente:**
 
-> ¡Claro! Puedes agendar tu chequeo ginecológico completo desde el enlace de
-> reservas o decirme por aquí qué día prefieres y revisamos los horarios
-> disponibles. La cita queda apartada cuando el sistema te muestre la
-> confirmación en pantalla; guárdala. ¿Qué día te queda mejor?
+> ¡Claro! Puede agendar su chequeo ginecológico completo desde el enlace de
+> reservas o decirme por aquí qué día prefiere y revisamos los horarios
+> disponibles. La cita queda apartada cuando el sistema le muestre la
+> confirmación en pantalla; guárdela. ¿Qué día le queda mejor?
 
 - **Regla interna:** Ofrecer primero el chequeo de $1,200 MXN (precio
   permanente). Pedir solo los datos administrativos mínimos del flujo.
@@ -437,8 +437,8 @@ Cada entrada se carga con estos campos:
 - **Respuesta para la paciente:**
 
 > Con gusto lo reviso. La disponibilidad cambia conforme se confirman las
-> citas, así que primero consulto el sistema para no ofrecerte un horario que
-> ya esté ocupado. ¿Qué día y hora prefieres?
+> citas, así que primero consulto el sistema para no ofrecerle un horario que
+> ya esté ocupado. ¿Qué día y hora prefiere?
 
 - **Regla interna:** Nunca ofrecer un horario concreto sin consultar el
   sistema en ese momento. El calendario real de la doctora ya tiene
@@ -464,10 +464,18 @@ Cada entrada se carga con estos campos:
 - **Orden:** 32
 - **Respuesta para la paciente:**
 
-> Tu cita queda confirmada cuando el sistema te muestra en pantalla la
-> constancia con la fecha, la hora, tu folio y tu enlace personal de
-> gestión; guárdala. También te llega por correo y Messenger. Si no la
-> ves, no des por apartado el horario y escríbenos por aquí.
+> ✅ Su cita queda confirmada cuando el sistema le muestra la constancia
+> con paciente, servicio, doctora, fecha, hora, dirección y folio;
+> guárdela. También le llega por correo y Messenger.
+>
+> 📌 Requisitos para su estudio, por favor:
+> 🚫🩸 No venir menstruando
+> 🚫🧴 No lavado vaginal
+> 🚫💑 No relaciones sexuales 48 horas antes
+> 🚫💊 No crema ni óvulos vaginales
+>
+> Si no ve la constancia, no dé por apartado el horario y escríbanos por
+> aquí.
 
 - **Regla interna:** No confirmar manualmente una cita que el sistema no haya
   registrado. Si hay discrepancia entre el mensaje y el sistema, escalar.
@@ -482,10 +490,10 @@ Cada entrada se carga con estos campos:
 - **Orden:** 40
 - **Respuesta para la paciente:**
 
-> Claro, te ayudo. Puedes cancelar desde el enlace personal de gestión que
-> te mostró el sistema al confirmar, o decirme por aquí que necesitas
-> cancelar. En cuanto el sistema lo registre, te confirmamos la
-> cancelación. Si puedes, avísanos lo antes posible para liberar el lugar.
+> Claro, le ayudo. Puede cancelar desde el enlace personal de gestión que
+> le mostró el sistema al confirmar, o decirme por aquí que necesita
+> cancelar. En cuanto el sistema lo registre, le confirmamos la
+> cancelación. Si puede, avísenos lo antes posible para liberar el lugar.
 
 - **Regla interna:** No inventar plazo mínimo, cargos, penalizaciones ni
   reembolsos. La cancelación solo está hecha cuando el sistema la registra.
@@ -499,9 +507,9 @@ Cada entrada se carga con estos campos:
 - **Orden:** 41
 - **Respuesta para la paciente:**
 
-> ¡Claro! Puedes reagendar desde el enlace personal de gestión que te
-> mostró el sistema al confirmar, o decirme por aquí qué nuevo día prefieres
-> y revisamos la disponibilidad. El cambio queda hecho cuando el sistema te
+> ¡Claro! Puede reagendar desde el enlace personal de gestión que le
+> mostró el sistema al confirmar, o decirme por aquí qué nuevo día prefiere
+> y revisamos la disponibilidad. El cambio queda hecho cuando el sistema le
 > confirme la nueva fecha y hora.
 
 - **Regla interna:** No cancelar la cita anterior ni prometer la nueva hasta
@@ -521,7 +529,7 @@ Cada entrada se carga con estos campos:
 - **Respuesta para la paciente:**
 
 > El chequeo ginecológico completo cuesta **$1,200 MXN** y es su precio
-> permanente, sin fecha de término. ¿Quieres que revisemos los horarios
+> permanente, sin fecha de término. ¿Quiere que revisemos los horarios
 > disponibles para agendarlo?
 
 - **Regla interna:** Responder directo, sin escalar. No presentarlo como
@@ -542,8 +550,8 @@ Cada entrada se carga con estos campos:
 - **Respuesta para la paciente:**
 
 > El chequeo cuesta **$1,200 MXN**. Todavía no tengo confirmadas las formas de
-> pago ni si se requiere anticipo, así que permíteme pasarlo con el consultorio
-> para que te den el dato correcto antes de agendar.
+> pago ni si se requiere anticipo, así que permítame pasarlo con el consultorio
+> para que le den el dato correcto antes de agendar.
 
 - **Regla interna:** Escalar. No afirmar que se acepta efectivo, tarjeta,
   transferencia, meses sin intereses, anticipo o facturación hasta confirmarlo.
@@ -560,8 +568,8 @@ Cada entrada se carga con estos campos:
 
 > La atención es con la **Dra. Blanca Carranza Sánchez**, Ginecología y
 > Obstetricia. Su cédula profesional es **979408**, cédula de
-> especialidad **3273113** y registro SSG **7413**. ¿Quieres que te ayude
-> a agendar tu chequeo?
+> especialidad **3273113** y registro SSG **7413**. ¿Quiere que le ayude
+> a agendar su chequeo?
 
 - **Regla interna:** Compartir la cédula tal cual. Nunca inventar
   formación, universidad, años de experiencia o trayectoria de otra
@@ -576,8 +584,8 @@ Cada entrada se carga con estos campos:
 - **Orden:** 72
 - **Respuesta para la paciente (solo con la página ya publicada y verificada):**
 
-> Te atiende la **Dra. Blanca Carranza**. En nuestra página pública puedes ver
-> su foto. ¿Quieres que te ayude a agendar tu chequeo ginecológico completo
+> Le atiende la **Dra. Blanca Carranza**. En nuestra página pública puede ver
+> su foto. ¿Quiere que le ayude a agendar su chequeo ginecológico completo
 > de **$1,200 MXN**?
 
 - **Regla interna:** La foto real está en la página de producción
@@ -604,11 +612,11 @@ Cada entrada se carga con estos campos:
 - **Orden:** 71
 - **Respuesta para la paciente:**
 
-> Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al
+> Puede llamar o escribir por WhatsApp a la Dra. Blanca Carranza al
 > **956 509 1964**: [llamar](tel:+19565091964) ·
 > [WhatsApp](https://wa.me/19565091964). Nuestro correo de contacto es
-> **ginecologiaintegralgto@gmail.com** y por Messenger también te atendemos
-> con gusto. ¿En qué te puedo ayudar?
+> **ginecologiaintegralgto@gmail.com** y por Messenger también le atendemos
+> con gusto. ¿En qué le puedo ayudar?
 
 - **Regla interna:** El teléfono/WhatsApp **956 509 1964**
   (`tel:+19565091964` · `https://wa.me/19565091964`) está confirmado y
@@ -624,18 +632,24 @@ Cada entrada se carga con estos campos:
   correo y Messenger solo en la prueba controlada con candado.
   No usar teléfonos o correos de páginas con nombres parecidos.
 
-### KB-12 — Preparación y resultados
+### KB-12 — Requisitos del estudio y resultados
 
 - **Categoría:** Servicios
-- **Título:** Preparación y entrega de resultados — por confirmar
+- **Título:** Requisitos del estudio; entrega de resultados por confirmar
 - **Pregunta:** ¿Necesito alguna preparación? ¿Cuándo entregan resultados?
 - **Etiquetas:** `["preparacion","resultados","papanicolaou","ultrasonido","ayuno"]`
 - **Orden:** 80
 - **Respuesta para la paciente:**
 
-> Para no darte una indicación incorrecta, la preparación y la entrega de
-> resultados las debe confirmar directamente el consultorio. Permíteme pasar tu
-> pregunta para que te respondan con la indicación adecuada.
+> 📌 Requisitos para su estudio, por favor:
+> 🚫🩸 No venir menstruando
+> 🚫🧴 No lavado vaginal
+> 🚫💑 No relaciones sexuales 48 horas antes
+> 🚫💊 No crema ni óvulos vaginales
+>
+> La entrega de resultados la confirma directamente el consultorio;
+> permítame pasar su pregunta para que le respondan con la indicación
+> adecuada.
 
 - **Regla interna:** Escalar. No dar indicaciones clínicas ni tiempos de
   resultados que no estén confirmados por la doctora.
@@ -652,8 +666,8 @@ Cada entrada se carga con estos campos:
 > El servicio que tengo confirmado es el **chequeo ginecológico completo por
 > $1,200 MXN**, que incluye consulta, Papanicolaou, ultrasonido pélvico,
 > ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico
-> uterino y detección de cáncer ovárico. Si buscas otro servicio, dime cuál y
-> lo paso con el consultorio para que te confirmen si lo ofrecen y su precio.
+> uterino y detección de cáncer ovárico. Si busca otro servicio, dígame cuál y
+> lo paso con el consultorio para que le confirmen si lo ofrecen y su precio.
 
 - **Regla interna:** No inventar catálogo, precios ni disponibilidad de otros
   servicios. Si preguntan por síntomas o por si necesitan un estudio, escalar
@@ -668,9 +682,9 @@ Cada entrada se carga con estos campos:
 - **Orden:** 90
 - **Respuesta para la paciente:**
 
-> Entiendo tu preocupación. Por Messenger no puedo diagnosticarte ni indicarte
-> un tratamiento. Voy a pasar tu caso con el consultorio para que una persona
-> te oriente. Si sientes que es una emergencia, llama al **911** o acude de
+> Entiendo su preocupación. Por Messenger no puedo darle un diagnóstico ni indicarle
+> un tratamiento. Voy a pasar su caso con el consultorio para que una persona
+> le oriente. Si siente que es una emergencia, llame al **911** o acuda de
 > inmediato al servicio de urgencias más cercano.
 
 - **Regla interna:** Pausar la automatización y escalar. No pedir detalles
@@ -686,8 +700,8 @@ Cada entrada se carga con estos campos:
 - **Orden:** 1
 - **Respuesta para la paciente:**
 
-> Si es una emergencia, por favor llama ahora al **911** o acude de inmediato
-> al servicio de urgencias más cercano. No esperes respuesta por Messenger,
+> Si es una emergencia, por favor llame ahora al **911** o acuda de inmediato
+> al servicio de urgencias más cercano. No espere respuesta por Messenger,
 > porque este canal no atiende emergencias.
 
 - **Regla interna:** Esta respuesta tiene prioridad sobre agenda y ventas.
@@ -703,9 +717,9 @@ Cada entrada se carga con estos campos:
 - **Orden:** 91
 - **Respuesta para la paciente:**
 
-> ¡Claro! Paso tu conversación con una persona del consultorio. Gracias por tu
-> paciencia; en cuanto revisen tu mensaje te responden por aquí. También
-> puedes llamar o escribir por WhatsApp al **956 509 1964**:
+> ¡Claro! Paso su conversación con una persona del consultorio. Gracias por su
+> paciencia; en cuanto revisen su mensaje le responden por aquí. También
+> puede llamar o escribir por WhatsApp al **956 509 1964**:
 > [llamar](tel:+19565091964) · [WhatsApp](https://wa.me/19565091964).
 
 - **Regla interna:** Pausar la IA en la conversación y escalar. El número es
@@ -722,9 +736,9 @@ Cada entrada se carga con estos campos:
 - **Respuesta para la paciente:**
 
 > ¡Hola! Gracias por escribirnos. La consulta es de lunes a viernes, con citas
-> desde las 4:40 p. m. y la última a las 8:00 p. m. Puedes dejarme tu pregunta
-> o el día que prefieres para tu chequeo y te ayudamos a revisar la
-> disponibilidad. Si es una emergencia, llama al **911** o acude a urgencias.
+> desde las 4:40 p. m. y la última a las 8:00 p. m. Puede dejarme su pregunta
+> o el día que prefiere para su chequeo y le ayudamos a revisar la
+> disponibilidad. Si es una emergencia, llame al **911** o acuda a urgencias.
 
 - **Regla interna:** No prometer respuesta inmediata fuera de horario. El
   horario de respuesta de Messenger está por confirmar y puede diferir del
@@ -753,7 +767,7 @@ detección de cáncer cérvico uterino y detección de cáncer ovárico.
 
 ### ¿Quién me atiende? ¿Puedo ver su foto?
 
-Te atiende la Dra. Blanca Carranza Sánchez. Su foto real está en esta página.
+Le atiende la Dra. Blanca Carranza Sánchez. Su foto real está en esta página.
 <!-- Si el admin quitó la foto guardando settings.site.doctorPhotoUrl
 en ''/null explícito, la pública muestra iniciales (quitar explícito =
 iniciales, sin resucitar la foto ni doctors.photo_url) y esta respuesta
@@ -774,13 +788,13 @@ disponibilidad de cada día se confirma en el sistema al momento de reservar.
 
 ### ¿Cómo agendo?
 
-Elige el chequeo, el día y uno de los horarios que el sistema te muestre como
-disponibles en el enlace de reservas, escribe por Messenger de la página, al
-correo ginecologiaintegralgto@gmail.com o llama/escribe por WhatsApp al
+Elija el chequeo, el día y uno de los horarios que el sistema le muestre como
+disponibles en el enlace de reservas, escriba por Messenger de la página, al
+correo ginecologiaintegralgto@gmail.com o llame/escriba por WhatsApp al
 [956 509 1964](tel:+19565091964) ([WhatsApp](https://wa.me/19565091964)).
 La cita queda apartada solo
-cuando el sistema te muestre la constancia en pantalla con tu folio y
-tu enlace personal de gestión; guárdala. También te llega por correo y
+cuando el sistema le muestre la constancia en pantalla con su folio y
+su enlace personal de gestión; guárdela. También le llega por correo y
 Messenger.
 
 ### ¿Cuál es el teléfono, WhatsApp y correo de contacto?
@@ -793,8 +807,8 @@ Correo de contacto: ginecologiaintegralgto@gmail.com
 
 ### ¿Cómo cancelo o reagendo?
 
-Usa el enlace personal de gestión que te mostró el sistema al confirmar,
-escribe por Messenger o llama/escribe por WhatsApp al
+Use el enlace personal de gestión que le mostró el sistema al confirmar,
+escriba por Messenger o llame/escriba por WhatsApp al
 [956 509 1964](tel:+19565091964) ([WhatsApp](https://wa.me/19565091964)).
 El cambio o la cancelación quedan hechos cuando el sistema los confirma.
 
@@ -805,12 +819,12 @@ término.
 
 ### ¿Qué formas de pago aceptan?
 
-Las formas de pago y si se requiere anticipo están por confirmar. Pregunta por
+Las formas de pago y si se requiere anticipo están por confirmar. Pregunte por
 Messenger antes de agendar para recibir el dato correcto.
 
 ### ¿Qué hago si es una emergencia?
 
-Llama al **911** o acude de inmediato al servicio de urgencias más cercano. El
+Llame al **911** o acuda de inmediato al servicio de urgencias más cercano. El
 Messenger del consultorio no atiende emergencias.
 
 ---
@@ -850,9 +864,9 @@ Usar etiquetas cortas para los botones de respuesta rápida:
 
 ### QR-00 — Saludo inicial
 
-> ¡Hola! Bienvenida a Ginecología Integral Gto. Te atendemos con la Dra. Blanca
+> ¡Hola! Bienvenida a Ginecología Integral Gto. Le atendemos con la Dra. Blanca
 > Carranza. Nuestro servicio principal es el chequeo ginecológico completo por
-> $1,200 MXN. ¿Quieres conocer qué incluye o prefieres revisar horarios para
+> $1,200 MXN. ¿Quiere conocer qué incluye o prefiere revisar horarios para
 > agendar?
 
 ### QR-01 — Precio e inclusiones
@@ -860,98 +874,113 @@ Usar etiquetas cortas para los botones de respuesta rápida:
 > El chequeo ginecológico completo cuesta **$1,200 MXN** e incluye consulta,
 > Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de
 > mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico.
-> ¿Quieres que revisemos un día para agendarlo?
+> ¿Quiere que revisemos un día para agendarlo?
 
 ### QR-02 — Solo preguntan el precio
 
 > Cuesta **$1,200 MXN**. Incluye consulta, Papanicolaou, ultrasonido pélvico,
 > ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico
-> uterino y detección de cáncer ovárico. ¿Te ayudo a revisar horarios?
+> uterino y detección de cáncer ovárico. ¿Le ayudo a revisar horarios?
 
 ### QR-03 — Ubicación
 
 > Estamos en **Plaza de la Paz número 20, consultorio 14, segundo piso, Col.
-> Centro, Guanajuato, Gto.** ¿Quieres agendar tu chequeo?
+> Centro, Guanajuato, Gto.** ¿Quiere agendar su chequeo?
 
 ### QR-04 — Horarios
 
 > Consultamos de lunes a viernes. El chequeo dura 40 minutos y los horarios de
 > inicio son 4:40 p. m., 5:20 p. m., 6:00 p. m., 6:40 p. m., 7:20 p. m. y
-> 8:00 p. m. ¿Qué día prefieres?
+> 8:00 p. m. ¿Qué día prefiere?
 
 ### QR-05 — Quiere agendar
 
-> ¡Perfecto! ¿Qué día de lunes a viernes te queda mejor? Consulto el sistema
-> y te muestro únicamente los horarios que aparezcan disponibles.
+> ¡Perfecto! ¿Qué día de lunes a viernes le queda mejor? Consulto el sistema
+> y le muestro únicamente los horarios que aparezcan disponibles.
 
 ### QR-06 — Pedir datos mínimos de reserva
 
 > Para completar la reserva solo necesito los datos administrativos que pide el
-> sistema. No compartas por aquí síntomas, resultados, documentos ni datos de
-> tarjeta. En cuanto el sistema confirme, guarda la confirmación que te
+> sistema. No comparta por aquí síntomas, resultados, documentos ni datos de
+> tarjeta. En cuanto el sistema confirme, guarde la confirmación que le
 > muestre en pantalla.
 
 ### QR-07 — Horario disponible según el sistema
 
 > Para el **[día devuelto por el sistema]** tengo disponible a las
-> **[hora devuelta por el sistema]**. ¿Quieres que continúe con la reserva en
-> ese horario? Quedará apartado cuando el sistema te muestre la confirmación
+> **[hora devuelta por el sistema]**. ¿Quiere que continúe con la reserva en
+> ese horario? Quedará apartado cuando el sistema le muestre la confirmación
 > en pantalla.
 
 ### QR-08 — Horario ocupado
 
 > Ese horario no está disponible. Las opciones que me muestra el sistema son
-> **[opciones reales devueltas por el sistema]**. ¿Alguna te queda bien o
-> prefieres revisar otro día?
+> **[opciones reales devueltas por el sistema]**. ¿Alguna le queda bien o
+> prefiere revisar otro día?
 
 ### QR-09 — Cita confirmada
 
-> ¡Listo! Tu cita quedó confirmada para el **[día y fecha] a las [hora]** con
-> la Dra. Blanca Carranza, en Plaza de la Paz número 20, consultorio 14, segundo
-> piso, Col. Centro, Guanajuato, Gto. Guarda la confirmación que te mostró
-> el sistema y tu enlace personal por si necesitas cancelar o reagendar.
-> ¡Te esperamos!
+> ✅ ¡Listo! Su cita quedó reservada 😊
+>
+> 👩 Paciente: **[nombre]**
+> 🩺 Servicio: **[servicio]**
+> 👩‍⚕️ Doctora: Dra. Blanca Carranza
+> 📅 Fecha: **[día y fecha]**
+> 🕐 Hora: **[hora]**
+> 📍 Dirección: Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.
+> 🎟️ Folio: **[folio]**
+>
+> 📌 Requisitos para su estudio, por favor:
+> 🚫🩸 No venir menstruando
+> 🚫🧴 No lavado vaginal
+> 🚫💑 No relaciones sexuales 48 horas antes
+> 🚫💊 No crema ni óvulos vaginales
+>
+> 💬 ¿Necesita cancelar o reagendar? Escríbanos por Messenger y le
+> ayudamos 😊
+>
+> ¡Le esperamos! 🌸
 
 ### QR-10 — Cancelar
 
-> Claro. Puedes cancelar desde el enlace personal que te mostró el sistema
-> al confirmar, o confirmarme por aquí que deseas cancelar. Cuando el
-> sistema lo registre, te avisamos que quedó cancelada.
+> Claro. Puede cancelar desde el enlace personal que le mostró el sistema
+> al confirmar, o confirmarme por aquí que desea cancelar. Cuando el
+> sistema lo registre, le avisamos que quedó cancelada.
 
 ### QR-11 — Reagendar
 
-> Claro. ¿Qué nuevo día prefieres? Reviso los horarios disponibles. El cambio
+> Claro. ¿Qué nuevo día prefiere? Reviso los horarios disponibles. El cambio
 > quedará hecho cuando el sistema confirme la nueva fecha y hora.
 
 ### QR-12 — Precio permanente
 
 > El chequeo cuesta $1,200 MXN y es su precio permanente, sin fecha de
-> término. ¿Quieres que revisemos un día para agendarlo?
+> término. ¿Quiere que revisemos un día para agendarlo?
 
 ### QR-13 — Pago por confirmar
 
 > El chequeo cuesta $1,200 MXN. Las formas de pago y si se requiere anticipo
-> todavía están por confirmar; permíteme pasarlo con el consultorio para darte
-> el dato correcto. Por seguridad, no compartas datos de tarjeta por Messenger.
+> todavía están por confirmar; permítame pasarlo con el consultorio para darle
+> el dato correcto. Por seguridad, no comparta datos de tarjeta por Messenger.
 
 ### QR-14 — Cédula confirmada
 
 > La atención es con la Dra. Blanca Carranza Sánchez, Ginecología y
 > Obstetricia. Su cédula profesional es **979408**, cédula de
-> especialidad **3273113** y registro SSG **7413**. ¿Te ayudo a agendar
-> tu chequeo?
+> especialidad **3273113** y registro SSG **7413**. ¿Le ayudo a agendar
+> su chequeo?
 
 ### QR-21 — Teléfono, WhatsApp y correo de contacto
 
-> Puedes llamar o escribir por WhatsApp al **956 509 1964**:
+> Puede llamar o escribir por WhatsApp al **956 509 1964**:
 > [llamar](tel:+19565091964) · [WhatsApp](https://wa.me/19565091964).
 > Nuestro correo de contacto es **ginecologiaintegralgto@gmail.com** y por
-> Messenger también te atendemos con gusto. ¿En qué te puedo ayudar?
+> Messenger también le atendemos con gusto. ¿En qué le puedo ayudar?
 
 ### QR-22 — Foto de la doctora
 
-> Te atiende la **Dra. Blanca Carranza Sánchez**. En nuestra página puedes ver
-> su foto. ¿Quieres que te ayude a agendar tu chequeo de **$1,200 MXN**?
+> Le atiende la **Dra. Blanca Carranza Sánchez**. En nuestra página puede ver
+> su foto. ¿Quiere que le ayude a agendar su chequeo de **$1,200 MXN**?
 
 <!-- Regla interna: foto en la página de producción privada; enviar
 solo en la prueba controlada o ya con apertura pública autorizada.
@@ -962,39 +991,44 @@ envía. La cédula confirmada va en QR-14; formación no se inventa. -->
 
 ### QR-15 — Emergencia
 
-> Si es una emergencia, llama ahora al **911** o acude de inmediato al servicio
-> de urgencias más cercano. No esperes respuesta por Messenger ni por
+> Si es una emergencia, llame ahora al **911** o acuda de inmediato al servicio
+> de urgencias más cercano. No espere respuesta por Messenger ni por
 > WhatsApp, porque esos canales no atienden emergencias.
 
 ### QR-16 — Escalar a una persona
 
-> ¡Claro! Paso tu conversación con una persona del consultorio para que te
-> ayude directamente. Gracias por tu paciencia. También puedes llamar o
+> ¡Claro! Paso su conversación con una persona del consultorio para que le
+> ayude directamente. Gracias por su paciencia. También puede llamar o
 > escribir por WhatsApp al **956 509 1964**: [llamar](tel:+19565091964) ·
 > [WhatsApp](https://wa.me/19565091964).
 
 ### QR-17 — Pregunta médica o síntomas
 
-> Entiendo tu preocupación. Por Messenger no puedo diagnosticarte ni indicarte
-> tratamiento. Paso tu caso con el consultorio. Si sientes que es una
-> emergencia, llama al **911** o acude a urgencias de inmediato.
+> Entiendo su preocupación. Por Messenger no puedo darle un diagnóstico ni indicarle
+> tratamiento. Paso su caso con el consultorio. Si siente que es una
+> emergencia, llame al **911** o acuda a urgencias de inmediato.
 
-### QR-18 — Preparación o resultados por confirmar
+### QR-18 — Requisitos del estudio o resultados
 
-> La preparación y la entrega de resultados debe confirmarlas directamente el
-> consultorio para no darte una indicación incorrecta. Permíteme pasar tu
-> pregunta.
+> 📌 Requisitos para su estudio, por favor:
+> 🚫🩸 No venir menstruando
+> 🚫🧴 No lavado vaginal
+> 🚫💑 No relaciones sexuales 48 horas antes
+> 🚫💊 No crema ni óvulos vaginales
+>
+> La entrega de resultados la confirma directamente el consultorio;
+> permítame pasar su pregunta.
 
 ### QR-19 — Otro servicio
 
 > El servicio confirmado es el chequeo ginecológico completo por $1,200 MXN. Si
-> buscas otro servicio, dime cuál y lo paso con el consultorio para confirmar
+> busca otro servicio, dígame cuál y lo paso con el consultorio para confirmar
 > si lo ofrecen y su precio.
 
 ### QR-20 — Cierre amable
 
-> ¡Con gusto! Si necesitas agendar, cancelar o reagendar, escríbenos por aquí.
-> Que tengas un excelente día.
+> ¡Con gusto! Si necesita agendar, cancelar o reagendar, escríbanos por aquí.
+> Que tenga un excelente día.
 
 ---
 
@@ -1029,8 +1063,8 @@ cualquiera de estos casos:
 
 Mensaje de escalación:
 
-> Gracias por tu mensaje. Para darte una respuesta correcta, paso tu caso con
-> una persona del consultorio. En cuanto lo revisen, te responden por aquí.
+> Gracias por su mensaje. Para darle una respuesta correcta, paso su caso con
+> una persona del consultorio. En cuanto lo revisen, le responden por aquí.
 
 ---
 

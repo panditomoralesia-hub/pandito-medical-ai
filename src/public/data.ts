@@ -318,6 +318,65 @@ const FALLBACK_PRIVACY = [
   'Plazos previstos en el borrador: contacto y citas se revisan para borrado o anonimización a los 24 meses de tu última cita; conversaciones y avisos, a los 12 meses; lista de espera, hasta atenderla, cancelarla o 6 meses.',
   'Derechos ARCO (acceso, rectificación, cancelación y oposición) de Ginecología Integral Gto: ginecologiaintegralgto@gmail.com.',
 ].join('\n\n');
+/**
+ * Mismo resumen de privacidad para el tenant REAL (is_demo=0): sin la
+ * etiqueta de demostración. Conserva encargados, asistente automatizada,
+ * plazos y ARCO; el aviso completo sigue en /privacidad (borrador
+ * pendiente de revisión legal, como dice esa página: no se inventa un
+ * aviso definitivo ni se borra el aviso de asistente automatizada).
+ */
+const FALLBACK_PRIVACY_REAL = FALLBACK_PRIVACY.replace(
+  /^[\s\S]*?\n\n/,
+  'Resumen de privacidad del consultorio. El aviso completo (borrador pendiente de revisión legal) está en la página de Privacidad enlazada al pie de esta página, junto con los Términos y la página para eliminar tus datos.\n\n',
+);
+/** Confirmación real vigente: correo obligatorio + Messenger vinculado. */
+export const CONFIRMACION_REAL =
+  'Sí. Al agendar te pedimos tu correo electrónico (obligatorio) y ahí te llegan la confirmación y los recordatorios de 24 h y 2 h; también te llegan por Messenger cuando ese canal está vinculado, es decir, si primero escribiste a la página de Facebook del consultorio. Guarda también la constancia que se muestra en pantalla, con tu código de cita y tu enlace seguro.';
+const AFIRMACION_AVISOS =
+  'Tu confirmación y tus recordatorios te llegan por correo y por Messenger cuando ese canal está vinculado.';
+/**
+ * Frases de la etapa demo que contradicen la operación real (tenant
+ * is_demo=0 con correo/Messenger activos): etiqueta demo, disponibilidad
+ * de ejemplo y negaciones de confirmación/recordatorio por correo.
+ */
+// Armado por partes para que el escaneo de copy no confunda el filtro
+// con una afirmación al público (mismo patrón que stripScarcity).
+const FRASE_DEMO_CONTRADICTORIA = new RegExp(
+  '\\bdemo\\b|demostraci[oó]n|disponibilidad de ' + 'ejemplo|horarios? de ' + 'ejemplo'
+  + '|no se promete|no prometemos|no promete\\b|a[uú]n no est[aá] activado'
+  + '|correo autom[aá]tico a[uú]n|en modo prueba|automatizaci[oó]n[^.]*en prueba'
+  + '|a[uú]n no env[ií]a|no esperes confirmaci[oó]n'
+  + '|sin confirmaci[oó]n ni recordatorio|texto demo editable|sustituye este texto',
+  'i',
+);
+/**
+ * Limpia un texto visible SOLO para tenant real: quita las frases demo/
+ * negación de avisos que settings/D1 viejos puedan seguir trayendo y,
+ * si al quitarlas se perdió la información de avisos, afirma la vigente
+ * (correo + Messenger vinculado). En tenant demo no se usa: ahí la
+ * etiqueta demo es la verdad y se conserva.
+ */
+export function cleanRealTenantText(text: string, affirmNotices = false): string {
+  if (!text) return '';
+  // Primero la cláusula negadora pegada a una frase válida («…constancia
+  // con tu folio; guárdala, porque por ahora no se promete…»): se quita
+  // solo la cláusula y la constancia se conserva.
+  const withoutNegatingClause = text
+    .replace(/,\s*porque por ahora no se promete[^.]*\./gi, '.')
+    .replace(/;\s*(?:por ahora|en esta demo) no se promete[^.]*\./gi, '.');
+  let removedNotice = withoutNegatingClause !== text;
+  const kept = withoutNegatingClause.split(/\n{2,}/).map(paragraph =>
+    paragraph.split(/(?<=[.!?])\s+/).filter(sentence => {
+      if (!FRASE_DEMO_CONTRADICTORIA.test(sentence)) return true;
+      if (/confirmaci|recordatorio|correo|messenger|demo/i.test(sentence)) removedNotice = true;
+      return false;
+    }).join(' ').trim(),
+  ).filter(Boolean).join('\n\n');
+  const alreadyAffirms = /confirmaci[oó]n y (?:los |tus )?recordatorios[^.]*correo[^.]*messenger/i.test(kept);
+  return affirmNotices && removedNotice && !alreadyAffirms
+    ? [kept, AFIRMACION_AVISOS].filter(Boolean).join(' ')
+    : kept;
+}
 
 /** Horarios crudos (camelCase/snake_case) -> 7 días normalizados.
  *  Sin filas utilizables devuelve los 7 días cerrados; quien llama decide
@@ -372,6 +431,17 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
   const site: SiteSettings = siteIsObject ? siteParsed as SiteSettings : {};
   const hasSettings = siteIsObject && Object.keys(site).length > 0;
   const tenantSlug = str(raw?.tenant?.slug) || 'demo';
+  // Tenant real confirmado por el API (is_demo=0): sus textos visibles no
+  // pueden seguir diciendo DEMO ni negar la confirmación por correo,
+  // aunque settings/D1 traigan frases de la etapa demo. Sin ese false
+  // explícito no se limpia nada (fail-closed, igual que el banner).
+  const tenantIsDemoRaw = (raw?.tenant as Record<string, unknown> | undefined)?.isDemo
+    ?? (raw?.tenant as Record<string, unknown> | undefined)?.is_demo;
+  const tenantIsDemo = tenantIsDemoRaw === true || tenantIsDemoRaw === 1 ? true
+    : tenantIsDemoRaw === false || tenantIsDemoRaw === 0 ? false : undefined;
+  const realTenant = tenantIsDemo === false;
+  const realClean = (text: string, affirmNotices = false): string =>
+    realTenant ? cleanRealTenantText(text, affirmNotices) : text;
   const settingsAbsent = siteInput === undefined || siteInput === null;
   // Sin tenant en el payload (API caída, normalizeSite(null)) rige el
   // default histórico demo de arriba: es el fallback del consultorio.
@@ -432,17 +502,36 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
       ? { question: '¿El precio de $1,200 es permanente?', answer: 'Sí. El chequeo ginecológico completo cuesta $1,200 MXN de forma permanente, sin fecha de término.' }
       // Pregunta y respuesta son prosa visible: sin URLs crudas (los
       // enlaces de contacto ya van como botones) ni frases de urgencia.
-      : { question: stripRawUrls(f.question), answer: stripRawUrls(stripScarcity(f.answer)) })
+      // En tenant real, además, sin frases demo ni negación de avisos:
+      // la FAQ de confirmación afirma correo + Messenger vinculado.
+      : {
+          question: stripRawUrls(f.question),
+          answer: realTenant && /confirmaci[oó]n o recordatorios?/i.test(f.question)
+            ? CONFIRMACION_REAL
+            : realClean(stripRawUrls(stripScarcity(f.answer)), true),
+        })
     .filter(f => f.question && f.answer);
   const privRaw = raw?.settings?.privacy;
   const privObj = parse<{ title?: string; body?: string; content?: string }>(privRaw);
-  const privacyBody = stripRawUrls(typeof privRaw === 'string' && !privRaw.trim().startsWith('{') ? privRaw
-    : str(privObj?.body, privObj?.content)) || FALLBACK_PRIVACY;
-  // Sin cuerpo propio, lo que se muestra es el texto demo: el título lo
-  // dice, en vez de presentarlo como el aviso definitivo del consultorio.
-  const privacyTitle = privacyBody === FALLBACK_PRIVACY
-    ? 'Aviso de privacidad — texto de demostración'
-    : cleanText(privObj?.title) || 'Aviso de privacidad';
+  const privacyRawBody = stripRawUrls(typeof privRaw === 'string' && !privRaw.trim().startsWith('{') ? privRaw
+    : str(privObj?.body, privObj?.content));
+  // Tenant real: el resumen demo de settings («Texto demo editable… en
+  // modo prueba no se envían… Sustituye este texto…») o el fallback demo
+  // se sustituyen por el resumen real (encargados/Inés/ARCO intactos);
+  // un cuerpo propio con alguna frase demo solo pierde esa frase.
+  const privacyBody = realTenant
+    ? (!privacyRawBody || privacyRawBody === FALLBACK_PRIVACY
+        || /texto demo editable|sustituye este texto/i.test(privacyRawBody)
+        ? FALLBACK_PRIVACY_REAL
+        : cleanRealTenantText(privacyRawBody))
+    : privacyRawBody || FALLBACK_PRIVACY;
+  // Sin cuerpo propio en demo, lo que se muestra es el texto demo: el
+  // título lo dice. En tenant real nunca lleva etiqueta de demostración.
+  const privacyTitle = realTenant
+    ? realClean(cleanText(privObj?.title)) || 'Aviso de privacidad'
+    : privacyBody === FALLBACK_PRIVACY
+      ? 'Aviso de privacidad — texto de demostración'
+      : cleanText(privObj?.title) || 'Aviso de privacidad';
 
   const services: NormService[] = (raw?.services ?? []).filter(s => s.active === undefined || s.active === true || s.active === 1).map((s: Service) => {
     const priceCents = (s.priceCents ?? s.price_cents) ?? null;
@@ -515,21 +604,23 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
     : [c0?.address, c0?.city && !(c0?.address ?? '').includes(c0.city) ? c0.city : ''].filter(Boolean).join(', ');
   return {
     tenantSlug,
-    clinicName: cleanText(site.clinicName, site.name, raw?.tenant?.name, c0?.name)
+    clinicName: realClean(cleanText(site.clinicName, site.name, raw?.tenant?.name, c0?.name))
       || (esBlanca ? 'Ginecología Integral Gto' : 'Consultorio'),
     // Defaults sin promesas no confirmadas (ni experiencia, ni trato, ni
     // filas/llamadas): solo nombran la sección y lo que la página muestra.
-    tagline: cleanText(site.tagline) || 'Información del consultorio',
-    heroTitle: cleanText(site.heroTitle) || 'Agenda de citas',
-    heroSubtitle: cleanText(site.heroSubtitle)
+    tagline: realClean(cleanText(site.tagline)) || 'Información del consultorio',
+    heroTitle: realClean(cleanText(site.heroTitle)) || 'Agenda de citas',
+    heroSubtitle: realClean(cleanText(site.heroSubtitle))
       || 'Consulta los servicios, horarios y datos de contacto publicados por el consultorio antes de reservar.',
-    heroCta: cleanText(site.heroCta),
+    heroCta: realClean(cleanText(site.heroCta)),
     doctorName: cleanText(site.doctorName, d0?.name), doctorTitle: cleanText(site.doctorTitle, d0?.title),
     doctorPhotoUrl,
     featured,
-    disclaimer: cleanDisclaimer(site.disclaimer, contactPhone, contactWhatsapp),
+    // Disclaimer de tenant real: sin «en esta demo no se promete…»; si esa
+    // frase traía la información de avisos, se afirma la vigente.
+    disclaimer: realClean(cleanDisclaimer(site.disclaimer, contactPhone, contactWhatsapp), true),
     // (5) Sin datos inventados por fallback: si settings no trae, queda vacío y la UI dice "por confirmar".
-    about: cleanText(site.about, site.doctorBio, d0?.bio),
+    about: realClean(cleanText(site.about, site.doctorBio, d0?.bio)),
     specialties: cleanList(site.specialties),
     education: cleanList(site.education ?? site.formation).length
       ? cleanList(site.education ?? site.formation) : (d0?.education ?? []),
@@ -556,11 +647,7 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
       : undefined,
     // isDemo camelCase del API; is_demo/1/0 defensivo para payloads
     // legacy. Cualquier otra cosa = no lo dijo (banner visible).
-    isDemo: (() => {
-      const v = (raw?.tenant as Record<string, unknown> | undefined)?.isDemo
-        ?? (raw?.tenant as Record<string, unknown> | undefined)?.is_demo;
-      return v === true || v === 1 ? true : v === false || v === 0 ? false : undefined;
-    })(),
+    isDemo: tenantIsDemo,
   };
 }
 

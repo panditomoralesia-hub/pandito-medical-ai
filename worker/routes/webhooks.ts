@@ -569,7 +569,12 @@ async function processEvent(
               -- reapertura, mientras el webhook sí auto-respondía. En
               -- reintento reclamado (entrante ya existente) no se
               -- deshace un cierre hecho por el equipo entre intentos.
+              -- Cola humana: si Inés está pausada (una persona lleva el
+              -- hilo o ya le respondió), un entrante nuevo la pone otra
+              -- vez 'pending' = esperando persona, visible en el badge
+              -- del panel; la IA sigue sin contestar encima (ai_paused).
               status = CASE
+                WHEN ? = 1 AND ai_paused = 1 THEN 'pending'
                 WHEN status = 'closed' AND ? = 1 THEN 'open'
                 ELSE status
               END,
@@ -578,6 +583,7 @@ async function processEvent(
     )
       .bind(
         nowIso(),
+        inboundIsNew ? 1 : 0,
         inboundIsNew ? 1 : 0,
         inboundIsNew ? 1 : 0,
         nowIso(),

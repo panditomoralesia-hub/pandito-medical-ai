@@ -478,7 +478,7 @@ function classifyAdmin(mw: string): string {
 }
 
 describe('QA tenant-audit: clasificación de autorización de cada ruta', () => {
-  it('las 45 rutas admin del contrato están clasificadas por rol (ni una de más ni de menos)', () => {
+  it('las 46 rutas admin del contrato están clasificadas por rol (ni una de más ni de menos)', () => {
     const expected: Record<string, string> = {
       'GET /dashboard': 'anyAuth', 'GET /meta': 'anyAuth',
       'GET /appointments': 'anyAuth', 'POST /appointments': 'anyAuth',
@@ -497,7 +497,8 @@ describe('QA tenant-audit: clasificación de autorización de cada ruta', () => 
       'POST /payments': "requireRole('clinic_admin','receptionist')",
       'GET /finance/summary': 'adminOnly',
       'GET /settings/:key': 'adminOnly', 'PUT /settings/:key': 'adminOnly',
-      'GET /conversations': 'anyAuth', 'GET /conversations/:id/messages': 'anyAuth',
+      'GET /conversations': 'anyAuth', 'GET /conversations/human-queue': 'anyAuth',
+      'GET /conversations/:id/messages': 'anyAuth',
       'POST /conversations/:id/mark-read': 'anyAuth',
       'POST /conversations/:id/pause-ai': 'anyAuth',
       'POST /conversations/:id/resume-ai': 'anyAuth',
