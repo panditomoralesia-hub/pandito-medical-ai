@@ -73,6 +73,7 @@ import {
   classifyResultsRequest,
   contextualFallbackMessage,
   isDeepSeekConfigured,
+  isStudyPreparationQuestion,
   loadAiSettings,
   mentionsStudyAttachment,
   runAssistant,
@@ -668,6 +669,17 @@ async function processEvent(
       (!text && hasAttachment) ||
       Boolean(text && classifyResultsRequest(text)) ||
       Boolean(hasAttachment && text && mentionsStudyAttachment(text));
+    // Requisitos/preparación («¿ir reglando o sin reglar?»): respuesta
+    // administrativa determinista en runAssistant, aunque el guardrail
+    // clínico lo marque o la IA esté apagada. Emergencia ya salió
+    // arriba y persona al mando no se interrumpe.
+    const deterministicStudyPreparation = Boolean(
+      text && isStudyPreparationQuestion(text),
+    );
+    const replyGuardrail =
+      deterministicStudyPreparation && guardrail === 'clinical'
+        ? null
+        : guardrail;
     if (!text && !hasAttachment) {
       // Solo llega aquí un postback solo-payload (el mensaje vacío se
       // ignora antes de reclamar): entrante y ventana ya registrados,
@@ -681,7 +693,7 @@ async function processEvent(
       // quedan en el panel (unread/pending), sin acuse automático que
       // la interrumpa.
       reply = null;
-    } else if (deterministicResultsOrAttachment) {
+    } else if (deterministicResultsOrAttachment || deterministicStudyPreparation) {
       // Adjunto de estudio o resultados interpretación/entrega:
       // runAssistant responde determinista, marca pending sin pausar
       // y no llama a DeepSeek, aunque la IA esté apagada/sin clave.
@@ -778,7 +790,7 @@ async function processEvent(
       );
     }
 
-    if (reply && (!guardrail || needsHumanQueue) && !transferredToHuman) {
+    if (reply && (!replyGuardrail || needsHumanQueue) && !transferredToHuman) {
       // Relectura justo antes de enviar: ai_paused/ai_enabled se leyeron
       // al inicio y la IA pudo tardar segundos; si una persona tomó la
       // conversación (o apagó la IA) en ese lapso, la respuesta
@@ -871,7 +883,7 @@ async function processEvent(
             // (la propia escalación pausó la conversación). El acuse
             // de resultados/adjunto en cola NO es guardrail: si una
             // persona toma el hilo, su reintento ya no interrumpe.
-            ...(guardrail && !needsHumanQueue ? { guardrail } : {}),
+            ...(replyGuardrail && !needsHumanQueue ? { guardrail: replyGuardrail } : {}),
             ...(needsHumanQueue ? { needs_human_queue: true } : {}),
             // Enlace respuesta<->evento para la barrera anti-duplicado
             // en reintento reclamado (ver priorReply arriba). La clave
