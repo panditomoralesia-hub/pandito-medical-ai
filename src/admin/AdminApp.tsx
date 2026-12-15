@@ -2,11 +2,11 @@
 // Login, sidebar responsive, tema claro/oscuro persistente y vistas por rol.
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import {
-  CalendarDays, Clock, Globe, HeartPulse, LayoutDashboard, LogOut, Menu, MessagesSquare,
-  Moon, RefreshCw, Stethoscope, Sun, Users, Wallet, WifiOff, X, Bot,
+  CalendarDays, Clock, Globe, HeartPulse, KeyRound, LayoutDashboard, LogOut, Menu, MessagesSquare,
+  Moon, RefreshCw, ShieldCheck, Stethoscope, Sun, Users, Wallet, WifiOff, X, Bot,
 } from 'lucide-react';
 import { Alert, Badge, Button, Input, Label, Spinner } from '../components';
-import { apiGet, ApiError, authApi, errMsg, type AuthUser } from '../lib/api';
+import { apiDelete, apiGet, apiPost, ApiError, authApi, errMsg, type AuthUser } from '../lib/api';
 import type { Toast } from './ui';
 // Vistas con carga diferida: el login no descarga Agenda/FullCalendar ni
 // las demás vistas; cada chunk baja al entrar a su sección.
@@ -24,8 +24,8 @@ import type { Toast } from './ui';
 // sessionStorage no se recarga nada y el ViewErrorBoundary lo dice tal
 // cual; recargaVistaYaIntentada solo vale true si la marca prueba que
 // la recarga automática ya ocurrió en esta sesión.
-type View = 'dashboard' | 'agenda' | 'pacientes' | 'servicios' | 'horarios' | 'finanzas' | 'pagina' | 'conversaciones' | 'sistema';
-const VIEW_IDS: View[] = ['dashboard', 'agenda', 'pacientes', 'conversaciones', 'servicios', 'horarios', 'finanzas', 'pagina', 'sistema'];
+type View = 'dashboard' | 'agenda' | 'pacientes' | 'servicios' | 'horarios' | 'finanzas' | 'pagina' | 'conversaciones' | 'sistema' | 'cuenta';
+const VIEW_IDS: View[] = ['dashboard', 'agenda', 'pacientes', 'conversaciones', 'servicios', 'horarios', 'finanzas', 'pagina', 'sistema', 'cuenta'];
 const CLAVE_RECARGA_VISTA = 'pandito-admin-view-chunk-reload';
 let recargaVistaYaIntentada = false;
 function lazyView<P>(id: View, load: () => Promise<{ default: ComponentType<P> }>) {
@@ -89,10 +89,13 @@ const NAV: { id: View; label: string; icon: typeof LayoutDashboard; adminOnly?: 
   { id: 'finanzas', label: 'Finanzas', icon: Wallet, adminOnly: true },
   { id: 'pagina', label: 'Editor de página', icon: Globe, adminOnly: true },
   { id: 'sistema', label: 'IA e integraciones', icon: Bot, adminOnly: true },
+  { id: 'cuenta', label: 'Mi cuenta', icon: KeyRound },
 ];
 const ROLE_LABEL: Record<string, string> = {
   superadmin: 'Superadmin', clinic_admin: 'Administración', doctor: 'Doctora', receptionist: 'Recepción',
 };
+/** Consultorio listable para el picker superadmin (GET /api/auth/tenants). */
+interface TenantOption { id: string; slug: string; name: string; status: string; isDemo: boolean }
 
 // ---------- Cambios sin guardar (global, heurístico y honesto) ----------
 // Las vistas no exponen su estado «dirty» al shell, así que se detecta
@@ -106,7 +109,7 @@ const ROLE_LABEL: Record<string, string> = {
 // red de seguridad, no la fuente de verdad de cada vista: ante la duda
 // pregunta, nunca bloquea en silencio.
 const CAMPO_EXCLUIDO_RE = /filter|filtro|buscar|search/i;
-const IDS_EXCLUIDOS = new Set(['superadmin-tenant-id', 'hr-clinic', 'site-clinic']);
+const IDS_EXCLUIDOS = new Set(['superadmin-tenant-id', 'superadmin-tenant-select', 'hr-clinic', 'site-clinic', 'cuenta-actual', 'cuenta-nueva', 'cuenta-confirmar']);
 const SELECTORES_CLINICA = new Set(['hr-clinic', 'site-clinic']);
 type CampoEditable = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLElement;
 function esCampoEditable(el: EventTarget | null): el is CampoEditable {
@@ -542,6 +545,22 @@ export default function AdminApp() {
     checkSession();
   }, [checkSession, verificarSalud]);
 
+  // Picker superadmin: lista real de consultorios (GET /api/auth/tenants,
+  // solo superadmin). null = aún no carga o falló: sin lista no se bloquea
+  // un ?tenantId= con formato válido (el servidor sigue siendo la
+  // autoridad) y queda el campo manual de ID como respaldo.
+  const [tenants, setTenants] = useState<TenantOption[] | null>(null);
+  const [tenantsTruncados, setTenantsTruncados] = useState(false);
+  const [tenantsError, setTenantsError] = useState(false);
+  useEffect(() => {
+    if (user?.role !== 'superadmin') { setTenants(null); setTenantsError(false); return; }
+    let vivo = true;
+    apiGet<{ tenants: TenantOption[]; truncated: boolean }>('/api/auth/tenants')
+      .then((r) => { if (vivo) { setTenants(Array.isArray(r.tenants) ? r.tenants : []); setTenantsTruncados(!!r.truncated); setTenantsError(false); } })
+      .catch(() => { if (vivo) setTenantsError(true); });
+    return () => { vivo = false; };
+  }, [user?.role]);
+
   // Conexión y ausencia: sin conexión se dice tal cual (lo visible
   // puede estar viejo y guardar puede fallar); al volver tras una
   // ausencia larga o recuperar conexión, las secciones que no se
@@ -774,6 +793,16 @@ export default function AdminApp() {
   const isAdmin = user.role === 'clinic_admin' || user.role === 'superadmin';
   const nav = NAV.filter((n) => !n.adminOnly || isAdmin);
   const activeView = nav.some((n) => n.id === view) ? view : 'dashboard';
+  // Superadmin sin consultorio elegido (o con uno que no existe según la
+  // lista real): NO se montan las vistas del tenant, que solo pedirían
+  // datos y fallarían con tenant_required/tenant_not_found en cada una.
+  // Se muestra el picker y «Mi cuenta» sigue accesible (es de la cuenta,
+  // no del consultorio).
+  const tenantParam = new URLSearchParams(location.search).get('tenantId')?.trim() ?? '';
+  const tenantParamValido = TENANT_ID_RE.test(tenantParam);
+  const tenantConocido = tenants === null || tenants.some((t) => t.id === tenantParam);
+  const superadminSinTenant =
+    user.role === 'superadmin' && activeView !== 'cuenta' && (!tenantParamValido || !tenantConocido);
 
   const sidebar = (
     <div className="flex h-full flex-col">
@@ -857,7 +886,8 @@ export default function AdminApp() {
             </button>
           </div>
           {user.role === 'superadmin' && (
-            <SuperadminTenantBar toast={toast} antesDeAplicar={() => {
+            <SuperadminTenantBar toast={toast} tenants={tenants} tenantsError={tenantsError}
+              tenantsTruncados={tenantsTruncados} antesDeAplicar={() => {
               if (!confirmarPerdida('cambiar de consultorio')) return false;
               permitirSalidaRef.current = true; // ya confirmó: sin doble diálogo
               return true;
@@ -902,6 +932,21 @@ export default function AdminApp() {
               la recarga única o un error de render de una sección ya no
               tumba todo el shell (antes caía al boundary de App.tsx y se
               perdían menú, tema y Salir). */}
+          {superadminSinTenant ? (
+            <div className="a-surface mx-auto max-w-xl rounded-[28px] p-7 text-center shadow-xl sm:p-9">
+              <ShieldCheck className="a-accent mx-auto size-10" aria-hidden />
+              <h2 className="mt-4 font-serif text-2xl">Elige un consultorio para continuar</h2>
+              <p className="a-muted mt-2 text-sm leading-relaxed">
+                Tu cuenta superadmin no pertenece a un solo consultorio, así que las secciones de
+                agenda, pacientes y finanzas necesitan que indiques cuál vas a operar en el selector
+                de arriba. Sin elegir, no se carga ninguna vista ni se piden datos de ningún consultorio.
+              </p>
+              <p className="a-muted mt-2 text-sm">
+                Tu contraseña y tus sesiones sí están disponibles sin elegir consultorio:
+              </p>
+              <Button className="mt-5" onClick={() => go('cuenta', true)}>Ir a Mi cuenta</Button>
+            </div>
+          ) : (
           <div ref={viewWrapRef}>
           <ViewErrorBoundary key={`${activeView}-${viewEpoch}`}
             label={NAV.find((n) => n.id === activeView)?.label ?? 'esta sección'}
@@ -918,8 +963,13 @@ export default function AdminApp() {
             {activeView === 'pagina' && isAdmin && <SiteEditor toast={toastVista} />}
             {activeView === 'sistema' && isAdmin && <System toast={toastVista} />}
             </Suspense>
+            {activeView === 'cuenta' && (
+              <Cuenta user={user} toast={toast}
+                onSesionActualCerrada={() => salirAlLogin('Cerraste la sesión de este navegador.', 'info')} />
+            )}
           </ViewErrorBoundary>
           </div>
+          )}
         </main>
       </div>
       {toastState && <ToastBox {...toastState} />}
@@ -977,19 +1027,23 @@ class ViewErrorBoundary extends Component<
 }
 
 /**
- * Superadmin: elegir consultorio sin editar la URL a mano. No hay endpoint
- * de lista de tenants, así que no se inventa un selector: se pega el ID
- * exacto y se aplica como ?tenantId= (la API tenantScope sigue siendo la
- * autoridad; un ID ajeno/inexistente responde error, no cae a otro tenant).
- * Aplicar recarga el panel para que todas las vistas pidan con ese tenant.
+ * Superadmin: elegir consultorio sin editar la URL a mano. La lista real
+ * viene de GET /api/auth/tenants (solo superadmin) y se aplica como
+ * ?tenantId=; el campo manual de ID queda como respaldo si la lista no
+ * carga o viene truncada. La API tenantScope sigue siendo la autoridad:
+ * un ID inexistente responde error, no cae a otro tenant. Aplicar
+ * recarga el panel para que todas las vistas pidan con ese tenant.
  */
 /** Mismo formato de ID que valida tenantScope en el servidor. */
 const TENANT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
-function SuperadminTenantBar({ toast, antesDeAplicar }: {
+function SuperadminTenantBar({ toast, antesDeAplicar, tenants, tenantsError, tenantsTruncados }: {
   toast: Toast;
   /** Guarda de cambios sin guardar: aplicar recarga el panel. */
   antesDeAplicar?: () => boolean;
+  tenants: TenantOption[] | null;
+  tenantsError: boolean;
+  tenantsTruncados: boolean;
 }) {
   const tenantIds = new URLSearchParams(location.search).getAll('tenantId');
   const current = tenantIds[0]?.trim() ?? '';
@@ -1016,12 +1070,17 @@ function SuperadminTenantBar({ toast, antesDeAplicar }: {
       <Alert tone="info">
         <span className="font-semibold">Sesión superadmin.</span>{' '}
         {current && currentValid
-          ? <>Consultorio indicado en <b>?tenantId=</b>: <b className="break-all">{current}</b>. El servidor valida que exista; si no existe responde <b>tenant_not_found</b>, no opera otro tenant.</>
+          ? <>Consultorio en operación: <b>{tenants?.find((t) => t.id === current)?.name ?? current}</b>
+              {tenants?.some((t) => t.id === current) && <> (<span className="break-all">{current}</span>)</>}.
+              {tenants !== null && !tenants.some((t) => t.id === current)
+                ? <> Ese consultorio no aparece en la lista de la plataforma: elige uno válido abajo, las vistas no se cargaron.</>
+                : <> El servidor valida que exista; si no existe responde <b>tenant_not_found</b>, no opera otro tenant.</>}</>
           : current
-            ? <>El <b>?tenantId=</b> de la URL (<b className="break-all">{current}</b>) no tiene el formato que acepta el servidor, así que la API lo rechaza; quítalo o pega un ID válido.</>
-            : <>Sin <b>?tenantId=</b> la API responde <b>tenant_required</b> en lugar de caer a un tenant por defecto.</>}
+            ? <>El <b>?tenantId=</b> de la URL (<b className="break-all">{current}</b>) no tiene el formato que acepta el servidor, así que la API lo rechaza; elige un consultorio válido abajo.</>
+            : <>Todavía no eliges consultorio: sin <b>?tenantId=</b> la API responde <b>tenant_required</b> en lugar de caer a un tenant por defecto, y las vistas del consultorio no se cargan.</>}
         {duplicado && <> Ojo: la URL trae <b>?tenantId=</b> repetido ({tenantIds.length} veces); manda el primero y los demás se ignoran. Aplica o quita el tenant para dejar uno solo.</>}
-        {' '}Pega el ID exacto del consultorio para cambiar; no hay lista de tenants en la API y el servidor valida el acceso.
+        {tenantsError && <> No se pudo cargar la lista de consultorios; pega el ID exacto como respaldo.</>}
+        {tenantsTruncados && <> La lista viene truncada a 200 consultorios; si el tuyo no aparece, pega su ID exacto.</>}
         <form className="mt-3 flex flex-wrap items-center gap-2" onSubmit={(e) => {
           e.preventDefault();
           const tenantId = value.trim();
@@ -1032,6 +1091,22 @@ function SuperadminTenantBar({ toast, antesDeAplicar }: {
           if (tenantId === current && !duplicado) { toast('Ese consultorio ya está indicado en la URL.', 'info'); return; }
           apply(tenantId);
         }}>
+          {tenants !== null && tenants.length > 0 && (
+            <>
+              <Label htmlFor="superadmin-tenant-select" className="sr-only">Consultorio a operar</Label>
+              <select id="superadmin-tenant-select"
+                className="a-surface min-h-11 min-w-56 flex-1 cursor-pointer rounded-full px-4 py-2.5 text-[15px] font-medium"
+                value={tenants.some((t) => t.id === value) ? value : ''}
+                onChange={(e) => setValue(e.target.value)}>
+                <option value="">Elige un consultorio…</option>
+                {tenants.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}{t.isDemo ? ' (demo)' : ''}{t.status !== 'active' ? ` · ${t.status}` : ''}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
           <Label htmlFor="superadmin-tenant-id" className="sr-only">ID del consultorio a operar</Label>
           {/* Sin maxLength: truncar en silencio un ID pegado lo
               convertiría en otro ID distinto; el regex ya rechaza
@@ -1044,6 +1119,222 @@ function SuperadminTenantBar({ toast, antesDeAplicar }: {
           )}
         </form>
       </Alert>
+    </div>
+  );
+}
+
+/**
+ * «Mi cuenta»: seguridad de la cuenta propia, igual para todos los roles
+ * (doctor/recepción incluidos; no es una vista del consultorio, así que
+ * el superadmin la usa sin elegir tenant). Cambio de contraseña propio,
+ * sesiones propias revocables y estado MFA HONESTO: MFA aún no está
+ * disponible en la plataforma (available=false del servidor) y no se
+ * simula ningún enrolamiento.
+ */
+interface OwnSessionUi {
+  id: string; createdAt: string | null; lastSeenAt: string | null;
+  expiresAt: string; current: boolean;
+}
+interface SessionsPayload {
+  sessions: OwnSessionUi[];
+  idleTimeoutSeconds: number;
+  sessionTtlSeconds: number;
+  mfa: { enabled: boolean; available: boolean };
+}
+
+function fmtFechaHora(iso: string | null): string {
+  if (!iso) return 'sin registro';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'sin registro';
+  return d.toLocaleString('es-MX', {
+    day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
+  });
+}
+
+function Cuenta({ user, toast, onSesionActualCerrada }: {
+  user: AuthUser;
+  toast: Toast;
+  onSesionActualCerrada: () => void;
+}) {
+  const esDemo = user.email.toLowerCase().endsWith('@demo.panditomedical.ai');
+  const [actual, setActual] = useState('');
+  const [nueva, setNueva] = useState('');
+  const [confirmar, setConfirmar] = useState('');
+  const [errorClave, setErrorClave] = useState<string | null>(null);
+  const [guardandoClave, setGuardandoClave] = useState(false);
+  const [datos, setDatos] = useState<SessionsPayload | null>(null);
+  const [errorSesiones, setErrorSesiones] = useState<string | null>(null);
+  const [revocando, setRevocando] = useState<string | null>(null);
+
+  const cargarSesiones = useCallback(() => {
+    apiGet<SessionsPayload>('/api/auth/sessions')
+      .then((r) => { setDatos(r); setErrorSesiones(null); })
+      .catch((err) => setErrorSesiones(errMsg(err)));
+  }, []);
+  useEffect(() => { cargarSesiones(); }, [cargarSesiones]);
+
+  async function cambiarClave(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorClave(null);
+    if (nueva.length < 12) { setErrorClave('La contraseña nueva debe tener al menos 12 caracteres.'); return; }
+    if (nueva !== confirmar) { setErrorClave('La confirmación no coincide con la contraseña nueva.'); return; }
+    if (nueva === actual) { setErrorClave('La contraseña nueva debe ser distinta de la actual.'); return; }
+    setGuardandoClave(true);
+    try {
+      const r = await apiPost<{ ok: true; otherSessionsRevoked: number }>(
+        '/api/auth/change-password', { currentPassword: actual, newPassword: nueva });
+      setActual(''); setNueva(''); setConfirmar('');
+      toast(r.otherSessionsRevoked > 0
+        ? `Contraseña cambiada. Se cerraron ${r.otherSessionsRevoked} sesión(es) en otros dispositivos.`
+        : 'Contraseña cambiada. No había sesiones en otros dispositivos.');
+      cargarSesiones();
+    } catch (err) {
+      setErrorClave(errMsg(err));
+    } finally {
+      setGuardandoClave(false);
+    }
+  }
+
+  async function cerrarSesionPropia(s: OwnSessionUi) {
+    const pregunta = s.current
+      ? '¿Cerrar la sesión de este navegador? Tendrás que iniciar sesión de nuevo.'
+      : '¿Cerrar esa sesión? Ese dispositivo tendrá que iniciar sesión de nuevo.';
+    if (!window.confirm(pregunta)) return;
+    setRevocando(s.id);
+    try {
+      const r = await apiDelete<{ ok: true; current: boolean }>(
+        `/api/auth/sessions/${encodeURIComponent(s.id)}`);
+      if (r.current) { onSesionActualCerrada(); return; }
+      toast('Sesión cerrada.');
+      cargarSesiones();
+    } catch (err) {
+      toast(`No se pudo cerrar la sesión: ${errMsg(err)}`, false);
+    } finally {
+      setRevocando(null);
+    }
+  }
+
+  async function cerrarLasDemas() {
+    if (!window.confirm('¿Cerrar todas tus sesiones excepto la de este navegador?')) return;
+    setRevocando('otras');
+    try {
+      const r = await apiPost<{ ok: true; revoked: number }>('/api/auth/sessions/revoke-others');
+      toast(r.revoked > 0 ? `Se cerraron ${r.revoked} sesión(es) en otros dispositivos.` : 'No había sesiones en otros dispositivos.');
+      cargarSesiones();
+    } catch (err) {
+      toast(`No se pudieron cerrar las sesiones: ${errMsg(err)}`, false);
+    } finally {
+      setRevocando(null);
+    }
+  }
+
+  const idleHoras = datos ? Math.round(datos.idleTimeoutSeconds / 3600) : null;
+  const ttlDias = datos ? Math.round(datos.sessionTtlSeconds / 86400) : null;
+  const otrasSesiones = datos?.sessions.filter((s) => !s.current).length ?? 0;
+
+  return (
+    <div className="mx-auto max-w-2xl">
+      <h2 className="font-serif text-3xl">Mi cuenta</h2>
+      <p className="a-muted mt-1 text-sm">
+        {user.email} · {ROLE_LABEL[user.role] ?? user.role}. La seguridad de tu cuenta, sin importar tu rol.
+      </p>
+
+      <section className="a-surface mt-6 rounded-[28px] p-6 shadow-xl sm:p-8" aria-labelledby="cuenta-clave">
+        <h3 id="cuenta-clave" className="flex items-center gap-2 font-serif text-xl">
+          <KeyRound className="size-5" aria-hidden /> Cambiar mi contraseña
+        </h3>
+        {esDemo ? (
+          <p className="a-muted mt-3 text-sm leading-relaxed">
+            Esta es una cuenta demo con credenciales compartidas del seed: su contraseña no se cambia
+            desde el panel. Las cuentas reales sí pueden cambiarla aquí.
+          </p>
+        ) : (
+          <form onSubmit={cambiarClave} className="mt-4 grid gap-4">
+            <div>
+              <Label htmlFor="cuenta-actual">Contraseña actual</Label>
+              <Input id="cuenta-actual" type="password" autoComplete="current-password" required
+                value={actual} onChange={(e) => setActual(e.target.value)} />
+            </div>
+            <div>
+              <Label htmlFor="cuenta-nueva">Contraseña nueva (mínimo 12 caracteres)</Label>
+              <Input id="cuenta-nueva" type="password" autoComplete="new-password" required
+                value={nueva} onChange={(e) => setNueva(e.target.value)} />
+            </div>
+            <div>
+              <Label htmlFor="cuenta-confirmar">Confirmar contraseña nueva</Label>
+              <Input id="cuenta-confirmar" type="password" autoComplete="new-password" required
+                value={confirmar} onChange={(e) => setConfirmar(e.target.value)} />
+            </div>
+            {errorClave && <Alert tone="error">{errorClave}</Alert>}
+            <p className="a-muted text-xs leading-relaxed">
+              Al cambiarla, este navegador sigue con sesión (token nuevo) y se cierran todas tus
+              sesiones en otros dispositivos.
+            </p>
+            <Button type="submit" loading={guardandoClave}>Cambiar contraseña</Button>
+          </form>
+        )}
+      </section>
+
+      <section className="a-surface mt-6 rounded-[28px] p-6 shadow-xl sm:p-8" aria-labelledby="cuenta-sesiones">
+        <h3 id="cuenta-sesiones" className="flex items-center gap-2 font-serif text-xl">
+          <ShieldCheck className="size-5" aria-hidden /> Mis sesiones
+        </h3>
+        {idleHoras !== null && ttlDias !== null && (
+          <p className="a-muted mt-2 text-sm leading-relaxed">
+            Una sesión se cierra sola tras {idleHoras} horas sin actividad y, como máximo, a los{' '}
+            {ttlDias} días de iniciar sesión.
+          </p>
+        )}
+        {errorSesiones && (
+          <div className="mt-4">
+            <Alert tone="error">No se pudieron cargar tus sesiones: {errorSesiones}</Alert>
+            <Button className="mt-3" size="sm" variant="outline" onClick={cargarSesiones}>Reintentar</Button>
+          </div>
+        )}
+        {!datos && !errorSesiones && <div className="mt-4"><Spinner label="Cargando tus sesiones…" /></div>}
+        {datos && (
+          <>
+            <ul className="mt-4 grid gap-3">
+              {datos.sessions.map((s) => (
+                <li key={s.id} className="a-border flex flex-wrap items-center gap-3 rounded-2xl border px-4 py-3">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-bold">
+                      {s.current ? 'Este navegador' : 'Otro dispositivo'}
+                      {s.current && <> <Badge tone="gold">Sesión actual</Badge></>}
+                    </p>
+                    <p className="a-muted text-xs">
+                      Inició {fmtFechaHora(s.createdAt)} · Última actividad {fmtFechaHora(s.lastSeenAt)} ·
+                      Vence {fmtFechaHora(s.expiresAt)}
+                    </p>
+                  </div>
+                  <Button size="sm" variant="outline" loading={revocando === s.id}
+                    onClick={() => void cerrarSesionPropia(s)}>
+                    Cerrar sesión
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            {datos.sessions.length === 0 && (
+              <p className="a-muted mt-4 text-sm">No se encontraron sesiones vivas de tu cuenta.</p>
+            )}
+            {otrasSesiones > 0 && (
+              <Button className="mt-4" variant="outline" loading={revocando === 'otras'}
+                onClick={() => void cerrarLasDemas()}>
+                Cerrar sesiones en otros dispositivos ({otrasSesiones})
+              </Button>
+            )}
+          </>
+        )}
+      </section>
+
+      <section className="a-surface mt-6 rounded-[28px] p-6 shadow-xl sm:p-8" aria-labelledby="cuenta-mfa">
+        <h3 id="cuenta-mfa" className="font-serif text-xl">Verificación en dos pasos (MFA)</h3>
+        <p className="a-muted mt-2 text-sm leading-relaxed">
+          {datos?.mfa.enabled
+            ? 'Tu cuenta tiene MFA marcado como activado, pero el flujo MFA aún no está disponible en la plataforma: por seguridad, el acceso con solo contraseña está bloqueado. Contacta a administración.'
+            : 'MFA aún no está disponible en la plataforma y tu cuenta no lo tiene activado. No hay ningún enrolamiento que completar aquí por ahora; cuando exista el flujo completo (app autenticadora y códigos de recuperación), se anunciará en esta pantalla.'}
+        </p>
+      </section>
     </div>
   );
 }

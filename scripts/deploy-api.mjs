@@ -1,42 +1,40 @@
 #!/usr/bin/env node
 /**
- * deploy-api.mjs — esqueleto SEGURO de despliegue de PANDITO MEDICAL AI.
+ * deploy-api.mjs — esqueleto SEGURO de despliegue de PANDITO MEDICAL AI
+ * en PRODUCCIÓN PRIVADA (2026-12-15): el Worker, la D1, el R2 y el
+ * dominio app.recepcionmedica.com ya existen; Messenger sigue con el
+ * candado MESSENGER_TEST_PSID (solo Pandito) y NO se quita aquí.
  *
  * Qué hace hoy:
  *   - Por defecto (y con --dry-run) SOLO valida el estado local
  *     (build/dist, bundle minificado si existe, wrangler.jsonc,
- *     migraciones) y lista, en orden, los pasos que haría un despliegue
- *     por API según docs/DEPLOY-API.md.
+ *     migraciones) y lista, en orden, los pasos de un despliegue
+ *     seguro sobre la producción privada existente.
  *   - No hace llamadas de red, no crea recursos de Cloudflare, no sube
- *     el Worker ni assets, no aplica migraciones y no toca secretos.
- *   - No lee ni imprime credenciales: no usa variables de entorno de
- *     tokens, no lee .dev.vars/.env y no contiene ningún secreto. De
- *     los secretos solo maneja NOMBRES (cuál se carga y cuáles deben
- *     estar ausentes en la demo), nunca valores.
+ *     el Worker ni assets, no aplica migraciones/seed y no toca
+ *     secretos ni vars del Worker. De los secretos solo maneja
+ *     NOMBRES (cuáles deben seguir presentes, candado incluido),
+ *     nunca valores.
  *
  * Qué NO hace todavía (a propósito):
  *   - Ejecutar el despliegue. Pedir --execute sin confirmación explícita
  *     se rechaza; y aun con confirmación, este esqueleto se detiene antes
  *     de cualquier escritura y remite al coordinador, que es quien toca
- *     Cloudflare/GitHub (CONTRACT.md) siguiendo docs/DEPLOY.md (ruta
- *     wrangler) o docs/DEPLOY-API.md (ruta conector/API, con su prueba
- *     temprana de assets/JWT antes de crear recursos y sus condiciones
- *     de parada).
+ *     Cloudflare/GitHub con autorización de Pandito.
+ *   - Quitar el candado MESSENGER_TEST_PSID, abrir a pacientes, aplicar
+ *     seed-demo.sql sobre producción o borrar vars plain_text que ya
+ *     viven en el Worker (site key de Turnstile, remitente de correo):
+ *     wrangler.jsonc lleva keep_vars=true justo para conservarlas.
  *
  * Uso:
  *   node scripts/deploy-api.mjs              # dry-run (por defecto)
  *   node scripts/deploy-api.mjs --dry-run    # dry-run explícito
  *   node scripts/deploy-api.mjs --bundle=/tmp/pma-bundle/index.js
  *   node scripts/deploy-api.mjs --help
- *   --execute sin --confirm=DESPLEGAR-DEMO se rechaza (salida 2) y aun
- *   con confirmación este esqueleto no despliega: imprime el plan exacto
- *   (build/tests/smoke frescos, prueba assets/JWT antes de crear
- *   recursos, D1, migraciones+seed, R2 gratis, Worker con assets y
- *   bindings DB/MEDIA/ASSETS, cron cada 15 min, vars demo explícitas,
- *   APP_BASE_URL solo en un segundo PUT tras habilitar y verificar la
- *   URL real, SESSION_SECRET generado sin imprimirlo, verificación
- *   pública/reserva/admin y rollback) y se detiene ante cualquier paso
- *   que implique pago.
+ *   --execute sin --confirm=DESPLEGAR-PRODUCCION-PRIVADA se rechaza
+ *   (salida 2) y aun con confirmación este esqueleto no despliega:
+ *   imprime el plan exacto y se detiene ante cualquier paso que
+ *   implique pago, quitar el candado o abrir al público.
  *
  * Salida: 0 si la validación local pasa; 1 si falta build/dist u otro
  * requisito local; 2 si se pide ejecutar sin la confirmación requerida
@@ -48,7 +46,7 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const CONFIRM_PHRASE = "DESPLEGAR-DEMO";
+const CONFIRM_PHRASE = "DESPLEGAR-PRODUCCION-PRIVADA";
 const DEFAULT_BUNDLE = "/tmp/pma-bundle/index.js";
 // Límites Static Assets en Free (docs/DEPLOY-API.md §13).
 const MAX_ASSET_FILES = 20000;
@@ -57,36 +55,48 @@ const MAX_ASSET_BYTES = 25 * 1024 * 1024;
 // 1,236,998 B (base64 ~1.65 MB, cerca del ARG_MAX típico de ~2 MB).
 const BUNDLE_UNMINIFIED_HINT_BYTES = 1000000;
 const BUNDLE_BASE64_WARN_BYTES = 1400000;
-// Secretos por NOMBRE (nunca valores): en la demo solo se carga
-// SESSION_SECRET; todos los demás deben estar AUSENTES para que las
-// integraciones queden apagadas (cero salidas externas).
-const DEMO_SECRET_TO_LOAD = "SESSION_SECRET";
-const PROVIDER_SECRETS_MUST_BE_ABSENT = [
+// Secretos por NOMBRE (nunca valores): en producción privada deben
+// seguir PRESENTES en el Worker tras cualquier deploy (keep_bindings /
+// keep_vars); este script jamás los crea, rota ni borra. El candado
+// MESSENGER_TEST_PSID va primero a propósito: si falta, se detiene todo
+// (sin él, Messenger se abriría a pacientes).
+const REQUIRED_SECRETS_PRESENT = [
+  "MESSENGER_TEST_PSID",
+  "SESSION_SECRET",
   "DEEPSEEK_API_KEY",
   "META_PAGE_ACCESS_TOKEN",
   "META_APP_SECRET",
   "META_VERIFY_TOKEN",
   "RESEND_API_KEY",
   "TURNSTILE_SECRET_KEY",
+  "ZAPIER_BRIDGE_SECRET",
+  "ZAPIER_OUTBOUND_WEBHOOK_URL",
   "GOOGLE_CLIENT_ID",
   "GOOGLE_CLIENT_SECRET",
+  "GOOGLE_REDIRECT_URI",
   "TOKEN_ENCRYPTION_KEY",
 ];
-// Config de integración no secreta pero igualmente ausente en la demo
-// (misma lista que el smoke fuerza vacía en local): sin remitente de
-// Resend, sin site key de Turnstile, sin modelo DeepSeek ni redirect
-// de Google no hay media integración encendida. META_PAGE_ID es la
-// única excepción deliberada (ID público; sin tokens no envía nada).
-const DEMO_INTEGRATION_VARS_MUST_BE_ABSENT = [
+// Vars plain_text que ya viven en el Worker y cuyo valor NO está en el
+// repo (la site key pública de Turnstile no se inventa ni se copia de
+// memoria; el remitente de correo tampoco va en wrangler.jsonc): se
+// conservan con keep_vars=true y se verifican por NOMBRE en el Worker
+// antes/después del deploy, nunca se fijan desde este repo.
+const PLAIN_VARS_PRESERVED_NOT_IN_REPO = [
   "TURNSTILE_SITE_KEY",
   "RESEND_FROM_EMAIL",
+];
+// Config que tampoco debe aparecer en wrangler.jsonc: el modelo
+// DeepSeek vigente y el redirect de Google viven en el Worker (el
+// redirect como secreto); fijarlos aquí sin verificarlos en vivo
+// podría pisar los valores reales.
+const VARS_MUST_NOT_BE_IN_WRANGLER = [
+  ...PLAIN_VARS_PRESERVED_NOT_IN_REPO,
   "DEEPSEEK_MODEL",
   "GOOGLE_REDIRECT_URI",
 ];
 const EXPECTED_MIGRATIONS = ["0001_init.sql", "0002_fixes.sql", "seed-demo.sql"];
-// Foto optimizada de la demo: viaja como Static Assets same-origin.
-// R2 MEDIA queda para un servido futuro; hoy no sirve la foto.
-const REQUIRED_DEMO_PHOTO_ASSETS = [
+// Foto optimizada de la doctora: viaja como Static Assets same-origin.
+const REQUIRED_DOCTOR_PHOTO_ASSETS = [
   "images/dra-blanca-carranza-900x1100.webp",
   "images/dra-blanca-carranza-900x1100.jpg",
   "images/dra-blanca-carranza-720x880.webp",
@@ -296,19 +306,19 @@ function validateLocal(bundlePath) {
     for (const f of files) {
       console.log(`          - /${rel(f)} (${statSync(f).size} B)`);
     }
-    // Demo fuera de buscadores: el rebuild debe conservar el
-    // noindex,nofollow de index.html en dist/index.html (se retira
-    // solo en producción validada). Sin esto, no compartir URL alguna.
+    // Producción PRIVADA fuera de buscadores: el rebuild debe conservar
+    // el noindex,nofollow de index.html en dist/index.html (se retira
+    // solo al abrir al público, con autorización). Sin esto, no desplegar.
     const distIndexHtml = readFileSync(distIndex, "utf8");
     if (
       /<meta[^>]+name=["']robots["'][^>]+content=["'][^"']*noindex[^"']*nofollow[^"']*["']/i.test(distIndexHtml) ||
       /<meta[^>]+content=["'][^"']*noindex[^"']*nofollow[^"']*["'][^>]+name=["']robots["']/i.test(distIndexHtml)
     ) {
-      ok("dist/index.html conserva meta robots noindex,nofollow (demo no indexable)");
+      ok("dist/index.html conserva meta robots noindex,nofollow (producción privada no indexable)");
     } else {
-      fail("dist/index.html sin meta robots noindex,nofollow: la demo quedaría indexable; corregir index.html y rebuild limpio antes de desplegar o compartir cualquier URL");
+      fail("dist/index.html sin meta robots noindex,nofollow: la producción privada quedaría indexable; corregir index.html y rebuild limpio antes de desplegar");
     }
-    // Service worker de la demo: el rebuild debe copiar el actual
+    // Service worker: el rebuild debe copiar el actual
     // (VERSION = 'v6', DEPLOY-API §2); un dist/ viejo puede traer una
     // versión anterior y servir una SPA cacheada distinta.
     const distSw = join(distDir, "sw.js");
@@ -336,22 +346,22 @@ function validateLocal(bundlePath) {
       warn("dist/assets/ vacío o ausente: ¿build incompleto?");
     }
     const relFiles = new Set(files.map(rel));
-    const missingPhotos = REQUIRED_DEMO_PHOTO_ASSETS.filter((name) => !relFiles.has(name));
+    const missingPhotos = REQUIRED_DOCTOR_PHOTO_ASSETS.filter((name) => !relFiles.has(name));
     if (missingPhotos.length === 0) {
       ok(
-        "foto demo optimizada completa en dist/images/: " +
-          "900x1100.webp/.jpg y 720x880.webp/.jpg (assets same-origin; R2 MEDIA aún no sirve foto)",
+        "foto de la doctora optimizada completa en dist/images/: " +
+          "900x1100.webp/.jpg y 720x880.webp/.jpg (assets same-origin)",
       );
     } else {
       fail(
-        "faltan variantes optimizadas de la foto demo en dist/images/: " +
+        "faltan variantes optimizadas de la foto de la doctora en dist/images/: " +
           `${missingPhotos.join(", ")}; rebuild limpio y verificar las 4 antes de la prueba de assets`,
       );
     }
-    for (const name of REQUIRED_DEMO_PHOTO_ASSETS) {
+    for (const name of REQUIRED_DOCTOR_PHOTO_ASSETS) {
       const photoPath = join(distDir, name);
       if (existsSync(photoPath) && statSync(photoPath).size === 0) {
-        fail(`variante de foto demo vacía en dist/: /${name}`);
+        fail(`variante de foto de la doctora vacía en dist/: /${name}`);
       }
     }
     if (files.length > MAX_ASSET_FILES) {
@@ -451,27 +461,27 @@ function validateLocal(bundlePath) {
       }
       if (Array.isArray(config.compatibility_flags) && config.compatibility_flags.includes("nodejs_compat")) ok("compatibility_flags incluye nodejs_compat");
       else fail("compatibility_flags no incluye nodejs_compat (el PUT debe replicarlo, DEPLOY-API §7)");
-      if (config.workers_dev === true) ok("workers_dev: true (se habilita por API en el paso 6 del plan)");
-      else fail("workers_dev no es true en wrangler.jsonc: la demo debe habilitarse solo en workers.dev, sin dominio definitivo (DEPLOY-API §9)");
+      if (config.workers_dev === true) ok("workers_dev: true (subdominio workers.dev sigue habilitado; el dominio app.recepcionmedica.com se gestiona en Cloudflare)");
+      else fail("workers_dev no es true en wrangler.jsonc: no cambiarlo sin verificar en vivo qué URL dejaría de responder");
       if (config.observability?.enabled === true) ok("observability.enabled: true");
       else fail("observability.enabled no es true en wrangler.jsonc (el PUT debe replicarlo para revisar logs sin secretos)");
-      // Overrides por entorno (env.production.vars/routes/...): la demo
-      // es una sola config fail-closed; un override podría encender
-      // producción o un dominio por la ruta wrangler sin que el plan
-      // API lo replique. Se rechaza, no se ignora en silencio.
+      // Overrides por entorno (env.*.vars/routes/...): una sola config
+      // de producción privada fail-closed; un override podría cambiar
+      // vars o dominios por la ruta wrangler sin que el plan lo
+      // replique. Se rechaza, no se ignora en silencio.
       if (
         config.env !== undefined &&
         !(config.env && typeof config.env === "object" && Object.keys(config.env).length === 0)
       ) {
-        fail("wrangler.jsonc trae env.* (overrides por entorno): no autorizado en la demo; una sola config demo fail-closed");
+        fail("wrangler.jsonc trae env.* (overrides por entorno): no autorizado; una sola config de producción privada fail-closed");
       }
-      // Claves top-level fuera de la config demo documentada: solo se
+      // Claves top-level fuera de la config documentada: solo se
       // nombra la clave (nunca su valor) para que el coordinador la
       // revise; p. ej. account_id fijaría una cuenta sin verificar,
       // tail_consumers/logpush sacarían logs a otro destino.
       const knownTopLevel = new Set([
         "$schema", "name", "main", "compatibility_date", "compatibility_flags",
-        "workers_dev", "vars", "assets", "triggers", "d1_databases",
+        "workers_dev", "keep_vars", "vars", "assets", "triggers", "d1_databases",
         "r2_buckets", "observability",
         // Ya rechazadas abajo con su propio [falta]; no duplicar aviso.
         "route", "routes", "custom_domains", "env",
@@ -487,7 +497,7 @@ function validateLocal(bundlePath) {
       for (const key of ["route", "routes", "custom_domains"]) {
         const value = config[key];
         if (value !== undefined && !(Array.isArray(value) && value.length === 0)) {
-          fail(`wrangler.jsonc trae ${key}: no autorizado en la demo (sin dominio definitivo ni rutas de pago)`);
+          fail(`wrangler.jsonc trae ${key}: el dominio app.recepcionmedica.com se gestiona en Cloudflare; declararlo aquí sin verificarlo en vivo podría pisarlo`);
         }
       }
       for (const key of [
@@ -509,7 +519,7 @@ function validateLocal(bundlePath) {
           (Array.isArray(value) && value.length > 0) ||
           (value && typeof value === "object" && Object.keys(value).length > 0);
         if (nonEmpty) {
-          fail(`binding/config extra no esperado en wrangler.jsonc: ${key} (solo DB, MEDIA y ASSETS en la demo)`);
+          fail(`binding/config extra no esperado en wrangler.jsonc: ${key} (solo DB, MEDIA y ASSETS en producción privada)`);
         }
       }
 
@@ -521,14 +531,14 @@ function validateLocal(bundlePath) {
         if (d1.migrations_dir === undefined || d1.migrations_dir === "migrations") {
           ok("D1 binding DB -> pandito-medical-ai (migraciones: migrations)");
         } else {
-          fail("migrations_dir en wrangler.jsonc no es \"migrations\" (valor no impreso): el plan y el smoke aplican migrations/0001, 0002 y seed-demo.sql");
+          fail("migrations_dir en wrangler.jsonc no es \"migrations\" (valor no impreso)");
         }
         if (!d1.database_id || d1.database_id === "REPLACE_AFTER_CREATE") {
-          warn("database_id sigue en placeholder honesto REPLACE_AFTER_CREATE: la D1 aún no existe; se reemplaza solo tras crearla y verificar su UUID (no es un secreto)");
+          fail("database_id en placeholder: la D1 de producción ya existe; debe ir su UUID real verificado, nunca un placeholder");
         } else if (
           /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(d1.database_id)
         ) {
-          ok("database_id con formato UUID en wrangler.jsonc (valor no impreso; verificar contra la D1 real antes de desplegar)");
+          ok("database_id con formato UUID en wrangler.jsonc (valor no impreso; verificar contra la D1 real de producción antes de desplegar)");
         } else {
           fail("database_id en wrangler.jsonc no es placeholder ni UUID válido (valor no impreso): no inventar ni reutilizar un ID sin verificar la D1 real");
         }
@@ -536,7 +546,7 @@ function validateLocal(bundlePath) {
         fail("debe haber exactamente un binding D1 \"DB\" -> pandito-medical-ai en wrangler.jsonc");
       }
       // remote:true haría que wrangler dev/migraciones locales tocaran
-      // la D1/R2 remota: la demo local y el smoke son solo locales.
+      // la D1/R2 remota de producción: lo local y el smoke son solo locales.
       if (d1?.remote === true) {
         fail("binding D1 con remote:true en wrangler.jsonc: lo local jamás debe tocar la D1 remota");
       }
@@ -546,7 +556,7 @@ function validateLocal(bundlePath) {
       const r2List = Array.isArray(config.r2_buckets) ? config.r2_buckets : [];
       const r2 = r2List[0];
       if (r2List.length === 1 && r2?.binding === "MEDIA" && r2?.bucket_name === "pandito-medical-ai-media") {
-        ok("R2 binding MEDIA -> pandito-medical-ai-media (privado, capa gratis)");
+        ok("R2 binding MEDIA -> pandito-medical-ai-media (privado)");
       } else {
         fail("debe haber exactamente un binding R2 \"MEDIA\" -> pandito-medical-ai-media en wrangler.jsonc");
       }
@@ -562,8 +572,27 @@ function validateLocal(bundlePath) {
       if (config.assets?.directory !== "./dist") {
         fail("assets.directory no es ./dist (valor no impreso): el manifest sale de dist/");
       }
-      if (config.assets?.run_worker_first) {
-        fail("assets.run_worker_first está activo en wrangler.jsonc: no es la config demo documentada; revisar antes de desplegar");
+      // run_worker_first exacto: la API y la cáscara (/, index,
+      // manifest, offline, /manage/*, /admin*) siempre pasan por el
+      // Worker; sin esto un asset taparía una ruta /api/* y la
+      // cáscara dinámica DEMO/noindex por tenant nunca correría.
+      const expectedRunWorkerFirst = ["/api/*", "/", "/index.html", "/manifest.webmanifest", "/offline.html", "/offline", "/manage", "/manage/*", "/admin", "/admin/*"];
+      if (
+        Array.isArray(config.assets?.run_worker_first) &&
+        config.assets.run_worker_first.length === expectedRunWorkerFirst.length &&
+        config.assets.run_worker_first.every((v, i) => v === expectedRunWorkerFirst[i])
+      ) {
+        ok("assets.run_worker_first: API + cáscara por el Worker");
+      } else {
+        fail("assets.run_worker_first no es la lista esperada (API + cáscara) en wrangler.jsonc (valor no impreso)");
+      }
+      // keep_vars: sin él, un deploy desde este archivo borraría las
+      // vars plain_text que ya viven en el Worker y no están en el repo
+      // (site key de Turnstile, remitente de correo).
+      if (config.keep_vars === true) {
+        ok("keep_vars: true (se conservan las vars plain_text del Worker que no viven en el repo)");
+      } else {
+        fail("keep_vars no es true en wrangler.jsonc: un deploy borraría vars plain_text existentes del Worker (Turnstile/correo)");
       }
       if (config.assets?.not_found_handling === "single-page-application") {
         ok("assets.not_found_handling: single-page-application");
@@ -572,72 +601,72 @@ function validateLocal(bundlePath) {
       }
       console.log("          /api/health exige DB + MEDIA + ASSETS: si falta un binding responde 503");
       const crons = Array.isArray(config.triggers?.crons) ? config.triggers.crons : [];
-      if (crons.length === 1 && crons[0] === "*/15 * * * *") ok("cron: */15 * * * *");
-      else fail("cron en wrangler.jsonc no es exactamente */15 * * * * (valor no impreso)");
+      // Producción hoy: */15. El código ya asume red cada 5 min, así que
+      // */5 es el valor nuevo autorizado para el próximo deploy; ningún
+      // otro cron (ni dos) pasa.
+      if (crons.length === 1 && (crons[0] === "*/15 * * * *" || crons[0] === "*/5 * * * *")) {
+        ok(`cron: ${crons[0]}${crons[0] === "*/5 * * * *" ? " (nuevo; en vivo sigue */15 hasta desplegar)" : ""}`);
+      } else {
+        fail("cron en wrangler.jsonc no es exactamente */15 * * * * (actual) ni */5 * * * * (nuevo) (valor no impreso)");
+      }
 
-      // Vars demo exactas. Nunca se imprimen valores arbitrarios de la
-      // config: solo se confirman los valores demo conocidos y no
-      // sensibles; cualquier desviación se reporta sin eco del valor,
-      // por si alguien metió un secreto en vars por error.
+      // Vars de producción privada exactas. Nunca se imprimen valores
+      // arbitrarios de la config: solo se confirman los valores
+      // conocidos y no sensibles; cualquier desviación se reporta sin
+      // eco del valor, por si alguien metió un secreto en vars.
       const vars =
         config.vars && typeof config.vars === "object" && !Array.isArray(config.vars)
           ? config.vars
           : {};
       if (config.vars !== undefined && vars !== config.vars) {
-        fail("vars en wrangler.jsonc no es un objeto (valor no impreso): las vars demo deben declararse como objeto");
+        fail("vars en wrangler.jsonc no es un objeto (valor no impreso): las vars deben declararse como objeto");
       }
       const expectedVars = {
-        APP_ENV: "demo",
-        DEMO_MODE: "true",
+        APP_ENV: "production",
+        DEMO_MODE: "false",
         TIMEZONE: "America/Mexico_City",
       };
       for (const [name, expected] of Object.entries(expectedVars)) {
         if (vars[name] === expected) ok(`var ${name}=${expected}`);
-        else fail(`var ${name} no es "${expected}" (valor no impreso): la demo es fail-closed y exige APP_ENV=demo + DEMO_MODE=true`);
+        else fail(`var ${name} no es "${expected}" (valor no impreso): producción privada exige APP_ENV=production + DEMO_MODE=false, sin señales contradictorias`);
       }
       if (vars.META_PAGE_ID === "1121622451045438") {
-        ok("var META_PAGE_ID correcta (ID público; sin tokens, Messenger sigue apagado)");
+        ok("var META_PAGE_ID correcta (ID público de Ginecologia Integral Gto)");
       } else {
-        fail("var META_PAGE_ID ausente o distinta a la página demo documentada (valor no impreso)");
+        fail("var META_PAGE_ID ausente o distinta a la página documentada (valor no impreso)");
       }
-      // Secretos por nombre: ninguno debe vivir en vars (plain_text).
-      for (const name of [DEMO_SECRET_TO_LOAD, ...PROVIDER_SECRETS_MUST_BE_ABSENT]) {
+      // Secretos por nombre: ninguno debe vivir en vars (plain_text),
+      // candado MESSENGER_TEST_PSID incluido: vive solo en el Worker.
+      for (const name of REQUIRED_SECRETS_PRESENT) {
         if (name in vars) {
-          fail(`var ${name} presente en wrangler.jsonc (valor no impreso): los secretos no van en vars; en la demo solo se carga SESSION_SECRET por API y el resto debe estar ausente`);
+          fail(`var ${name} presente en wrangler.jsonc (valor no impreso): los secretos no van en vars ni en el repo; viven solo en el Worker por flujo seguro`);
         }
       }
-      for (const name of DEMO_INTEGRATION_VARS_MUST_BE_ABSENT) {
+      for (const name of VARS_MUST_NOT_BE_IN_WRANGLER) {
         if (name in vars) {
-          fail(`var ${name} presente en wrangler.jsonc (valor no impreso): config de integración que en la demo debe estar ausente (integraciones apagadas; el smoke la fuerza vacía en local)`);
+          fail(`var ${name} presente en wrangler.jsonc (valor no impreso): su valor vigente vive en el Worker y no se fija desde el repo sin verificarlo en vivo; keep_vars la conserva`);
         }
       }
       const knownVars = new Set([...Object.keys(expectedVars), "META_PAGE_ID", "APP_BASE_URL"]);
       for (const name of Object.keys(vars)) {
-        if (!knownVars.has(name) && name !== DEMO_SECRET_TO_LOAD && !PROVIDER_SECRETS_MUST_BE_ABSENT.includes(name) && !DEMO_INTEGRATION_VARS_MUST_BE_ABSENT.includes(name)) {
+        if (!knownVars.has(name) && !REQUIRED_SECRETS_PRESENT.includes(name) && !VARS_MUST_NOT_BE_IN_WRANGLER.includes(name)) {
           warn(`var no esperada en wrangler.jsonc: ${name} (solo nombre; verificar que no sea un secreto ni active una integración)`);
         }
       }
-      if ("APP_BASE_URL" in vars) {
-        // Igualdad exacta sin imprimir el valor: ni credenciales, ni
-        // query/hash, ni puerto, ni slash final pegados a la URL
-        // esperada (un ?token=... pasaría un chequeo por hostname y
-        // terminaría en cada enlace absoluto que genere la demo). La
-        // igualdad con la URL real se verifica tras habilitar
-        // workers.dev (paso 6 del plan).
-        const valid =
-          vars.APP_BASE_URL === "https://pandito-medical-ai.pandito-mx.workers.dev";
-        if (valid) {
-          warn("APP_BASE_URL ya está en wrangler.jsonc (valor no impreso): este dry-run offline NO verifica que la URL exista; solo es válida si workers.dev ya fue habilitado y esa URL real respondió exacta");
-        } else {
-          fail("APP_BASE_URL en wrangler.jsonc no es https://pandito-medical-ai.pandito-mx.workers.dev sin slash final (valor no impreso)");
-        }
+      // APP_BASE_URL exacta de producción privada, sin slash final:
+      // igualdad exacta sin imprimir el valor (ni credenciales, ni
+      // query/hash, ni puerto pegados a la URL esperada).
+      if (vars.APP_BASE_URL === "https://app.recepcionmedica.com") {
+        ok("var APP_BASE_URL=https://app.recepcionmedica.com (sin slash final)");
       } else {
-        ok("APP_BASE_URL aún no fijada (correcto hoy: no hay Worker ni URL real; se fija solo tras habilitar workers.dev y verificar la URL que responde, paso 6)");
+        fail("APP_BASE_URL en wrangler.jsonc no es https://app.recepcionmedica.com sin slash final (valor no impreso)");
       }
     }
   }
 
-  // Migraciones que se aplicarían (orden exacto; seed solo demo).
+  // Migraciones del repo (orden exacto). En producción privada el
+  // seed NO se reaplica: solo migraciones nuevas pendientes, con
+  // respaldo previo y autorización.
   const migrationsDir = join(ROOT, "migrations");
   if (!existsSync(migrationsDir)) {
     fail("carpeta migrations/ no existe");
@@ -657,7 +686,7 @@ function validateLocal(bundlePath) {
       else console.log(`          - ${name} (${size} B, base64 ~${Math.ceil(size / 3) * 4} B en su llamada /query)`);
     }
     if (sql.includes("seed-demo.sql")) {
-      warn("seed-demo.sql es SOLO demo (datos y contraseñas ficticias): nunca sobre una base con pacientes reales");
+      warn("seed-demo.sql NO se reaplica en producción privada (trae datos demo y parches de estado ya aplicados); solo migraciones nuevas pendientes con respaldo previo");
     }
   }
 
@@ -671,184 +700,84 @@ function validateLocal(bundlePath) {
 
 function listSteps() {
   console.log(`
-Plan exacto del despliegue por API (NO ejecutado; detalle en
-docs/DEPLOY-API.md §11, orden: build/tests/smoke frescos -> cuenta ->
-prueba assets/JWT -> D1 -> R2 -> assets -> Worker sin APP_BASE_URL ->
-cron/subdomain -> verificar URL real -> segundo PUT con APP_BASE_URL ->
-SESSION_SECRET -> verificación -> rollback si algo falla):
+Plan exacto de despliegue sobre PRODUCCIÓN PRIVADA existente (NO
+ejecutado; el Worker/D1/R2/dominio ya existen y Messenger sigue con el
+candado MESSENGER_TEST_PSID, que NO se quita en este plan):
 
-  Puerta previa (sin esto no se crea nada): rebuild limpio de dist/
-     (conservando el noindex,nofollow de la demo en dist/index.html),
-     typecheck, suite completa de tests y puerta de smoke completa
-     en la misma corrida sobre el árbol congelado
+  Puerta previa (sin esto no se despliega nada): rebuild limpio de
+     dist/ (conservando el noindex,nofollow de producción privada en
+     dist/index.html), typecheck, suite completa de tests y puerta de
+     smoke completa en la misma corrida sobre el árbol congelado
      (npm run build && npm run smoke -> SMOKE OK: 15/15, exit 0;
-     12/12 con --base-url y el 14/14 histórico no la sustituyen);
-     bundle minificado generado; y las 4 variantes
+     12/12 con --base-url no la sustituye); bundle minificado generado
+     (wrangler deploy --dry-run --minify); y las 4 variantes
      optimizadas de la foto presentes en dist/images/
-     (900x1100.webp/.jpg y 720x880.webp/.jpg). La foto va como assets
-     demo same-origin; R2 MEDIA es futuro y hoy no tiene servido.
+     (900x1100.webp/.jpg y 720x880.webp/.jpg).
 
-  0. Cuenta y URL (solo lectura): verificar que es la cuenta Cloudflare
-     de Pandito (debe verse el bucket pandito-mx-product-images de
-     PANDITO MX; si no, cuenta equivocada: detenerse) y leer el
-     subdominio workers.dev de la cuenta (verificado: pandito-mx).
-     Estado esperado hoy: NO existen la D1, el bucket R2 ni el Worker
-     de PANDITO MEDICAL AI; si alguno aparece, detenerse y reconciliar
-     antes de crear o reutilizar (nunca duplicar). Con el subdominio
-     solo se conoce la URL ESPERADA
-     (https://pandito-medical-ai.pandito-mx.workers.dev): todavía no
-     existe, no se comparte y NO se fija APP_BASE_URL todavía.
-     API (solo lectura, una llamada execute): GET /accounts/{id}/workers/subdomain,
-     GET /accounts/{id}/d1/database?name=pandito-medical-ai,
-     GET /accounts/{id}/r2/buckets, GET /accounts/{id}/workers/scripts.
-     Devolver solo: subdomain, nombres/uuid D1, nombres de buckets y si
-     existe el Worker. Parar si falta pandito-mx-product-images o si ya
-     existe alguno de los tres recursos de la demo.
-  1. Prueba de assets ANTES de crear recursos: sesión con un archivo
-     diminuto (/__probe.txt) e intento de subida por buckets. La subida
-     exige Authorization Bearer con el JWT de sesión y el conector no
-     permite fijar headers: si da 401/403, detenerse en esta ruta, no
-     insistir ni mandar el JWT en query/body/logs; Plan B/C de
-     DEPLOY-API §12 (SPA embebida o login OAuth de wrangler). La prueba
-     no crea D1/R2/Worker: a lo sumo deja contenido huérfano de assets
-     y una sesión que expira en 1 h.
-     API: POST /accounts/{id}/workers/scripts/pandito-medical-ai/assets-upload-session
-     body {manifest:{"/__probe.txt":{hash:BLAKE3("b2s="+"txt")[:32],size:2}}}
-     y luego POST /accounts/{id}/workers/assets/upload?base64=true
-     multipart con una parte nombre=<hash>, contenido "b2s=" (base64 de
-     "ok"), tipo text/plain; charset=utf-8. Devolver solo {ok} o el
-     status de error: JAMÁS el JWT de sesión/completado. 201/202 = ruta
-     viable; 401/403 = Plan B/C, sin reintentar con el JWT en query/body.
-  2. D1: crear la base pandito-medical-ai si no existe (capa gratis),
-     guardar su database_id en wrangler.jsonc (no es secreto; aún sin
-     repo de GitHub: commitear y verificar el commit remoto cuando el
-     repo exista, no afirmar subida antes), aplicar en orden
-     0001_init.sql, 0002_fixes.sql y seed-demo.sql (solo demo),
-     registrando los tres en d1_migrations. Verificar tenant-demo con
-     is_demo=1, usuarios demo y servicios > 0. Ojo: 0002 no es
-     idempotente; si una llamada falla o el resultado se desconoce,
-     verificar d1_migrations/esquema antes de reintentar, nunca a ciegas.
-     API: POST /accounts/{id}/d1/database body
-     {name:"pandito-medical-ai",primary_location_hint:"wnam"} -> guardar
-     result.uuid (verificar re-listando con ?name= que coincide; ese UUID
-     real va al binding DB y a wrangler.jsonc, nunca inventado). SQL por
-     POST /accounts/{id}/d1/database/{uuid}/query body {sql:"..."}: primero
-     CREATE TABLE IF NOT EXISTS d1_migrations, SELECT name FROM
-     d1_migrations para saltar lo aplicado, y por archivo una llamada con
-     el SQL íntegro + INSERT INTO d1_migrations (name) values ('<archivo>');
-     Devolver solo success/changes por sentencia. Verificación §4.4:
-     tenant-demo is_demo=1, usuarios demo, servicios>0, 3 filas en
-     d1_migrations. Si /query rechaza PRAGMA foreign_keys, quitar solo esa
-     línea al enviar y anotarlo.
-  3. R2: crear el bucket privado pandito-medical-ai-media si no existe
-     (capa gratis, Standard, sin r2.dev ni dominio público). Si
-     Cloudflare devuelve 10042 NotEntitled (403): detenerse.
-     API: POST /accounts/{id}/r2/buckets body
-     {name:"pandito-medical-ai-media",locationHint:"wnam"} (Standard por
-     defecto, privado, sin r2.dev). Verificar con GET /accounts/{id}/r2/buckets
-     que aparece. 10042/403 = parada total: nada de checkout ni método de
-     pago; solo capa gratis y solo si es gratis se crea.
-  4. Assets reales: manifest de todo dist/ (rebuild limpio previo,
-     incluidas las 4 variantes de foto en /images/) con
-     hash BLAKE3(base64+extensión)[:32], sesión creada justo antes de
-     subir (JWT de 1 h), subida por buckets y JWT de completado para
-     el PUT. Los JWT (sesión y completado) son secretos: nunca
-     imprimirlos ni guardarlos en archivos, GitHub, chat o logs; si
-     caducan, sesión nueva con el mismo manifest.
-     API: POST .../workers/scripts/pandito-medical-ai/assets-upload-session
-     body {manifest:{"/ruta":{hash,size},...}} con TODOS los archivos de
-     dist/ (hash BLAKE3(base64+extensión)[:32]); si buckets=[] el JWT de
-     sesión ya es el de completado. Si hay buckets: POST
-     /accounts/{id}/workers/assets/upload?base64=true, una llamada por
-     bucket, parte por archivo (nombre=hash, contenido=base64 como texto,
-     Content-Type=MIME del archivo); 202 en intermedios, 201 con JWT de
-     completado al final. Devolver solo conteos/estados, nunca los JWT.
-  5. Worker: PUT multipart con el bundle MINIFICADO
-     (wrangler deploy --dry-run --minify) y bindings exactos DB (D1
-     pandito-medical-ai), MEDIA (R2 pandito-medical-ai-media) y ASSETS
-     (/api/health responde 503 si falta cualquiera), vars demo
-     explícitas APP_ENV=demo, DEMO_MODE=true,
-     TIMEZONE=America/Mexico_City y META_PAGE_ID de wrangler.jsonc,
-     SIN APP_BASE_URL todavía (la URL aún no es real), assets
-     not_found_handling
-     single-page-application, observability y keep_bindings
-     [secret_text, secret_key] para no perder secretos entre deploys.
-     API: PUT /accounts/{id}/workers/scripts/pandito-medical-ai multipart
-     con parte metadata (application/json) {main_module:"worker.js",
-     compatibility_date de wrangler.jsonc, compatibility_flags:
-     ["nodejs_compat"], bindings:[{type:"d1",name:"DB",database_id:
-     "<UUID real del paso 2>"},{type:"r2_bucket",name:"MEDIA",bucket_name:
-     "pandito-medical-ai-media"},{type:"assets",name:"ASSETS"},
-     plain_text APP_ENV=demo, DEMO_MODE=true,
-     TIMEZONE=America/Mexico_City, META_PAGE_ID de wrangler.jsonc],
-     assets:{jwt:"<JWT completado paso 4>",config:{not_found_handling:
-     "single-page-application"}}, keep_bindings:["secret_text",
-     "secret_key"], observability:{enabled:true}} y parte worker.js
-     (application/javascript+module) con el bundle minificado. Sin
-     APP_BASE_URL en este PUT. Devolver solo {id,etag}.
-  6. Cron y subdomain: PUT de schedules con */15 * * * * (reemplaza los
-     del Worker; límite Free de 5 por cuenta: no borrar crons ajenos) y
-     habilitar este Worker en workers.dev (previews apagadas), sin crear
-     ni cambiar el subdominio de la cuenta. Verificar que la URL real
-     responde y anotarla exacta, sin slash final. Solo entonces,
-     segundo PUT completo (todos los bindings DB/MEDIA/ASSETS + vars
-     demo + keep_bindings + sesión de assets fresca) agregando
-     APP_BASE_URL con esa URL real verificada. Antes de ese PUT no se
-     anuncia la demo: los enlaces absolutos aún serían relativos.
-     API: PUT .../workers/scripts/pandito-medical-ai/schedules body
-     [{cron:"*/15 * * * *"}] (verificar con GET del mismo path: solo ese
-     cron) y POST .../workers/scripts/pandito-medical-ai/subdomain body
-     {enabled:true,previews_enabled:false} (verificar con GET: enabled
-     true). GET https://pandito-medical-ai.<subdomain real>.workers.dev/
-     debe responder; anotar esa URL exacta sin slash final SOLO si
-     responde. Segundo PUT = mismo multipart del paso 5 con sesión de
-     assets fresca y un binding plain_text más: APP_BASE_URL=<URL real
-     verificada>. Sin respuesta real no hay segundo PUT ni anuncio.
-  7. Secretos por nombre: el ÚNICO que se carga es SESSION_SECRET,
-     generado dentro de la llamada execute (48 bytes aleatorios) y
-     cargado por API sin imprimirlo, devolverlo ni guardarlo en
-     archivos (DEPLOY-API §10), después del segundo PUT con
-     APP_BASE_URL verificada y antes
-     de anunciar la URL. Deben quedar AUSENTES (cero salidas externas):
-     ${PROVIDER_SECRETS_MUST_BE_ABSENT.join(", ")};
-     y también la config de integración
-     ${DEMO_INTEGRATION_VARS_MUST_BE_ABSENT.join(", ")}.
-     Sin ellos DeepSeek/Messenger/Resend/Turnstile/Google quedan
-     apagados o en adaptador de prueba que registra y no envía; sin
-     automatización WhatsApp (solo Messenger; el teléfono público es
-     solo contacto tel:/wa.me).
-     API: PUT .../workers/scripts/pandito-medical-ai/secrets body
-     {name:"SESSION_SECRET",type:"secret_text",text:<48 bytes aleatorios
-     generados DENTRO de la llamada execute>}; devolver solo
-     {ok:true,secret:"SESSION_SECRET"}, jamás el valor. Verificar con
-     GET .../secrets: lista SOLO SESSION_SECRET (nombres/tipos).
-  8. Verificación antes de compartir la URL (DEPLOY-API §11/§11.1):
-     pública: GET / 200 con etiqueta DEMO y meta robots
-     noindex,nofollow, las 4 variantes
-     /images/dra-blanca-carranza-{900x1100,720x880}.{webp,jpg} en 200,
-     GET /api/health con
-     ok=true, env=demo, demo=true y bindings db/media/assets en true,
-     GET /api/public/site y /api/public/availability con el tenant
-     demo; reserva: POST /api/public/appointments con datos ficticios,
-     slot ocupado rechazado, cancelación por enlace de gestión y slot
-     liberado; admin: login demo (incl. repetido por el riesgo
-     CPU/PBKDF2 en Free), la reserva visible en el panel,
-     /api/admin/integrations sin proveedores configurados y
-     notification-logs sin envíos reales; además GET de secrets
-     listando SOLO SESSION_SECRET (nombres, nunca valores), schedules
-     con */15 * * * * y logs sin errores 1102.
-  9. Rollback (DEPLOY-API §11.2): si ya había versión anterior, listar
-     versiones y desplegar la anterior al 100%, re-verificar
-     /api/health; en el primer despliegue no hay versión anterior:
-     deshabilitar workers.dev primero y, solo con decisión del
-     coordinador, borrar el Worker (se van cron/secrets/bindings; D1
-     y R2 no se borran en automático). D1 no se revierte con el
-     rollback de código: migraciones/seed se corrigen hacia adelante.
+  0. Estado vivo (solo lectura, antes de escribir): verificar que es
+     la cuenta Cloudflare de Pandito y que existen el Worker
+     pandito-medical-ai, la D1 pandito-medical-ai (UUID de
+     wrangler.jsonc), el bucket pandito-medical-ai-media, el cron
+     vigente (*/15 hoy; */5 al desplegar el nuevo) y el dominio
+     app.recepcionmedica.com. Leer settings
+     y confirmar por NOMBRE (nunca valores): secretos presentes
+     ${REQUIRED_SECRETS_PRESENT.join(", ")};
+     vars plain_text APP_ENV=production, DEMO_MODE=false,
+     APP_BASE_URL=https://app.recepcionmedica.com, TIMEZONE y
+     META_PAGE_ID de wrangler.jsonc, más las preservadas
+     ${PLAIN_VARS_PRESERVED_NOT_IN_REPO.join(" y ")}
+     (su valor no vive en el repo: no inventarlo ni copiarlo de
+     memoria). PARADA si falta MESSENGER_TEST_PSID (candado), si
+     APP_ENV/DEMO_MODE no son production/false, si falta alguna var
+     preservada o si algo no coincide: reconciliar antes de desplegar,
+     nunca «arreglarlo» quitando el candado ni abriendo a pacientes.
 
-  PARADA OBLIGATORIA si algo implica pago: Workers Paid, suscripción o
-  checkout de R2, agregar método de pago, dominio definitivo, subir de
-  plan o cualquier cobro. En ese caso detenerse y escalar a Pandito;
-  este plan es solo capa gratis y nada de eso está autorizado aquí.`);
+  1. Respaldo previo: export/respaldo de la D1 de producción y foto
+     de settings/bindings (nombres y vars plain, jamás valores de
+     secretos) para poder revertir. Sin respaldo verificado no hay
+     despliegue ni migración.
+
+  2. Migraciones: SOLO las nuevas pendientes de aplicar, en orden y
+     registradas en d1_migrations, verificando antes qué ya está
+     aplicado (0002 no es idempotente). seed-demo.sql NO se reaplica
+     en producción privada. Si una llamada falla o el resultado se
+     desconoce, verificar d1_migrations/esquema antes de reintentar,
+     nunca a ciegas. Sin migraciones nuevas, este paso se salta.
+
+  3. Worker + assets: desplegar el bundle minificado con bindings
+     exactos DB (D1 de producción), MEDIA (R2 privado) y ASSETS,
+     vars plain de wrangler.jsonc (APP_ENV=production,
+     DEMO_MODE=false, TIMEZONE=America/Mexico_City, META_PAGE_ID,
+     APP_BASE_URL=https://app.recepcionmedica.com), assets
+     not_found_handling single-page-application, run_worker_first
+     ["/api/*"], observability y keep_vars/keep_bindings para NO
+     perder secretos ni las vars plain preservadas
+     (${PLAIN_VARS_PRESERVED_NOT_IN_REPO.join(", ")}).
+     El dominio app.recepcionmedica.com y el cron se verifican,
+     no se recrean ni se pisan desde el repo.
+
+  4. Verificación tras el deploy (antes de darlo por bueno):
+     GET https://app.recepcionmedica.com/api/health con ok=true,
+     env=production, demo=false y bindings db/media/assets en true;
+     GET / 200 con noindex,nofollow; las 4 variantes de la foto en
+     200; settings re-leídos: candado MESSENGER_TEST_PSID sigue
+     presente por nombre, secretos requeridos completos y vars plain
+     preservadas intactas; cron sigue activo; logs sin errores
+     ni PII/secretos. Prueba de Messenger SOLO con la persona del
+     candado (Pandito): nadie más debe recibir respuesta automática.
+
+  5. Rollback: listar versiones y desplegar la anterior al 100%,
+     re-verificar /api/health y el candado por nombre. La D1 no se
+     revierte con el rollback de código: migraciones se corrigen
+     hacia adelante o se restaura el respaldo del paso 1 con
+     autorización expresa. Nunca se «revierte» quitando el candado,
+     volviendo a demo ni borrando vars/secretos.
+
+  PARADA OBLIGATORIA si algo implica pago (Workers Paid, checkout,
+  método de pago, dominio nuevo), quitar MESSENGER_TEST_PSID, abrir
+  a pacientes/público, retirar el noindex o aplicar el seed: eso
+  exige autorización expresa y separada de Pandito; este plan es
+  solo producción privada con candado.`);
 }
 
 function main() {
@@ -890,7 +819,7 @@ function main() {
     process.exit(2);
   }
 
-  console.log("PANDITO MEDICAL AI — deploy-api (esqueleto seguro)");
+  console.log("PANDITO MEDICAL AI — deploy-api (esqueleto seguro, producción privada con candado)");
   console.log(
     args.execute
       ? "Modo: --execute con confirmación (ver aviso final: no despliega)."

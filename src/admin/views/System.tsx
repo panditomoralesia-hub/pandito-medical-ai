@@ -1250,9 +1250,11 @@ const LOG_STATUS: Record<string, { tone: 'green' | 'red' | 'gold' | 'gray'; labe
 const logChannelLabel = (channel?: string) =>
   channel === 'email' ? 'Correo' : channel === 'messenger' ? 'Messenger' : 'Otro registro';
 const logProviderLabel = (provider?: string) =>
-  provider === 'messenger' ? 'Messenger'
-    : provider === 'resend' ? 'Resend'
-      : provider === 'deepseek' ? 'DeepSeek' : '—';
+  provider === 'messenger' || provider === 'meta_messenger' ? 'Messenger (Meta)'
+    : provider === 'zapier' ? 'Zapier → Messenger'
+      : provider === 'resend' ? 'Resend'
+        : provider === 'deepseek' ? 'DeepSeek'
+          : provider === 'demo' ? 'Prueba (sin envío)' : '—';
 
 function LogsTab() {
   const { data, error, loading, reload } = useLoad(() => adminApi.notificationLogs<{ logs: Log[] }>());
@@ -1286,7 +1288,16 @@ function LogsTab() {
           </tr></thead>
           <tbody>
             {logs.map((l) => {
-              const status = LOG_STATUS[String(l.status)] ?? { tone: 'gold' as const, label: l.status ?? '—' };
+              // DLQ visible: job failed con last_error dead_letter =
+              // intentos agotados, sin más reintentos (no un fallo
+              // transitorio que el cron vaya a rescatar).
+              const isDeadLetter =
+                l.source === 'notification_jobs' &&
+                l.status === 'failed' &&
+                String(l.lastError ?? '').startsWith('dead_letter:');
+              const status = isDeadLetter
+                ? { tone: 'red' as const, label: 'Falló definitivo · sin reintentos (DLQ)' }
+                : LOG_STATUS[String(l.status)] ?? { tone: 'gold' as const, label: l.status ?? '—' };
               return (
                 <tr key={l.id} className="border-b last:border-0" style={{ borderColor: 'var(--a-border)' }}>
                   <td className="py-2.5 pr-3 whitespace-nowrap">{l.createdAt ? fmtWhen(l.createdAt) : '—'}</td>

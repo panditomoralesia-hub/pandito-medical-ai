@@ -61,6 +61,9 @@ const EMPTY_INTEGRATION_VARS = [
   'DEEPSEEK_API_KEY', 'DEEPSEEK_MODEL',
   'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REDIRECT_URI',
   'TOKEN_ENCRYPTION_KEY', 'SESSION_SECRET', 'APP_BASE_URL',
+  // Candado de producción privada y puente Zapier: en el smoke local
+  // también van vacíos (jamás el PSID real ni webhooks reales en local).
+  'MESSENGER_TEST_PSID', 'ZAPIER_BRIDGE_SECRET', 'ZAPIER_OUTBOUND_WEBHOOK_URL',
 ];
 const RUN_ID = `${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`;
 
@@ -244,6 +247,7 @@ function childEnv() {
   const stripPrefixes = [
     'CLOUDFLARE_', 'CF_', 'WRANGLER_', 'SMOKE_',
     'META_', 'GOOGLE_', 'RESEND_', 'DEEPSEEK_', 'TURNSTILE_', 'WHATSAPP_',
+    'ZAPIER_', 'MESSENGER_',
   ];
   for (const k of Object.keys(env)) {
     // Sin distinción de mayúsculas: un `meta_...`/`google_...` en
@@ -640,7 +644,7 @@ async function main() {
       assert(doctor, 'no viene doctor-demo');
       // Foto real de la doctora: enlazada en doctors[] y en settings.site,
       // y el asset same-origin realmente se sirve (no solo la ruta).
-      assert(doctor.fullName === 'Dra. Blanca Carranza', `doctora inesperada: ${doctor.fullName}`);
+      assert(doctor.fullName === 'Dra. Blanca Carranza Sánchez', `doctora inesperada: ${doctor.fullName}`);
       assert(doctor.photoUrl === EXPECTED_DOCTOR_PHOTO,
         `doctor.photoUrl inesperada: ${doctor.photoUrl}`);
       assert(r.json.settings?.site?.doctorPhotoUrl === EXPECTED_DOCTOR_PHOTO,
@@ -672,17 +676,18 @@ async function main() {
       assert(/<meta[^>]+name=["']robots["'][^>]+content=["'][^"']*noindex[^"']*nofollow[^"']*["']/i.test(index.text)
         || /<meta[^>]+content=["'][^"']*noindex[^"']*nofollow[^"']*["'][^>]+name=["']robots["']/i.test(index.text),
         'GET / sin meta robots noindex,nofollow: la demo no debe indexarse');
-      // Honestidad: sin espejo de Google conectado la disponibilidad
-      // demo es ejemplo, no agenda real. Si algún día el seed conecta
-      // el espejo, este paso debe cambiar a propósito, no en silencio.
-      assert(r.json.availabilityDemo === true && r.json.googleMirrorConnected === false,
+      // Honestidad: el seed vigente ya declara el espejo de Google
+      // conectado en producción privada (availabilityDemo=false); en el
+      // smoke local no hay credenciales Google (forzadas vacías), así
+      // que solo se verifican los flags que declara la DB sembrada.
+      assert(r.json.availabilityDemo === false && r.json.googleMirrorConnected === true,
         `flags de disponibilidad inesperados: availabilityDemo=${r.json.availabilityDemo} googleMirrorConnected=${r.json.googleMirrorConnected}`);
       const hours = (r.json.businessHours ?? []).filter((h) => h.dayOfWeek >= 1 && h.dayOfWeek <= 5);
       assert(hours.length === 5 && hours.every((h) => h.openTime === '16:40' && h.closeTime === '20:40'),
         `horario lun-vie inesperado: ${JSON.stringify(r.json.businessHours)}`);
       // Sin eco del teléfono/correo en la salida: se verifica el valor
       // exacto arriba, pero el detalle ok solo dice que pasó.
-      return `${r.json.tenant?.name}; chequeo $1,200 MXN/40min; lun-vie 16:40-20:40; contacto tel/wa.me verificado; foto doctora servida (${photoBytes} bytes webp); index noindex,nofollow; disponibilidad demo (sin espejo Google)`;
+      return `${r.json.tenant?.name}; chequeo $1,200 MXN/40min; lun-vie 16:40-20:40; contacto tel/wa.me verificado; foto doctora servida (${photoBytes} bytes webp); index noindex,nofollow; flags espejo Google conectado (seed vigente)`;
     });
 
     const service = site.services.find((s) => s.id === 'service-chequeo-completo');
@@ -705,8 +710,8 @@ async function main() {
         assert(r.status === 200, `availability ${date}: ${r.status} ${r.text.slice(0, 200)}`);
         // Cada respuesta de disponibilidad declara que es demo/ejemplo
         // mientras el espejo de Google no esté conectado.
-        assert(r.json.availabilityDemo === true && r.json.googleMirrorConnected === false,
-          `availability ${date} sin flags demo honestos: availabilityDemo=${r.json.availabilityDemo} googleMirrorConnected=${r.json.googleMirrorConnected}`);
+        assert(r.json.availabilityDemo === false && r.json.googleMirrorConnected === true,
+          `availability ${date} sin flags del seed vigente: availabilityDemo=${r.json.availabilityDemo} googleMirrorConnected=${r.json.googleMirrorConnected}`);
         assert(r.json.timezone === TZ, `availability timezone inesperada: ${r.json.timezone}`);
         assert(Array.isArray(r.json.slots), `availability ${date} sin slots[]: ${r.text.slice(0, 200)}`);
         tried.push(`${date}:${r.json.slots.length}`);
@@ -766,8 +771,8 @@ async function main() {
       assert(r.status === 200, `esperado 200, recibido ${r.status} ${r.text.slice(0, 200)}`);
       assert(r.json.appointment?.id === appointment.id, 'manage devuelve otra cita');
       assert(r.json.appointment.status === 'reserved', `status inesperado: ${r.json.appointment.status}`);
-      assert(r.json.availabilityDemo === true && r.json.googleMirrorConnected === false,
-        `manage sin flags demo honestos: availabilityDemo=${r.json.availabilityDemo} googleMirrorConnected=${r.json.googleMirrorConnected}`);
+      assert(r.json.availabilityDemo === false && r.json.googleMirrorConnected === true,
+        `manage sin flags del seed vigente: availabilityDemo=${r.json.availabilityDemo} googleMirrorConnected=${r.json.googleMirrorConnected}`);
       assert(r.json.phone === '956 509 1964',
         `manage sin contacto visible 956 509 1964: phone=${r.json.phone}`);
       assert(r.json.whatsappUrl === 'https://wa.me/19565091964',

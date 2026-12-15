@@ -198,6 +198,9 @@ function deliveryLabel(m: Message): { text: string; warn: boolean } | null {
   }
   if (m.delivery === 'failed') return { text: 'No se envió (el canal no lo confirmó)', warn: true };
   if (m.delivery === 'sent') return { text: 'Enviado (confirmado por el canal)', warn: false };
+  if (m.delivery === 'accepted_by_zapier') {
+    return { text: 'Aceptado por Zapier (accepted_by_zapier): entrega final en Messenger no confirmada', warn: true };
+  }
   if (m.delivery === 'queued') return { text: 'En cola de envío, aún no confirmado', warn: true };
   if (m.direction !== 'outbound') return null;
   if (m.status === 'failed') return { text: 'No se pudo enviar', warn: true };
@@ -741,18 +744,20 @@ export default function Conversations({ toast }: { toast: Toast }) {
         ok?: boolean; sent?: boolean; detail?: string; delivery?: string;
         providerStatus?: string; message?: Message | null;
       }>(selected.id, { body });
-      // Solo sent=true (confirmación del proveedor vía servidor) es envío.
+      // Solo sent=true + delivery 'sent' es envío confirmado.
+      // accepted_by_zapier = Zapier aceptó, entrega no confirmada;
       // queued_test = demo/sin configurar; failed = el canal no confirmó.
       const sent = r.sent === true && r.delivery === 'sent';
+      const acceptedByZapier = r.delivery === 'accepted_by_zapier';
       const detail = r.detail ?? (sent
         ? 'Mensaje enviado y confirmado por el canal.'
         : r.delivery === 'queued_test'
           ? 'Mensaje guardado en cola de prueba: no se envió a la paciente.'
           : 'No se envió a la paciente: el canal no confirmó el envío.');
       setLastNotice({ conversationId: selected.id, delivery: r.delivery, sent, detail });
-      // Toast según delivery real: sent verde, queued_test ámbar (guardado
-      // sin enviar), failed rojo. Nunca verde sin confirmación del canal.
-      toast(detail, sent ? true : r.delivery === 'queued_test' ? 'info' : false);
+      // Toast según delivery real: sent verde, accepted_by_zapier y
+      // queued_test ámbar, failed rojo. Nunca verde sin confirmación.
+      toast(detail, sent ? true : r.delivery === 'queued_test' || acceptedByZapier ? 'info' : false);
       const stillOpen = selectedIdRef.current === selected.id;
       // Si el canal falló, el texto se conserva para corregir/reintentar;
       // enviado o en cola de prueba ya quedó registrado y se limpia (solo
@@ -760,7 +765,7 @@ export default function Conversations({ toast }: { toast: Toast }) {
       // Solo se limpia si el borrador sigue siendo el texto enviado: si la
       // persona cambió de hilo, volvió y ya escribió otra cosa, eso no se
       // borra aunque la respuesta llegue con este hilo abierto otra vez.
-      if (stillOpen && (sent || r.delivery === 'queued_test')) {
+      if (stillOpen && (sent || acceptedByZapier || r.delivery === 'queued_test')) {
         setReply((prev) => (prev.trim() === body ? '' : prev));
       }
       mutationSeqRef.current += 1;
@@ -1390,7 +1395,7 @@ export default function Conversations({ toast }: { toast: Toast }) {
                 )}
                 <footer className="a-border shrink-0 border-t px-4 py-4 sm:px-5">
                   {lastNotice?.conversationId === selected.id && (
-                    <Alert tone={lastNotice.sent ? 'success' : lastNotice.delivery === 'queued_test' ? 'info' : 'error'} className="mb-3">
+                    <Alert tone={lastNotice.sent ? 'success' : lastNotice.delivery === 'queued_test' || lastNotice.delivery === 'accepted_by_zapier' ? 'info' : 'error'} className="mb-3">
                       {lastNotice.detail}
                     </Alert>
                   )}

@@ -7,6 +7,11 @@
   <!-- Los teléfonos ya son enlaces tel: explícitos; sin autodetección,
        iOS no convierte fechas, precios ni horarios en enlaces falsos. -->
   <meta name="format-detection" content="telephone=no" />
+  <!-- Referrer-Policy también por meta: la URL de /manage/<token> no se
+       filtra al salir a sitios externos aunque la cáscara SPA se
+       sirva sin pasar por public/_headers. La cabecera equivalente va
+       en public/_headers (y debe ir en el Worker, ver ese archivo). -->
+  <meta name="referrer" content="no-referrer" />
   <title>Ginecología Integral Gto · Dra. Blanca Carranza — Demo</title>
   <meta name="description" content="Chequeo ginecológico completo con la Dra. Blanca Carranza en Ginecología Integral Gto: precio permanente de $1,200 MXN, sin fecha de término. Demo: disponibilidad de ejemplo, no real." />
   <!--
@@ -33,9 +38,9 @@
     El fondo inline cubre el lienzo mientras baja el CSS; al montar
     .pandito-admin su CSS ya pinta la raíz acorde al tema y el observador
     retira el estilo inline para que el toggle claro/oscuro mande.
-    Hoy no hay CSP (ni meta ni cabecera del Worker) que lo bloquee; si se
-    añade una, este script necesita su hash en script-src (sin
-    'unsafe-inline' global).
+    La CSP de public/_headers lo permite por su hash sha256 en
+    script-src (sin 'unsafe-inline' global): si este script cambia,
+    recalcular el hash o el primer paint del panel deja de correr.
   -->
   <script data-admin-theme-init>
     (() => {
@@ -172,10 +177,10 @@
     Tarjeta fija abajo a la derecha; en móvil sube por encima del CTA
     fijo de la pública (z-40, ~80px + safe-area) y queda bajo el modal
     de reserva (z-80), que además la oculta vía el script. Sin
-    animación: nada que apagar con prefers-reduced-motion. Hoy no hay
-    CSP; si se añade una, este <style> y el script de la guía necesitan
-    su hash en style-src/script-src (sin 'unsafe-inline' global),
-    recalculados sobre el dist/index.html servido.
+    animación: nada que apagar con prefers-reduced-motion. La CSP de
+    public/_headers permite este <style> vía style-src 'unsafe-inline'
+    (React también inyecta estilos) y el script de la guía por su hash
+    sha256 en script-src: si el script cambia, recalcular el hash.
   -->
   <style data-install-guide>
     .pandito-install-guide {
@@ -236,6 +241,8 @@
       Consulta de lunes a viernes, 4:40 p.m. a 8:40 p.m.<br />
       Teléfono y WhatsApp: <a href="tel:+19565091964">956 509 1964</a> ·
       Correo: <a href="mailto:ginecologiaintegralgto@gmail.com">ginecologiaintegralgto@gmail.com</a></p>
+      <p>Si escribes por Messenger puede atenderte «Inés», una asistente automatizada (no es una persona ni personal médico); puedes pedir hablar con una persona. Derechos ARCO: ginecologiaintegralgto@gmail.com.<br />
+      <a href="/privacidad">Aviso de privacidad</a> · <a href="/terminos">Términos</a> · <a href="/eliminar-datos">Eliminar mis datos</a></p>
     </div>
   </noscript>
   <!--
@@ -252,9 +259,9 @@
     diálogo modal abierto (reserva/privacidad, incluido el enlace
     directo ?reservar=1) o el aviso de actualización de main.tsx, para
     no tapar ni interrumpir. No hace red, no lee query/hash y solo
-    guarda la clave de descarte. Hoy no hay CSP; si se añade una, este
-    script necesita su hash en script-src, recalculado sobre el
-    dist/index.html servido (igual que el de tema del admin).
+    guarda la clave de descarte. La CSP de public/_headers lo permite
+    por su hash sha256 en script-src (igual que el de tema del admin):
+    si este script cambia, recalcular el hash.
   -->
   <script data-install-guide>
     (() => {

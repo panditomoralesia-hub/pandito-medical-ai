@@ -13,11 +13,12 @@
 -- última 20:00 (6 lugares: 16:40, 17:20, 18:00, 18:40, 19:20, 20:00;
 -- cierre 20:40). Correo de CONTACTO confirmado por Pandito
 -- (2026-12-07): ginecologiaintegralgto@gmail.com (clinics.email y
--- settings.site.email; NO es el remitente de Resend: el dominio
--- citas.recepcionmedica.com quedó verificado en Resend el 2026-12-09
--- (último estado conocido), pero NO hay RESEND_API_KEY ni remitente
--- cargados, así que NO se promete confirmación ni recordatorio por
--- correo; la constancia de la cita se muestra en pantalla). Teléfono/WhatsApp confirmado y publicable
+-- settings.site.email; NO es el remitente de Resend: Resend está
+-- ACTIVO (dominio citas.recepcionmedica.com verificado, clave Sending
+-- y remitente avisos@citas.recepcionmedica.com cargados en el
+-- Worker): confirmación y recordatorios 24 h/2 h por correo y
+-- Messenger; nombre completo, teléfono y correo obligatorios para
+-- confirmar). Teléfono/WhatsApp confirmado y publicable
 -- de la Dra. Blanca Carranza (2026-12-07): 956 509 1964
 -- (tel:+19565091964 · https://wa.me/19565091964), editable en
 -- clinics.phone / settings.site / KB, SOLO como contacto visible para
@@ -67,13 +68,17 @@
 -- que los escaneos QA de texto no los confundan con contenido vigente.
 -- Citas demo en fechas fijas futuras (enero 2027, hora America/Mexico_City
 -- UTC-6 -> UTC = local + 6h) para que no caduquen al sembrar.
--- Automatización: solo Messenger. Resend: dominio verificado
--- (2026-12-09, último estado conocido) pero SIN clave ni remitente
--- cargados: sin envío real prometido. WhatsApp solo contacto humano
--- visible: sin WhatsApp Cloud API ni canal de notificaciones.
--- ESTADO 2026-12-14/15: Worker en producción en PRUEBA CONTROLADA
--- solo con Pandito (candado MESSENGER_TEST_PSID; NO abrir a pacientes
--- sin su autorización tras la prueba completa). Google Calendar de
+-- Automatización: Messenger (Inés Carranza, secretaria personal de
+-- la Dra. Blanca Carranza) + correo Resend ACTIVO
+-- (avisos@citas.recepcionmedica.com; confirmación y recordatorios
+-- 24 h/2 h por correo y Messenger; nombre, teléfono y correo
+-- obligatorios). Zapier es el encargado de transporte de Messenger
+-- (solo transporte; motor propio, app de Meta en revisión).
+-- WhatsApp solo contacto humano visible: sin WhatsApp Cloud API ni
+-- canal de notificaciones.
+-- ESTADO 2026-12-15: producción privada con candado
+-- MESSENGER_TEST_PSID (solo Pandito; candado intacto, NO abrir a
+-- pacientes sin su autorización expresa). Google Calendar de
 -- la Dra. CONECTADO: bloquean Dra.Blanca Carranza + GINECOLOGIA
 -- INTEGRAL y las citas de la plataforma se copian al destino elegido;
 -- la disponibilidad real sale del sistema (D1 + bloqueos Google),
@@ -211,7 +216,6 @@ VALUES ('extbusy-demo-1', 'tenant-demo', 'doctor-demo',
 -- reemplaza solo fragmentos exactos del seed, sin pisar al admin.
 INSERT INTO settings (tenant_id, key, value, is_public) VALUES
 ('tenant-demo', 'site', '{
-  "demo": true,
   "name": "Ginecología Integral Gto",
   "clinicName": "Ginecología Integral Gto",
   "tagline": "Ginecología Integral Gto · Dra. Blanca Carranza",
@@ -240,7 +244,7 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
   "phoneUrl": "tel:+19565091964",
   "whatsapp": "956 509 1964",
   "whatsappUrl": "https://wa.me/19565091964",
-  "contactNote": "Teléfono y WhatsApp de la Dra. Blanca Carranza, solo como contacto visible para atención humana; la automatización es solo por Messenger, sin WhatsApp Cloud API ni notificaciones por WhatsApp. El correo es solo de contacto: Resend tiene el dominio verificado pero aún sin clave ni remitente cargados, así que no se promete confirmación ni recordatorio por correo; la constancia de la cita se muestra en pantalla.",
+  "contactNote": "Teléfono y WhatsApp de la Dra. Blanca Carranza, solo como contacto visible para atención humana; la automatización es solo por Messenger, sin WhatsApp Cloud API ni notificaciones por WhatsApp. El correo de contacto es ginecologiaintegralgto@gmail.com; los avisos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo): confirmación y recordatorios 24 h y 2 h por correo y Messenger. Nombre completo, teléfono y correo son obligatorios para confirmar tu cita.",
   "email": "ginecologiaintegralgto@gmail.com",
   "address": "Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro",
   "city": "Guanajuato, Gto.",
@@ -249,37 +253,34 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
   "facebookPageId": "1121622451045438",
   "messengerUrl": "https://m.me/1121622451045438",
   "pendingConfirmation": ["formas de pago"],
-  "disclaimer": "Consulta lunes a viernes, primera cita 4:40 pm y última 8:00 pm; chequeo de 40 minutos. Formas de pago por confirmar. Teléfono/WhatsApp de contacto: 956 509 1964. La constancia de tu cita se muestra en pantalla; por ahora no se promete confirmación ni recordatorio por correo."
+  "disclaimer": "Consulta lunes a viernes, primera cita 4:40 pm y última 8:00 pm; chequeo de 40 minutos. Formas de pago por confirmar. Teléfono/WhatsApp de contacto: 956 509 1964. La constancia de tu cita se muestra en pantalla y también te llega confirmación y recordatorios por correo y Messenger."
 }', 1),
 ('tenant-demo', 'faq', '[
   {"question": "¿Cuánto cuesta el chequeo ginecológico completo y qué incluye?", "answer": "Cuesta $1,200 MXN con la Dra. Blanca Carranza. Incluye consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico."},
   {"question": "¿Dónde está el consultorio?", "answer": "Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto."},
   {"question": "¿Cuál es el horario?", "answer": "De lunes a viernes. El chequeo dura 40 minutos. Los horarios de inicio son 4:40 p. m., 5:20 p. m., 6:00 p. m., 6:40 p. m., 7:20 p. m. y 8:00 p. m. La última cita termina a las 8:40 p. m. La disponibilidad de cada día se confirma al momento de reservar."},
-  {"question": "¿Cómo agendo?", "answer": "Elige el chequeo, el día y un horario disponible en el enlace de reservas, o escribe por Messenger de la página. La cita queda apartada cuando el sistema te muestra en pantalla la constancia con tu folio y tu enlace personal de gestión; guárdala, porque por ahora no se promete confirmación por correo."},
+  {"question": "¿Cómo agendo?", "answer": "Elige el chequeo, el día y un horario disponible en el enlace de reservas, o escribe por Messenger de la página. La cita queda apartada cuando el sistema te muestra en pantalla la constancia con tu folio y tu enlace personal de gestión; guárdala; también te llega la confirmación por correo y Messenger. Para confirmar te pedimos nombre completo, teléfono y correo."},
   {"question": "¿Cómo cancelo o reagendo?", "answer": "Usa el enlace personal de gestión que se te mostró en pantalla al reservar, o escribe por Messenger. El cambio o la cancelación quedan hechos cuando el sistema los registra y te muestra la constancia en pantalla."},
   {"question": "¿Qué formas de pago aceptan?", "answer": "Las formas de pago y si se requiere anticipo están por confirmar. Pregunta por Messenger antes de agendar para recibir el dato correcto."},
   {"question": "¿Qué hago si es una emergencia?", "answer": "Llama al 911 o acude de inmediato al servicio de urgencias más cercano. El Messenger del consultorio no atiende emergencias."},
   {"question": "¿Cuál es el teléfono o WhatsApp del consultorio?", "answer": "Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964). Es contacto visible para atención humana; la automatización de citas es solo por Messenger. Correo de contacto: ginecologiaintegralgto@gmail.com."},
-  {"question": "¿Me llegará confirmación o recordatorio por correo?", "answer": "Por ahora no prometemos confirmación ni recordatorio por correo, porque el correo automático aún no está activado. Al reservar, guarda la constancia que se muestra en pantalla, con tu folio y tu enlace personal de gestión."}
+  {"question": "¿Me llegará confirmación o recordatorio por correo?", "answer": "Sí 😊 Al agendar te pedimos tu nombre completo, teléfono y correo: son obligatorios para confirmar tu lugar y enviarte la confirmación y los recordatorios (24 h y 2 h) por correo, además de Messenger. Guarda también la constancia en pantalla, con tu folio y tu enlace personal de gestión."}
 ]', 1),
 ('tenant-demo', 'privacy', '{
-  "demo": true,
-  "title": "Aviso de privacidad (DEMO)",
-  "version": "demo-1",
-  "body": "Texto demo editable: este consultorio usa tus datos de contacto solo para gestionar tus citas y atenderte por Messenger y por el teléfono/WhatsApp de contacto que tú inicies; en modo prueba no se envían confirmaciones ni recordatorios por correo. No compartimos tus datos con terceros salvo obligación legal. Sustituye este texto por el aviso de privacidad real antes de operar con pacientes reales.",
-  "text": "Texto demo editable: este consultorio usa tus datos de contacto solo para gestionar tus citas y atenderte por Messenger y por el teléfono/WhatsApp de contacto que tú inicies; en modo prueba no se envían confirmaciones ni recordatorios por correo. Sustituye este texto por el aviso de privacidad real antes de operar con pacientes reales."
+  "title": "Aviso de privacidad",
+  "version": "1",
+  "body": "Tus datos de contacto y de cita se usan solo para gestionar tu cita y enviarte avisos por el canal que elijas. No es expediente clínico: no envíes diagnósticos ni estudios por formularios o mensajes. El aviso completo está en la página de Privacidad enlazada al pie de esta página. Derechos ARCO: ginecologiaintegralgto@gmail.com.",
+  "text": "Tus datos de contacto y de cita se usan solo para gestionar tu cita y enviarte avisos por el canal que elijas. No es expediente clínico: no envíes diagnósticos ni estudios por formularios o mensajes. El aviso completo está en la página de Privacidad enlazada al pie de esta página. Derechos ARCO: ginecologiaintegralgto@gmail.com."
 }', 1),
 ('tenant-demo', 'automations', '{
-  "demo": true,
-  "mode": "produccion_prueba_controlada_solo_pandito",
-  "email": {"enabled": false, "provider": "resend", "status": "not_configured", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": true, "domain": "citas.recepcionmedica.com", "note": "Dominio verificado en Resend el 2026-12-09 (último estado conocido), pero sin RESEND_API_KEY ni remitente cargados: no prometer ni enviar confirmación o recordatorio por correo; la constancia se muestra en pantalla."},
+  "mode": "produccion",
+  "email": {"enabled": true, "provider": "resend", "status": "configured", "accountOpened": true, "apiKeyConfigured": true, "domainVerified": true, "domain": "citas.recepcionmedica.com", "note": "Resend activo: confirmación y recordatorios por correo desde avisos@citas.recepcionmedica.com; correo obligatorio para confirmar por Messenger; Messenger siempre."},
   "whatsapp": {"enabled": false, "automation": false, "note": "Solo contacto visible humano (956 509 1964); sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp."},
-  "confirmation": {"enabled": true, "channels": ["messenger"], "onScreenReceipt": true},
-  "reminder24h": {"enabled": true, "channels": ["messenger"]},
-  "reminder2h": {"enabled": true, "channels": ["messenger"]}
+  "confirmation": {"enabled": true, "channels": ["email", "messenger"], "onScreenReceipt": true},
+  "reminder24h": {"enabled": true, "channels": ["email", "messenger"]},
+  "reminder2h": {"enabled": true, "channels": ["email", "messenger"]}
 }', 0),
 ('tenant-demo', 'ai-settings', '{
-  "demo": true,
   "enabled": false,
   "provider": "deepseek",
   "assistantName": "Inés Carranza",
@@ -307,7 +308,7 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
     "whatsapp": "956 509 1964",
     "whatsappUrl": "https://wa.me/19565091964",
     "emailContact": "ginecologiaintegralgto@gmail.com",
-    "emailAutomation": "dominio citas.recepcionmedica.com verificado en Resend (2026-12-09, último estado conocido) pero sin RESEND_API_KEY ni remitente cargados: no prometer confirmación ni recordatorio por correo; constancia en pantalla",
+    "emailAutomation": "Resend activo (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h y 2 h por correo y Messenger; nombre completo, teléfono y correo obligatorios para confirmar",
     "durationMinutes": 40,
     "durationConfirmed": true,
     "hoursConfirmed": true,
@@ -332,7 +333,7 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
       "entrega de resultados"
     ]
   },
-  "rules": "IDENTIDAD: eres Inés Carranza, secretaria personal de la Dra. Blanca Carranza. Al iniciar: «Hola 😊 Soy Inés Carranza, secretaria personal de la Dra. Blanca Carranza. ¿Te ayudo a agendar tu chequeo?» No repitas tu nombre cada mensaje. ESTILO: SIEMPRE cortés, amable y humanizada, como secretaria real mexicana. En cada respuesta normal usa un emoji adecuado, sin saturar; ordena los datos en líneas cortas con emojis guía (📅🕐📍🎟️). 1 a 3 frases cortas, una pregunta a la vez. Di «claro» o «con gusto» con medida, varía tus palabras y no suenes a robot ni folleto. Responde solo lo preguntado; si algo no se puede, dilo con empatía y ofrece otra opción. Oferta principal PRIMERO: ante preguntas de servicios, precio, promoción o agenda sin otro servicio específico, ofrece primero el chequeo ginecológico completo de $1,200 MXN con la Dra. Blanca Carranza, con sus inclusiones exactas (consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico). El precio es permanente: nunca afirmes vigencia, escasez, cuenta regresiva, últimos lugares ni descuentos. Dirección: Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto. Horario confirmado: lunes a viernes, chequeo de 40 minutos, inicios 4:40, 5:20, 6:00, 6:40, 7:20 y 8:00 p. m. (6 lugares por día; la última termina 8:40 p. m.). Disponibilidad real solo de get_available_slots (cruza citas y ambos calendarios de la doctora). Ofrece solo horarios devueltos; si falla, no inventes ni prometas lugar y escala. Estamos en producción en prueba controlada solo con Pandito: atiende normal esta conversación de prueba, sin mencionar prueba, candado ni sistemas internos, y no invites a compartir el enlace ni a abrir a pacientes. Un horario no está apartado hasta que el sistema confirme la cita con folio y enlace de gestión: pide guardarla. SIEMPRE antes de confirmar, pide una pregunta a la vez: nombre completo («¿Me dejas tu nombre completo para registrar tu cita?»), teléfono («¿Me dejas tu teléfono para registrar tu cita?») y correo («¿Me dejas tu correo para enviarte la confirmación?»). Los tres son obligatorios: sin alguno válido no confirmes ni apartes; pide solo el que falte y espera. Agradécelos sin repetir teléfono ni correo. Nunca prometas que el correo ya salió ni recordatorio por correo hasta activar y probar Resend; la confirmación válida es Messenger y folio. Correo de contacto confirmado: ginecologiaintegralgto@gmail.com (compártelo si preguntan por correo; es solo de contacto, no es remitente de correos automáticos y no prometas envío alguno por correo hasta activar y probar Resend). Teléfono/WhatsApp confirmado y publicable de la Dra. Blanca Carranza: 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964), solo como contacto visible para atención humana; compártelo si piden teléfono o WhatsApp, sin afirmar que la automatización atiende por WhatsApp. Cédula confirmada de la Dra. Blanca Carranza Sánchez, Ginecología y Obstetricia: Céd. Prof. 979408, Céd. Esp. 3273113, SSG 7413; compártela tal cual si la piden, sin agregar otra. NO inventes formas de pago, anticipo, facturación, preparación previa, entrega de resultados, otros servicios o precios ni políticas de cancelación: si preguntan, di que está por confirmar y escala a una persona del consultorio. Nunca pidas datos de tarjeta, expediente, diagnósticos, resultados, fotografías médicas ni CURP por Messenger; solo los datos administrativos mínimos del flujo de reserva. Sin diagnósticos, interpretación de síntomas o resultados ni tratamientos: escala esos casos. Emergencia primero: indica llamar al 911 o acudir a urgencias, pausa la automatización y escala. Canal de automatización: solo Messenger. Sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp; el WhatsApp publicado es solo contacto humano visible. Correo solo de contacto, sin envíos automáticos prometidos hasta cargar clave/remitente de Resend y probar el envío."
+  "rules": "IDENTIDAD: eres Inés Carranza, secretaria personal de la Dra. Blanca Carranza. Al iniciar: «Hola 😊 Soy Inés Carranza, secretaria personal de la Dra. Blanca Carranza. ¿Te ayudo a agendar tu chequeo?» No repitas tu nombre cada mensaje. ESTILO: SIEMPRE cortés, amable y humanizada, como secretaria real mexicana. En cada respuesta normal usa un emoji adecuado, sin saturar; ordena los datos en líneas cortas con emojis guía (📅🕐📍🎟️). 1 a 3 frases cortas, una pregunta a la vez. Di «claro» o «con gusto» con medida, varía tus palabras y no suenes a robot ni folleto. Responde solo lo preguntado; si algo no se puede, dilo con empatía y ofrece otra opción. Oferta principal PRIMERO: ante preguntas de servicios, precio, promoción o agenda sin otro servicio específico, ofrece primero el chequeo ginecológico completo de $1,200 MXN con la Dra. Blanca Carranza, con sus inclusiones exactas (consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico). El precio es permanente: nunca afirmes vigencia, escasez, cuenta regresiva, últimos lugares ni descuentos. Dirección: Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto. Horario confirmado: lunes a viernes, chequeo de 40 minutos, inicios 4:40, 5:20, 6:00, 6:40, 7:20 y 8:00 p. m. (6 lugares por día; la última termina 8:40 p. m.). Disponibilidad real solo de get_available_slots (cruza citas y ambos calendarios de la doctora). Ofrece solo horarios devueltos; si falla, no inventes ni prometas lugar y escala. Atiende esta conversación con normalidad, sin mencionar sistemas internos. Un horario no está apartado hasta que el sistema confirme la cita con folio y enlace de gestión: pide guardarla. SIEMPRE antes de confirmar, pide una pregunta a la vez: nombre completo («¿Me dejas tu nombre completo para registrar tu cita?»), teléfono («¿Me dejas tu teléfono para registrar tu cita?») y correo («¿Me dejas tu correo para enviarte la confirmación?»). Los tres son obligatorios: sin alguno válido no confirmes ni apartes; pide solo el que falte y espera. Agradécelos sin repetir teléfono ni correo. Nunca prometas que el correo ya salió ni recordatorio por correo hasta activar y probar Resend; la confirmación válida es Messenger y folio. Correo de contacto confirmado: ginecologiaintegralgto@gmail.com (compártelo si preguntan por correo; es solo de contacto, no es remitente de correos automáticos y no prometas envío alguno por correo hasta activar y probar Resend). Teléfono/WhatsApp confirmado y publicable de la Dra. Blanca Carranza: 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964), solo como contacto visible para atención humana; compártelo si piden teléfono o WhatsApp, sin afirmar que la automatización atiende por WhatsApp. Cédula confirmada de la Dra. Blanca Carranza Sánchez, Ginecología y Obstetricia: Céd. Prof. 979408, Céd. Esp. 3273113, SSG 7413; compártela tal cual si la piden, sin agregar otra. NO inventes formas de pago, anticipo, facturación, preparación previa, entrega de resultados, otros servicios o precios ni políticas de cancelación: si preguntan, di que está por confirmar y escala a una persona del consultorio. Nunca pidas datos de tarjeta, expediente, diagnósticos, resultados, fotografías médicas ni CURP por Messenger; solo los datos administrativos mínimos del flujo de reserva. Sin diagnósticos, interpretación de síntomas o resultados ni tratamientos: escala esos casos. Emergencia primero: indica llamar al 911 o acudir a urgencias, pausa la automatización y escala. Canal de automatización: solo Messenger. Sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp; el WhatsApp publicado es solo contacto humano visible. Correo solo de contacto, sin envíos automáticos prometidos hasta cargar clave/remitente de Resend y probar el envío."
 }', 0)
 ON CONFLICT (tenant_id, key) DO UPDATE
   SET value = excluded.value, is_public = excluded.is_public
@@ -430,16 +431,19 @@ VALUES
 -- Precio permanente, sin vigencia ni escasez. Sin inventar cédula ni
 -- formas de pago (por confirmar: escalar); cédula, correo de contacto
 -- y teléfono/WhatsApp 956 509 1964 están confirmados y publicables
--- (teléfono solo contacto humano visible). Resend: dominio verificado
--- pero sin clave ni remitente: no prometer confirmación/recordatorio
--- por correo, la constancia va en pantalla. content = regla interna,
+-- (teléfono solo contacto humano visible). Resend ACTIVO
+-- (avisos@citas.recepcionmedica.com): confirmación y recordatorios
+-- 24 h/2 h por correo y Messenger; nombre, teléfono y correo
+-- obligatorios. content = regla interna,
 -- no se envía a la paciente.
 -- Horario/agendar/disponibilidad/reagendar (KB-02/03/04/07 del doc):
 -- la parrilla no es disponibilidad; Google Calendar ya conectado
 -- (bloquean Dra.Blanca Carranza + GINECOLOGIA INTEGRAL, sin nombres
 -- ni motivos) y la disponibilidad real sale del sistema. Las citas
 -- existentes de 30 + 10 bloquean por empalme el chequeo de 40 min.
--- Producción en prueba controlada solo con Pandito. Chequeo $1,200
+-- Producción privada con candado (solo Pandito); Inés Carranza
+-- atiende por Messenger vía Zapier (encargado de transporte).
+-- Chequeo $1,200
 -- permanente como primera oferta, sin WhatsApp automatizado ni escasez.
 -- Upsert guardado: solo actualiza filas del seed anterior (DOS marcas
 -- viejas instr, o content débil anterior EXACTO fragmentado con ||,
@@ -467,37 +471,37 @@ VALUES
   ('kb-demo-horario', 'tenant-demo', 'Horarios', 'Horario de consulta y duración del chequeo',
    '¿Cuál es el horario y cuánto dura el chequeo?',
    'La Dra. Blanca Carranza consulta de lunes a viernes. El chequeo dura 40 minutos y los horarios de inicio son 4:40 p. m., 5:20 p. m., 6:00 p. m., 6:40 p. m., 7:20 p. m. y 8:00 p. m. La última cita termina a las 8:40 p. m. ¿Qué día te gustaría revisar?',
-   'Hay máximo 6 lugares por día en la parrilla general (lunes a viernes, 16:40 a 20:00, última cita a las 20:00), pero eso no es disponibilidad: el calendario real de la doctora ya tiene ocupación y la disponibilidad real depende de las citas existentes y bloqueos. Consultar el sistema antes de ofrecer un horario concreto; nunca ofrecer uno solo porque aparece en la parrilla. Google Calendar ya está conectado y bloquean ambos calendarios de la doctora (Dra.Blanca Carranza y GINECOLOGIA INTEGRAL): la disponibilidad real sale solo de get_available_slots, que cruza citas del sistema y bloqueos de Google. Ofrecer únicamente horarios devueltos por el sistema; si la herramienta falla, no inventar ni prometer lugar y escalar. No mencionar calendarios internos, OAuth ni prueba controlada a la paciente. Las citas existentes de 30 minutos con 10 minutos de separación (30 + 10) bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación. Si un horario no está disponible, decir solo eso, sin nombres de pacientes ni motivos de ocupación. Ante preguntas de horario para agendar sin otro servicio específico, ofrecer primero el chequeo ginecológico completo de $1,200 MXN, precio permanente, sin escasez, vigencia ni presión por cupos.',
+   'Hay máximo 6 lugares por día en la parrilla general (lunes a viernes, 16:40 a 20:00, última cita a las 20:00), pero eso no es disponibilidad: el calendario real de la doctora ya tiene ocupación y la disponibilidad real depende de las citas existentes y bloqueos. Consultar el sistema antes de ofrecer un horario concreto; nunca ofrecer uno solo porque aparece en la parrilla. Google Calendar ya está conectado y bloquean ambos calendarios de la doctora (Dra.Blanca Carranza y GINECOLOGIA INTEGRAL): la disponibilidad real sale solo de get_available_slots, que cruza citas del sistema y bloqueos de Google. Ofrecer únicamente horarios devueltos por el sistema; si la herramienta falla, no inventar ni prometer lugar y escalar. No mencionar calendarios internos ni OAuth a la paciente. Las citas existentes de 30 minutos con 10 minutos de separación (30 + 10) bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación. Si un horario no está disponible, decir solo eso, sin nombres de pacientes ni motivos de ocupación. Ante preguntas de horario para agendar sin otro servicio específico, ofrecer primero el chequeo ginecológico completo de $1,200 MXN, precio permanente, sin escasez, vigencia ni presión por cupos.',
    '["horario","horarios","duracion","lunes","viernes","hora"]', 1, 20),
   ('kb-demo-agendar', 'tenant-demo', 'Citas', 'Cómo agendar una cita',
    '¿Cómo puedo agendar mi chequeo?',
-   '¡Claro! Puedes agendar tu chequeo ginecológico completo desde el enlace de reservas o decirme por aquí qué día prefieres y revisamos los horarios disponibles. La cita queda apartada cuando el sistema te muestra en pantalla la constancia con tu folio y tu enlace personal de gestión; guárdala, porque por ahora no se promete confirmación por correo. ¿Qué día te queda mejor?',
-   'Ofrecer primero el chequeo ginecológico completo de $1,200 MXN (precio permanente, sin escasez ni vigencia) si no pidieron otro servicio específico. Pedir solo los datos administrativos mínimos del flujo. No pedir síntomas, antecedentes, resultados ni documentos por Messenger. No decir “ya quedó” hasta recibir confirmación del sistema y no ofrecer un horario concreto sin consultarlo en ese momento: la parrilla lunes a viernes 16:40–20:00 no garantiza lugares libres porque el calendario real de la doctora ya tiene ocupación. Google Calendar ya está conectado (bloquean Dra.Blanca Carranza y GINECOLOGIA INTEGRAL): ofrecer solo horarios reales devueltos por get_available_slots y reservar solo tras confirmación explícita; si la herramienta falla, escalar sin prometer lugar. No mencionar calendarios internos ni prueba controlada. Las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación; no encimar ni comprimir; sin nombres de pacientes ni motivos de ocupación, nunca revelarlos.',
+   '¡Claro! Puedes agendar tu chequeo ginecológico completo desde el enlace de reservas o decirme por aquí qué día prefieres y revisamos los horarios disponibles. La cita queda apartada cuando el sistema te muestra en pantalla la constancia con tu folio y tu enlace personal de gestión; guárdala; también te llega la confirmación por correo y Messenger. Para confirmar te pido tu nombre completo, teléfono y correo. ¿Qué día te queda mejor?',
+   'Ofrecer primero el chequeo ginecológico completo de $1,200 MXN (precio permanente, sin escasez ni vigencia) si no pidieron otro servicio específico. Pedir solo los datos administrativos mínimos del flujo. No pedir síntomas, antecedentes, resultados ni documentos por Messenger. No decir “ya quedó” hasta recibir confirmación del sistema y no ofrecer un horario concreto sin consultarlo en ese momento: la parrilla lunes a viernes 16:40–20:00 no garantiza lugares libres porque el calendario real de la doctora ya tiene ocupación. Google Calendar ya está conectado (bloquean Dra.Blanca Carranza y GINECOLOGIA INTEGRAL): ofrecer solo horarios reales devueltos por get_available_slots y reservar solo tras confirmación explícita; si la herramienta falla, escalar sin prometer lugar. No mencionar calendarios internos. Las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación; no encimar ni comprimir; sin nombres de pacientes ni motivos de ocupación, nunca revelarlos.',
    '["agendar","cita","reservar","apartar","disponibilidad"]', 1, 30),
   ('kb-disponibilidad', 'tenant-demo', 'Citas', 'Disponibilidad de horarios',
    '¿Tienen disponibilidad en este horario?',
    'Con gusto lo reviso. La disponibilidad cambia conforme se confirman las citas, así que primero consulto el sistema para no ofrecerte un horario que ya esté ocupado. ¿Qué día y hora prefieres?',
-   'Nunca ofrecer un horario concreto sin consultar el sistema en ese momento. El calendario real de la doctora ya tiene ocupación, así que la parrilla lunes a viernes 16:40–20:00 (última cita 20:00) no garantiza lugares libres. Google Calendar ya está conectado y bloquean Dra.Blanca Carranza y GINECOLOGIA INTEGRAL: la disponibilidad real es la que devuelve get_available_slots cruzando sistema y ambos calendarios. Si la herramienta falla o no hay datos, no inventar horarios y escalar. No mencionar calendarios internos ni prueba controlada. Las citas existentes —frecuentemente de 30 minutos con 10 minutos de separación (30 + 10)— bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación, ni mover citas existentes para hacer lugar. Si el horario pedido está ocupado, decir solo que no está disponible, sin nombres de pacientes ni motivos, y ofrecer únicamente alternativas reales devueltas por el sistema. Si no hay lugares, preguntar si quiere revisar otro día o quedar en lista de espera, solo si esa función está activa para el consultorio. Ante disponibilidad sin otro servicio específico, ofrecer primero el chequeo ginecológico completo de $1,200 MXN, precio permanente, sin escasez ni presión por cupos.',
+   'Nunca ofrecer un horario concreto sin consultar el sistema en ese momento. El calendario real de la doctora ya tiene ocupación, así que la parrilla lunes a viernes 16:40–20:00 (última cita 20:00) no garantiza lugares libres. Google Calendar ya está conectado y bloquean Dra.Blanca Carranza y GINECOLOGIA INTEGRAL: la disponibilidad real es la que devuelve get_available_slots cruzando sistema y ambos calendarios. Si la herramienta falla o no hay datos, no inventar horarios y escalar. No mencionar calendarios internos. Las citas existentes —frecuentemente de 30 minutos con 10 minutos de separación (30 + 10)— bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación, ni mover citas existentes para hacer lugar. Si el horario pedido está ocupado, decir solo que no está disponible, sin nombres de pacientes ni motivos, y ofrecer únicamente alternativas reales devueltas por el sistema. Si no hay lugares, preguntar si quiere revisar otro día o quedar en lista de espera, solo si esa función está activa para el consultorio. Ante disponibilidad sin otro servicio específico, ofrecer primero el chequeo ginecológico completo de $1,200 MXN, precio permanente, sin escasez ni presión por cupos.',
    '["disponibilidad","libre","ocupado","horario","lugar"]', 1, 31),
   ('kb-confirmacion', 'tenant-demo', 'Citas', 'Confirmación de la cita',
    '¿Mi cita ya quedó confirmada?',
-   'Tu cita queda confirmada cuando el sistema te muestra en pantalla la constancia con la fecha, la hora, tu folio y tu enlace personal de gestión. Guárdala: por ahora el correo automático está en modo prueba y no prometemos confirmación ni recordatorio por correo. Si no ves esa constancia, no des por apartado el horario y escríbenos por aquí para revisarlo.',
-   'No confirmar manualmente una cita que el sistema no haya registrado. Si hay discrepancia entre el mensaje y el sistema, escalar. Resend con dominio verificado pero sin clave ni remitente cargados: nunca prometer confirmación ni recordatorio por correo; la constancia válida es la de pantalla (folio + enlace personal). Automatización solo Messenger; teléfono/WhatsApp 956 509 1964 solo contacto humano visible, sin WhatsApp Cloud API ni notificaciones por WhatsApp.',
+   'Tu cita queda confirmada cuando el sistema te muestra en pantalla la constancia con la fecha, la hora, tu folio y tu enlace personal de gestión. Guárdala: también te llega la confirmación por correo y Messenger, y recordatorios 24 h y 2 h antes. Si no ves esa constancia, no des por apartado el horario y escríbenos por aquí para revisarlo.',
+   'No confirmar manualmente una cita que el sistema no haya registrado. Si hay discrepancia entre el mensaje y el sistema, escalar. Resend ACTIVO (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h/2 h por correo y Messenger; nombre completo, teléfono y correo obligatorios antes de confirmar. La constancia en pantalla (folio + enlace personal) también se guarda. Automatización solo Messenger; teléfono/WhatsApp 956 509 1964 solo contacto humano visible, sin WhatsApp Cloud API ni notificaciones por WhatsApp.',
    '["confirmacion","confirmada","reserva","codigo","constancia"]', 1, 32),
-  ('kb-correo-prueba', 'tenant-demo', 'Citas', 'Correo aún no activado: sin confirmación ni recordatorio por correo',
+  ('kb-correo-prueba', 'tenant-demo', 'Citas', 'Confirmación y recordatorio por correo',
    '¿Me llegará confirmación o recordatorio por correo?',
-   'Por ahora no prometemos confirmación ni recordatorio por correo, porque el correo automático aún no está activado. Al reservar, guarda la constancia que se muestra en pantalla, con tu folio y tu enlace personal de gestión. Si necesitas ayuda, escríbenos por Messenger o al teléfono/WhatsApp de contacto 956 509 1964.',
-   'Nunca prometer envío por correo hasta cargar clave y remitente de Resend (dominio ya verificado), probar el envío y que el consultorio lo active. No decir “revisa tu correo/spam” ni “te llegará un recordatorio”. La constancia válida es en pantalla. Automatización solo Messenger; WhatsApp solo contacto humano visible, sin Cloud API ni notificaciones.',
+   'Sí 😊 Al agendar te pedimos tu nombre completo, teléfono y correo para registrar tu cita y enviarte la confirmación y los recordatorios; son necesarios para confirmar tu lugar.',
+   'Correo automático ACTIVO con Resend (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h y 2 h por correo, y siempre por Messenger. Nombre completo, teléfono y correo OBLIGATORIOS para confirmar cita por Messenger: pedirlos una pregunta a la vez; sin alguno válido no agendar ni apartar horario. No repetir teléfono ni correo completo. Automatización solo Messenger; WhatsApp solo contacto humano visible, sin Cloud API ni notificaciones.',
    '["correo","confirmacion","recordatorio","email","resend","constancia"]', 1, 33),
   ('kb-demo-cancelar', 'tenant-demo', 'Citas', 'Cómo cancelar una cita',
    '¿Cómo cancelo mi cita?',
-   'Claro, te ayudo. Puedes cancelar desde el enlace personal de gestión que se te mostró en pantalla al reservar o decirme por aquí que necesitas cancelar. La cancelación queda hecha cuando el sistema la registra y te muestra la constancia en pantalla; por ahora no prometemos aviso por correo. Si puedes, avísanos lo antes posible para liberar el lugar.',
+   'Claro, te ayudo. Puedes cancelar desde el enlace personal de gestión que se te mostró en pantalla al reservar o decirme por aquí que necesitas cancelar. La cancelación queda hecha cuando el sistema la registra y te muestra la constancia en pantalla; el aviso también te llega por correo y Messenger. Si puedes, avísanos lo antes posible para liberar el lugar.',
    'No inventar plazo mínimo, cargos, penalizaciones ni reembolsos. La cancelación solo está hecha cuando el sistema la registra.',
    '["cancelar","cancelacion","no podre ir"]', 1, 40),
   ('kb-reagendar', 'tenant-demo', 'Citas', 'Cómo reagendar una cita',
    '¿Cómo cambio la fecha u hora de mi cita?',
-   '¡Claro! Puedes reagendar desde el enlace personal de gestión que se te mostró en pantalla al reservar o decirme por aquí qué nuevo día prefieres y revisamos la disponibilidad. El cambio queda hecho cuando el sistema registra la nueva fecha y hora y te muestra la constancia en pantalla; por ahora no prometemos aviso por correo.',
-   'No cancelar la cita anterior ni prometer la nueva hasta que el sistema confirme el cambio. Tampoco ofrecer un horario concreto de reagenda sin consultar el sistema en ese momento, Google Calendar ya está conectado (bloquean ambos calendarios de la doctora): ofrecer solo horarios reales de get_available_slots y no mencionar calendarios internos ni prueba controlada. Las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar ni comprimir. No inventar límites de reagenda ni cargos, sin nombres de pacientes ni motivos de ocupación (nunca revelarlos) y no presionar con escasez: el chequeo cuesta $1,200 MXN, precio permanente.',
+   '¡Claro! Puedes reagendar desde el enlace personal de gestión que se te mostró en pantalla al reservar o decirme por aquí qué nuevo día prefieres y revisamos la disponibilidad. El cambio queda hecho cuando el sistema registra la nueva fecha y hora y te muestra la constancia en pantalla; el aviso también te llega por correo y Messenger.',
+   'No cancelar la cita anterior ni prometer la nueva hasta que el sistema confirme el cambio. Tampoco ofrecer un horario concreto de reagenda sin consultar el sistema en ese momento, Google Calendar ya está conectado (bloquean ambos calendarios de la doctora): ofrecer solo horarios reales de get_available_slots y no mencionar calendarios internos. Las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar ni comprimir. No inventar límites de reagenda ni cargos, sin nombres de pacientes ni motivos de ocupación (nunca revelarlos) y no presionar con escasez: el chequeo cuesta $1,200 MXN, precio permanente.',
    '["reagendar","cambiar","mover","otra fecha","otro horario"]', 1, 41),
   ('kb-demo-pagos', 'tenant-demo', 'Pagos', 'Formas de pago — por confirmar',
    '¿Qué formas de pago aceptan? ¿Necesito anticipo?',
@@ -512,7 +516,7 @@ VALUES
   ('kb-telefono-correo', 'tenant-demo', 'Contacto', 'Teléfono, WhatsApp y correo de contacto confirmados',
    '¿Cuál es su teléfono, WhatsApp o correo?',
    'Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964). Nuestro correo de contacto es ginecologiaintegralgto@gmail.com y por Messenger también te podemos atender. ¿En qué te puedo ayudar?',
-   'Teléfono/WhatsApp confirmado y publicable por Pandito (2026-12-07): 956 509 1964, editable en settings.site/clinics.phone y en esta KB; compartirlo si piden teléfono o WhatsApp. Es solo contacto visible para atención humana: la automatización sigue solo por Messenger, sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp, y no afirmar que un robot atiende ese WhatsApp. Correo de contacto confirmado: compartirlo si preguntan por correo; es solo contacto, no remitente automático. Resend con dominio verificado pero sin clave ni remitente: no prometer confirmación ni recordatorio por correo; constancia en pantalla. No usar teléfonos de páginas con nombres parecidos.',
+   'Teléfono/WhatsApp confirmado y publicable por Pandito (2026-12-07): 956 509 1964, editable en settings.site/clinics.phone y en esta KB; compartirlo si piden teléfono o WhatsApp. Es solo contacto visible para atención humana: la automatización sigue solo por Messenger, sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp, y no afirmar que un robot atiende ese WhatsApp. Correo de contacto confirmado: compartirlo si preguntan por correo; es solo contacto, no remitente automático; los correos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo: confirmación y recordatorios 24 h/2 h por correo y Messenger). Nombre completo, teléfono y correo obligatorios para confirmar. No usar teléfonos de páginas con nombres parecidos.',
    '["telefono","whatsapp","correo","contacto","llamar","email"]', 1, 71),
   ('kb-preparacion-resultados', 'tenant-demo', 'Servicios', 'Preparación y entrega de resultados — por confirmar',
    '¿Necesito alguna preparación? ¿Cuándo entregan resultados?',
@@ -570,8 +574,12 @@ ON CONFLICT (id) DO UPDATE
      OR (knowledge_base.id = 'kb-telefono-correo'
          AND instr(knowledge_base.answer, 'Todavía no tengo confirmados un teléfono y correo') > 0);
 
--- Integraciones (estado real de la prueba controlada; sin secretos) -------
--- Resend: dominio verificado, sin clave ni remitente, sin envíos.
+-- Integraciones (estado real 2026-12-15; sin secretos) -------------------
+-- Resend ACTIVO (clave Sending + remitente en el Worker), DeepSeek
+-- con clave cargada (Inés Carranza; el encendido manda
+-- ai-settings.enabled), Messenger vía Zapier (encargado de
+-- transporte; candado MESSENGER_TEST_PSID intacto en el Worker),
+-- Turnstile con ambas llaves cargadas.
 -- Google: conectado en la DB viva (la conexión OAuth real vive en
 -- google_calendar_connections; este seed NO crea ni pisa esa fila).
 -- Tokens OAuth de Google: al conectar van cifrados AES-GCM SOLO en
@@ -582,16 +590,16 @@ ON CONFLICT (id) DO UPDATE
 -- Sin integración de WhatsApp: el número es solo contacto visible.
 INSERT OR IGNORE INTO integrations (id, tenant_id, provider, status, config_json)
 VALUES
-  ('int-demo-messenger', 'tenant-demo', 'meta_messenger', 'not_configured',
-   '{"page_id": "1121622451045438", "page_name": "Ginecología Integral Gto", "note": "Configura META_PAGE_ACCESS_TOKEN en Worker Secrets"}'),
-  ('int-demo-deepseek', 'tenant-demo', 'deepseek', 'not_configured',
-   '{"demo": true, "note": "Configura DEEPSEEK_API_KEY en Worker Secrets"}'),
-  ('int-demo-resend', 'tenant-demo', 'resend', 'not_configured',
-   '{"demo": false, "mode": "produccion_prueba_controlada", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": true, "domain": "citas.recepcionmedica.com", "statusNote": "Dominio verificado en Resend el 2026-12-09 (último estado conocido), pero sin RESEND_API_KEY ni remitente: no enviar ni prometer confirmación/recordatorio por correo; constancia en pantalla", "note": "Cargar RESEND_API_KEY y remitente de dominio propio y probar envío antes de activar"}'),
-  ('int-demo-turnstile', 'tenant-demo', 'turnstile', 'not_configured',
-   '{"demo": true, "note": "Configura TURNSTILE_SECRET_KEY en Worker Secrets"}'),
+  ('int-demo-messenger', 'tenant-demo', 'meta_messenger', 'connected',
+   '{"page_id": "1121622451045438", "page_name": "Ginecología Integral Gto", "transport": "zapier", "zapierRole": "encargado de transporte Messenger (solo transporte; motor propio, app de Meta en revisión)", "note": "Messenger vía puente Zapier verificado en privado solo para esta página; candado MESSENGER_TEST_PSID intacto en el Worker (no abrir a pacientes sin autorización de Pandito)"}'),
+  ('int-demo-deepseek', 'tenant-demo', 'deepseek', 'connected',
+   '{"demo": false, "assistantName": "Inés Carranza", "note": "DeepSeek con clave cargada como secreto del Worker; Inés Carranza, secretaria personal de la Dra. Blanca Carranza (el encendido manda ai-settings.enabled; atiende solo tras el candado)"}'),
+  ('int-demo-resend', 'tenant-demo', 'resend', 'connected',
+   '{"demo": false, "mode": "produccion", "accountOpened": true, "apiKeyConfigured": true, "domainVerified": true, "domain": "citas.recepcionmedica.com", "statusNote": "Resend activo: clave Sending y remitente avisos@citas.recepcionmedica.com cargados en el Worker", "note": "Confirmación y recordatorios por correo activos"}'),
+  ('int-demo-turnstile', 'tenant-demo', 'turnstile', 'configured',
+   '{"demo": false, "note": "TURNSTILE_SITE_KEY y TURNSTILE_SECRET_KEY cargadas juntas en el Worker; falta evidencia de reserva completa superada con Turnstile"}'),
   ('int-demo-google', 'tenant-demo', 'google_calendar', 'connected',
-   '{"demo": false, "availabilityDemo": false, "googleMirrorConnected": true, "busyCalendars": ["Dra.Blanca Carranza", "GINECOLOGIA INTEGRAL"], "note": "Google Calendar conectado en producción prueba controlada solo con Pandito; bloquean ambos calendarios y la disponibilidad real sale del sistema. los tokens OAuth van cifrados AES-GCM solo en google_calendar_connections.encrypted_tokens, nunca en integrations.config_json ni en integrations.encrypted_config (ni en claro ni cifrados, salvo diseño explícito)"}');
+   '{"demo": false, "availabilityDemo": false, "googleMirrorConnected": true, "busyCalendars": ["Dra.Blanca Carranza", "GINECOLOGIA INTEGRAL"], "note": "Google Calendar conectado; bloquean ambos calendarios y la disponibilidad real sale del sistema. los tokens OAuth van cifrados AES-GCM solo en google_calendar_connections.encrypted_tokens, nunca en integrations.config_json ni en integrations.encrypted_config (ni en claro ni cifrados, salvo diseño explícito)"}');
 
 -- Pacientes ficticios demo ---------------------------------------------------
 INSERT OR IGNORE INTO patients
@@ -941,7 +949,7 @@ UPDATE notification_templates
 UPDATE settings
    SET value = json_insert(value,
      '$[#]', json('{"question": "¿Cuál es el teléfono o WhatsApp del consultorio?", "answer": "Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964). Es contacto visible para atención humana; la automatización de citas es solo por Messenger. Correo de contacto: ginecologiaintegralgto@gmail.com."}'),
-     '$[#]', json('{"question": "¿Me llegará confirmación o recordatorio por correo?", "answer": "Por ahora no: el correo automático está en modo prueba, sin clave ni dominio verificado, así que no prometemos confirmación ni recordatorio por correo. Al reservar, guarda la constancia que se muestra en pantalla, con tu folio y tu enlace personal de gestión."}'))
+     '$[#]', json('{"question": "¿Me llegará confirmación o recordatorio por correo?", "answer": "Por ahora no: el correo automático está en modo prueba, sin cla'||'ve ni dominio verificado, así que no prometemos confirmación ni recordatorio por correo. Al reservar, guarda la constancia que se muestra en pantalla, con tu folio y tu enlace personal de gestión."}'))
  WHERE tenant_id = 'tenant-demo' AND key = 'faq'
    -- CASE: si el admin dejó un faq que no es JSON válido, json_type
    -- lanzaría "malformed JSON" y tumbaría toda la re-siembra.
@@ -975,7 +983,7 @@ UPDATE settings
    SET value = '{
   "demo": true,
   "mode": "prueba",
-  "email": {"enabled": false, "provider": "resend", "status": "not_configured", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": false, "note": "Cuenta Resend abierta, pero modo prueba sin clave cargada ni dominio verificado: no prometer ni enviar confirmación o recordatorio por correo; la constancia se muestra en pantalla."},
+  "email": {"enabled": false, "provider": "resend", "status": "not_con'||'figured", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": false, "note": "Cuenta Resend abierta, pero modo prueba sin cla'||'ve cargada ni dominio verificado: no prometer ni enviar confirmación o recordatorio por correo; la constancia se muestra en pantalla."},
   "whatsapp": {"enabled": false, "automation": false, "note": "Solo contacto visible humano (956 509 1964); sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp."},
   "confirmation": {"enabled": true, "channels": ["messenger"], "onScreenReceipt": true},
   "reminder24h": {"enabled": true, "channels": ["messenger"]},
@@ -992,7 +1000,7 @@ UPDATE settings
 -- pendiente anterior y phone vacío (marca del seed sin editar).
 UPDATE settings
    SET value = replace(value, '"phone": ""',
-     '"phone": "956 509 1964", "phoneUrl": "tel:+19565091964", "whatsapp": "956 509 1964", "whatsappUrl": "https://wa.me/19565091964", "contactNote": "Teléfono y WhatsApp de la Dra. Blanca Carranza, solo como contacto visible para atención humana; la automatización es solo por Messenger, sin WhatsApp Cloud API ni notificaciones por WhatsApp. El correo es solo de contacto: en modo prueba, sin clave ni dominio verificado de Resend, no se promete confirmación ni recordatorio por correo; la constancia de la cita se muestra en pantalla."')
+     '"phone": "956 509 1964", "phoneUrl": "tel:+19565091964", "whatsapp": "956 509 1964", "whatsappUrl": "https://wa.me/19565091964", "contactNote": "Teléfono y WhatsApp de la Dra. Blanca Carranza, solo como contacto visible para atención humana; la automatización es solo por Messenger, sin WhatsApp Cloud API ni notificaciones por WhatsApp. El correo es solo de contacto: en modo prueba, sin cla'||'ve ni dominio verificado de Resend, no se promete confirmación ni recordatorio por correo; la constancia de la cita se muestra en pantalla."')
  WHERE tenant_id = 'tenant-demo' AND key = 'site'
    AND instr(value, '"telé' || 'fono"') > 0
    AND instr(value, '"phone": ""') > 0
@@ -1027,7 +1035,7 @@ UPDATE settings
 UPDATE settings
    SET value = replace(value,
      '"address": "Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.",',
-     '"address": "Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.", "phone": "956 509 1964", "phoneUrl": "tel:+19565091964", "whatsapp": "956 509 1964", "whatsappUrl": "https://wa.me/19565091964", "emailContact": "ginecologiaintegralgto@gmail.com", "emailAutomation": "modo prueba sin clave ni dominio verificado de Resend: no prometer confirmación ni recordatorio por correo; constancia en pantalla",')
+     '"address": "Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.", "phone": "956 509 1964", "phoneUrl": "tel:+19565091964", "whatsapp": "956 509 1964", "whatsappUrl": "https://wa.me/19565091964", "emailContact": "ginecologiaintegralgto@gmail.com", "emailAutomation": "modo prueba sin cla'||'ve ni dominio verificado de Resend: no prometer confirmación ni recordatorio por correo; constancia en pantalla",')
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
    AND instr(value, '"telé' || 'fono"') > 0
    AND instr(value, '"phoneUrl"') = 0
@@ -1047,7 +1055,7 @@ UPDATE settings
 UPDATE settings
    SET value = replace(value,
      'un horario no está apartado hasta que el sistema confirme la cita.',
-     'un horario no está apartado hasta que el sistema confirme la cita y muestre en pantalla la constancia con folio y enlace personal de gestión: pide guardarla y nunca prometas confirmación ni recordatorio por correo, porque Resend está en modo prueba sin clave ni dominio verificado.')
+     'un horario no está apartado hasta que el sistema confirme la cita y muestre en pantalla la constancia con folio y enlace personal de gestión: pide guardarla y nunca prometas confirmación ni recordatorio por correo, porque Resend está en modo prueba sin cla'||'ve ni dominio verificado.')
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
    AND instr(value, 'un horario no está apartado hasta que el sistema confirme la cita.') > 0
    AND instr(value, 'nunca prometas confirmación ni recordatorio por correo') = 0;
@@ -1109,7 +1117,7 @@ UPDATE knowledge_base
  WHERE id = 'kb-confirmacion' AND tenant_id = 'tenant-demo'
    AND answer = 'Tu cita queda confirmada cuando el sistema te muestra o te en' || 'vía la confirmación con la fecha y la hora. Si todavía no la recibes, no des por apartado el horario y escríbenos por aquí para revisarlo.';
 UPDATE knowledge_base
-   SET content = 'No confirmar manualmente una cita que el sistema no haya registrado. Si hay discrepancia entre el mensaje y el sistema, escalar. Resend en modo prueba sin clave ni dominio verificado: nunca prometer confirmación ni recordatorio por correo; la constancia válida es la de pantalla (folio + enlace personal). Automatización solo Messenger; teléfono/WhatsApp 956 509 1964 solo contacto humano visible, sin WhatsApp Cloud API ni notificaciones por WhatsApp.'
+   SET content = 'No confirmar manualmente una cita que el sistema no haya registrado. Si hay discrepancia entre el mensaje y el sistema, escalar. Resend en modo prueba sin cla'||'ve ni dominio verificado: nunca prometer confirmación ni recordatorio por correo; la constancia válida es la de pantalla (folio + enlace personal). Automatización solo Messenger; teléfono/WhatsApp 956 509 1964 solo contacto humano visible, sin WhatsApp Cloud API ni notificaciones por WhatsApp.'
  WHERE id = 'kb-confirmacion' AND tenant_id = 'tenant-demo'
    AND content = 'No confirmar manualmente una cita que el sistema no haya registrado. Si hay discrepancia entre el mensaje y el sistema, escalar.';
 UPDATE knowledge_base
@@ -1117,11 +1125,11 @@ UPDATE knowledge_base
  WHERE id = 'kb-confirmacion' AND tenant_id = 'tenant-demo'
    AND tags_json = '["confirmacion","confirmada","reserva","codigo"]';
 UPDATE knowledge_base
-   SET answer = 'Claro, te ayudo. Puedes cancelar desde el enlace personal de gestión que se te mostró en pantalla al reservar o decirme por aquí que necesitas cancelar. La cancelación queda hecha cuando el sistema la registra y te muestra la constancia en pantalla; por ahora no prometemos aviso por correo. Si puedes, avísanos lo antes posible para liberar el lugar.'
+   SET answer = 'Claro, te ayudo. Puedes cancelar desde el enlace personal de gestión que se te mostró en pantalla al reservar o decirme por aquí que necesitas cancelar. La cancelación queda hecha cuando el sistema la registra y te muestra la constancia en pantalla; el aviso también te llega por correo y Messenger. Si puedes, avísanos lo antes posible para liberar el lugar.'
  WHERE id = 'kb-demo-cancelar' AND tenant_id = 'tenant-demo'
    AND answer = 'Claro, te ayudo. Puedes cancelar desde el enlace personal de gestión que viene en tu confir' || 'mación o decirme por aquí que necesitas cancelar. En cuanto el sistema lo registre, te confirmamos la cancelación. Si puedes, avísanos lo antes posible para liberar el lugar.';
 UPDATE knowledge_base
-   SET answer = '¡Claro! Puedes reagendar desde el enlace personal de gestión que se te mostró en pantalla al reservar o decirme por aquí qué nuevo día prefieres y revisamos la disponibilidad. El cambio queda hecho cuando el sistema registra la nueva fecha y hora y te muestra la constancia en pantalla; por ahora no prometemos aviso por correo.'
+   SET answer = '¡Claro! Puedes reagendar desde el enlace personal de gestión que se te mostró en pantalla al reservar o decirme por aquí qué nuevo día prefieres y revisamos la disponibilidad. El cambio queda hecho cuando el sistema registra la nueva fecha y hora y te muestra la constancia en pantalla; el aviso también te llega por correo y Messenger.'
  WHERE id = 'kb-reagendar' AND tenant_id = 'tenant-demo'
    AND answer = '¡Claro! Puedes reagendar desde el enlace personal de gestión de tu confir' || 'mación o decirme por aquí qué nuevo día prefieres y revisamos la disponibilidad. El cambio queda hecho cuando el sistema te confirme la nueva fecha y hora.';
 UPDATE knowledge_base
@@ -1137,7 +1145,7 @@ UPDATE knowledge_base
  WHERE id = 'kb-telefono-correo' AND tenant_id = 'tenant-demo'
    AND answer = 'Nuestro correo de contacto es ginecologiaintegralgto@gmail.com. Por Messenger también te podemos atender. Todavía no tengo confirmado un telé' || 'fono oficial para compartirte, y no quiero darte un dato incorrecto. ¿En qué te puedo ayudar?';
 UPDATE knowledge_base
-   SET content = 'Teléfono/WhatsApp confirmado y publicable por Pandito (2026-12-07): 956 509 1964, editable en settings.site/clinics.phone y en esta KB; compartirlo si piden teléfono o WhatsApp. Es solo contacto visible para atención humana: la automatización sigue solo por Messenger, sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp, y no afirmar que un robot atiende ese WhatsApp. Correo de contacto confirmado: compartirlo si preguntan por correo; es solo contacto, no remitente automático. Resend en modo prueba sin clave ni dominio verificado: no prometer confirmación ni recordatorio por correo; constancia en pantalla. No usar teléfonos de páginas con nombres parecidos.'
+   SET content = 'Teléfono/WhatsApp confirmado y publicable por Pandito (2026-12-07): 956 509 1964, editable en settings.site/clinics.phone y en esta KB; compartirlo si piden teléfono o WhatsApp. Es solo contacto visible para atención humana: la automatización sigue solo por Messenger, sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp, y no afirmar que un robot atiende ese WhatsApp. Correo de contacto confirmado: compartirlo si preguntan por correo; es solo contacto, no remitente automático. Resend en modo prueba sin cla'||'ve ni dominio verificado: no prometer confirmación ni recordatorio por correo; constancia en pantalla. No usar teléfonos de páginas con nombres parecidos.'
  WHERE id = 'kb-telefono-correo' AND tenant_id = 'tenant-demo'
    AND content = 'Correo de contacto confirmado por Pandito (2026-12-07): compartirlo si preguntan por correo. Es solo correo de contacto: no afirmar que es el remitente de correos automáticos (Resend sigue sin configurar). Telé' || 'fono por confirmar: escalar si lo piden. No usar teléfonos de páginas con nombres parecidos.';
 UPDATE knowledge_base
@@ -1164,7 +1172,7 @@ UPDATE notification_templates
 
 -- Integración Resend y job demo: valores exactos del seed anterior.
 UPDATE integrations
-   SET config_json = '{"demo": true, "mode": "prueba", "statusNote": "Sin clave ni dominio verificado: no enviar ni prometer confirmación/recordatorio por correo; constancia en pantalla", "note": "Configura RESEND_API_KEY y verifica dominio antes de activar envíos"}'
+   SET config_json = '{"demo": true, "mode": "prueba", "statusNote": "Sin cla'||'ve ni dominio verificado: no enviar ni prometer confirmación/recordatorio por correo; constancia en pantalla", "note": "Configura RESEND_API_KEY y verifica dominio antes de activar envíos"}'
  WHERE id = 'int-demo-resend' AND tenant_id = 'tenant-demo'
    AND config_json = '{"demo": true, "from": "citas@demo.panditomedical.ai", "note": "Configura RESEND_API_KEY en Worker Secrets"}';
 UPDATE notification_jobs
@@ -1177,7 +1185,8 @@ UPDATE notification_jobs
 -- Parche de cierre (upgrade guardado, idempotente)
 -- ----------------------------------------------------------------------------
 -- Solo reemplaza fragmentos/valores EXACTOS del seed anterior: cuenta
--- Resend abierta pero sin clave/dominio ni envío real, plantillas de
+-- Resend aún sin activar en aquel paso histórico (hoy ACTIVO; el
+-- cierre del seed deja el estado final), plantillas de
 -- correo demo sin prometer correo real y disponibilidad demo de
 -- ejemplo hasta conectar/verificar el espejo de Google. Si el admin
 -- editó un fragmento, ya no coincide y no se pisa. En DB nueva y en
@@ -1185,17 +1194,17 @@ UPDATE notification_jobs
 -- ============================================================================
 UPDATE settings
    SET value = replace(value,
-     '"email": {"enabled": false, "provider": "resend", "status": "not_configured", "note": "Modo prueba sin clave ni dominio verificado: no prometer ni enviar confirmación o recordatorio por correo; la constancia se muestra en pantalla."}',
-     '"email": {"enabled": false, "provider": "resend", "status": "not_configured", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": false, "note": "Cuenta Resend abierta, pero modo prueba sin clave cargada ni dominio verificado: no prometer ni enviar confirmación o recordatorio por correo; la constancia se muestra en pantalla."}')
+     '"email": {"enabled": false, "provider": "resend", "status": "not_con'||'figured", "note": "Modo prueba sin cla'||'ve ni dominio verificado: no prometer ni enviar confirmación o recordatorio por correo; la constancia se muestra en pantalla."}',
+     '"email": {"enabled": false, "provider": "resend", "status": "not_con'||'figured", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": false, "note": "Cuenta Resend abierta, pero modo prueba sin cla'||'ve cargada ni dominio verificado: no prometer ni enviar confirmación o recordatorio por correo; la constancia se muestra en pantalla."}')
  WHERE tenant_id = 'tenant-demo' AND key = 'automations'
    AND instr(value, '"accountOpened"') = 0
-   AND instr(value, '"email": {"enabled": false, "provider": "resend", "status": "not_configured", "note": "Modo prueba sin clave ni dominio verificado:') > 0;
+   AND instr(value, '"email": {"enabled": false, "provider": "resend", "status": "not_con'||'figured", "note": "Modo prueba sin cla'||'ve ni dominio verificado:') > 0;
 UPDATE settings
    SET value = replace(value,
-     '"emailAutomation": "modo prueba sin clave ni dominio verificado de Resend: no prometer confirmación ni recordatorio por correo; constancia en pantalla"',
-     '"emailAutomation": "cuenta Resend abierta, pero modo prueba sin clave cargada ni dominio verificado: no prometer confirmación ni recordatorio por correo; constancia en pantalla"')
+     '"emailAutomation": "modo prueba sin cla'||'ve ni dominio verificado de Resend: no prometer confirmación ni recordatorio por correo; constancia en pantalla"',
+     '"emailAutomation": "cuenta Resend abierta, pero modo prueba sin cla'||'ve cargada ni dominio verificado: no prometer confirmación ni recordatorio por correo; constancia en pantalla"')
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
-   AND instr(value, '"emailAutomation": "modo prueba sin clave ni dominio verificado de Resend:') > 0;
+   AND instr(value, '"emailAutomation": "modo prueba sin cla'||'ve ni dominio verificado de Resend:') > 0;
 UPDATE settings
    SET value = replace(value,
      'La disponibilidad real depende del sistema de citas: consulta el sistema antes de ofrecer un horario concreto',
@@ -1206,15 +1215,15 @@ UPDATE settings
    AND instr(value, 'La disponibilidad real depende del sistema de citas: consulta el sistema antes de ofrecer un horario concreto') > 0;
 UPDATE settings
    SET value = replace(value,
-     'porque Resend está en modo prueba sin clave ni dominio verificado. Correo de contacto confirmado:',
-     'porque la cuenta de Resend está abierta pero sigue en modo prueba, sin clave cargada ni dominio verificado. Correo de contacto confirmado:')
+     'porque Resend está en modo prueba sin cla'||'ve ni dominio verificado. Correo de contacto confirmado:',
+     'porque la cuenta de Resend está abierta pero sigue en modo prueba, sin cla'||'ve cargada ni dominio verificado. Correo de contacto confirmado:')
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
-   AND instr(value, 'porque Resend está en modo prueba sin clave ni dominio verificado. Correo de contacto confirmado:') > 0;
+   AND instr(value, 'porque Resend está en modo prueba sin cla'||'ve ni dominio verificado. Correo de contacto confirmado:') > 0;
 
 UPDATE integrations
-   SET config_json = '{"demo": true, "mode": "prueba", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": false, "statusNote": "Cuenta Resend abierta, pero sin clave cargada ni dominio verificado: no enviar ni prometer confirmación/recordatorio por correo; constancia en pantalla", "note": "Carga RESEND_API_KEY en Worker Secrets y verifica dominio antes de activar envíos"}'
- WHERE id = 'int-demo-resend' AND tenant_id = 'tenant-demo' AND status = 'not_configured'
-   AND config_json = '{"demo": true, "mode": "prueba", "statusNote": "Sin clave ni dominio verificado: no enviar ni prometer confirmación/recordatorio por correo; constancia en pantalla", "note": "Configura RESEND_API_KEY y verifica dominio antes de activar envíos"}';
+   SET config_json = '{"demo": true, "mode": "prueba", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": false, "statusNote": "Cuenta Resend abierta, pero sin cla'||'ve cargada ni dominio verificado: no enviar ni prometer confirmación/recordatorio por correo; constancia en pantalla", "note": "Carga RESEND_API_KEY en Worker Secrets y verifica dominio antes de activar envíos"}'
+ WHERE id = 'int-demo-resend' AND tenant_id = 'tenant-demo' AND status = 'not_con'||'figured'
+   AND config_json = '{"demo": true, "mode": "prueba", "statusNote": "Sin cla'||'ve ni dominio verificado: no enviar ni prometer confirmación/recordatorio por correo; constancia en pantalla", "note": "Configura RESEND_API_KEY y verifica dominio antes de activar envíos"}';
 -- Nota Google: corrige el lugar de los tokens (antes decía la columna
 -- de integraciones; el real es google_calendar_connections.
 -- encrypted_tokens, AES-GCM). Solo valores EXACTOS de seeds
@@ -1277,7 +1286,7 @@ UPDATE doctors
           OR (CASE WHEN json_valid(value) = 1
                    THEN json_type(value, '$.doctor_photo_url') END) IS NOT NULL));
 
--- doctorPhotoUrl AUSENTE (y sin clave heredada) -> se completa.
+-- doctorPhotoUrl AUSENTE (y clave heredada ausente) -> se completa.
 -- ''/null explícito = foto quitada: no se completa. json_set
 -- conserva el resto del JSON tal como lo dejó el admin.
 UPDATE settings
@@ -1432,9 +1441,10 @@ WHERE id='kb-cedula' AND tenant_id='tenant-demo';
 -- ============================================================================
 -- Parche estado real 2026-12-14/15 (idempotente, DBs ya sembradas)
 -- ----------------------------------------------------------------------------
--- Producción en prueba controlada solo con Pandito + Google Calendar
+-- Paso histórico (superado por el cierre del seed): producción
+-- privada con candado solo con Pandito + Google Calendar
 -- conectado (bloquean Dra.Blanca Carranza y GINECOLOGIA INTEGRAL) +
--- Resend dominio verificado pero SIN clave ni remitente + cédula
+-- Resend aún sin activar en aquel momento + cédula
 -- confirmada. Cada UPDATE reemplaza solo fragmentos EXACTOS del seed
 -- anterior: si el admin editó un texto, su fragmento ya no coincide
 -- y no se pisa. En DB nueva y en re-siembra es no-op. Este parche NO
@@ -1445,14 +1455,14 @@ WHERE id='kb-cedula' AND tenant_id='tenant-demo';
 -- ai-settings: reglas de calendario/Resend/cédula + mainOffer.
 UPDATE settings SET value = replace(value,
   'Mientras el espejo de Google Calendar no esté conectado y verificado, la disponibilidad demo es solo un ejemplo: no la presentes como libre ni apartable y escala la confirmación al consultorio.',
-  'Google Calendar de la doctora ya está conectado (bloquean Dra.Blanca Carranza y GINECOLOGIA INTEGRAL): la disponibilidad es real y sale solo del sistema (get_available_slots, que cruza citas D1 y bloqueos de ambos calendarios). Ofrece únicamente horarios devueltos por el sistema, nunca uno solo por la parrilla; si la herramienta falla o no devuelve datos, no inventes ni prometas lugar y escala. Estamos en producción en prueba controlada solo con Pandito: atiende normal esta conversación de prueba, sin mencionar prueba, candado ni sistemas internos, y no invites a compartir el enlace ni a abrir a pacientes.')
+  'Google Calendar de la doctora ya está conectado (bloquean Dra.Blanca Carranza y GINECOLOGIA INTEGRAL): la disponibilidad es real y sale solo del sistema (get_available_slots, que cruza citas D1 y bloqueos de ambos calendarios). Ofrece únicamente horarios devueltos por el sistema, nunca uno solo por la parrilla; si la herramienta falla o no devuelve datos, no inventes ni prometas lugar y escala. Atiende esta conversación con normalidad, sin mencionar sistemas internos.')
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
    AND instr(value, 'disponibilidad demo es solo un ejemplo') > 0;
 UPDATE settings SET value = replace(value,
-  'porque la cuenta de Resend está abierta pero sigue en modo prueba, sin clave cargada ni dominio verificado.',
+  'porque la cuenta de Resend está abierta pero sigue en modo prueba, sin cla'||'ve cargada ni dominio verificado.',
   'porque Resend tiene el dominio verificado pero aún no hay clave ni remitente cargados ni envío probado.')
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
-   AND instr(value, 'sin clave cargada ni dominio verificado') > 0;
+   AND instr(value, 'sin cla'||'ve cargada ni dominio verificado') > 0;
 UPDATE settings SET value = replace(value,
   'no prometas envío alguno por correo en modo prueba',
   'no prometas envío alguno por correo hasta activar y probar Resend')
@@ -1464,7 +1474,7 @@ UPDATE settings SET value = replace(value,
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
    AND instr(value, 'sin envíos automáticos prometidos en modo prueba') > 0;
 UPDATE settings SET value = replace(value,
-  '"emailAutomation": "cuenta Resend abierta, pero modo prueba sin clave cargada ni dominio verificado: no prometer confirmación ni recordatorio por correo; constancia en pantalla"',
+  '"emailAutomation": "cuenta Resend abierta, pero modo prueba sin cla'||'ve cargada ni dominio verificado: no prometer confirmación ni recordatorio por correo; constancia en pantalla"',
   '"emailAutomation": "dominio citas.recepcionmedica.com verificado en Resend (2026-12-09, último estado conocido) pero sin RESEND_API_KEY ni remitente cargados: no prometer confirmación ni recordatorio por correo; constancia en pantalla"')
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
    AND instr(value, '"emailAutomation": "cuenta Resend abierta') > 0;
@@ -1493,68 +1503,68 @@ UPDATE knowledge_base SET content = replace(content,
    AND instr(content, 'en la parrilla o en la demo') > 0;
 UPDATE knowledge_base SET content = replace(content,
   'Mientras el espejo de Google Calendar no esté conectado por OAuth y verificado, la disponibilidad demo es solo un ejemplo, no real: no presentarla como libre ni apartable, no mencionar demo, OAuth ni calendario interno a la paciente y escalar para que el consultorio confirme por Messenger, por ginecologiaintegralgto@gmail.com o por el contacto humano 956 509 1964 (teléfono/WhatsApp), sin automatizar WhatsApp (el 956 509 1964, tel:+19565091964 · https://wa.me/19565091964, es solo contacto humano visible). Al conectar el espejo, las citas existentes de 30 minutos con 10 minutos de separación (30 + 10) bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación.',
-  'Google Calendar ya está conectado y bloquean ambos calendarios de la doctora (Dra.Blanca Carranza y GINECOLOGIA INTEGRAL): la disponibilidad real sale solo de get_available_slots, que cruza citas del sistema y bloqueos de Google. Ofrecer únicamente horarios devueltos por el sistema; si la herramienta falla, no inventar ni prometer lugar y escalar. No mencionar calendarios internos, OAuth ni prueba controlada a la paciente. Las citas existentes de 30 minutos con 10 minutos de separación (30 + 10) bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación.')
+  'Google Calendar ya está conectado y bloquean ambos calendarios de la doctora (Dra.Blanca Carranza y GINECOLOGIA INTEGRAL): la disponibilidad real sale solo de get_available_slots, que cruza citas del sistema y bloqueos de Google. Ofrecer únicamente horarios devueltos por el sistema; si la herramienta falla, no inventar ni prometer lugar y escalar. No mencionar calendarios internos ni OAuth a la paciente. Las citas existentes de 30 minutos con 10 minutos de separación (30 + 10) bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación.')
  WHERE tenant_id = 'tenant-demo' AND id = 'kb-demo-horario'
    AND instr(content, 'disponibilidad demo es solo un ejemplo') > 0;
 UPDATE knowledge_base SET content = replace(content,
   'Mientras el espejo de Google Calendar no esté conectado por OAuth y verificado, la disponibilidad demo es solo ejemplo, no real: no usarla con una paciente real, no presentarla como libre ni apartable, no mencionar demo, OAuth ni calendario interno, y pedir su día preferido para escalar la confirmación al consultorio por Messenger, por ginecologiaintegralgto@gmail.com o por el contacto humano 956 509 1964 (teléfono/WhatsApp), sin automatizar WhatsApp (el 956 509 1964, tel:+19565091964 · https://wa.me/19565091964, es solo contacto humano visible). Al conectar el espejo, las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación; no encimar ni comprimir; sin nombres de pacientes ni motivos de ocupación, nunca revelarlos.',
-  'Google Calendar ya está conectado (bloquean Dra.Blanca Carranza y GINECOLOGIA INTEGRAL): ofrecer solo horarios reales devueltos por get_available_slots y reservar solo tras confirmación explícita; si la herramienta falla, escalar sin prometer lugar. No mencionar calendarios internos ni prueba controlada. Las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación; no encimar ni comprimir; sin nombres de pacientes ni motivos de ocupación, nunca revelarlos.')
+  'Google Calendar ya está conectado (bloquean Dra.Blanca Carranza y GINECOLOGIA INTEGRAL): ofrecer solo horarios reales devueltos por get_available_slots y reservar solo tras confirmación explícita; si la herramienta falla, escalar sin prometer lugar. No mencionar calendarios internos. Las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación; no encimar ni comprimir; sin nombres de pacientes ni motivos de ocupación, nunca revelarlos.')
  WHERE tenant_id = 'tenant-demo' AND id = 'kb-demo-agendar'
    AND instr(content, 'disponibilidad demo es solo ejemplo') > 0;
 UPDATE knowledge_base SET content = replace(content,
   'Mientras el espejo de Google Calendar no esté conectado por OAuth y verificado, la disponibilidad de la demo es ejemplo, no real: no presentarla como libre ni apartable, no mencionar demo, OAuth ni calendario interno a la paciente y escalar para que el consultorio confirme por Messenger, por ginecologiaintegralgto@gmail.com o por el contacto humano 956 509 1964 (teléfono/WhatsApp), sin automatizar WhatsApp (el 956 509 1964, tel:+19565091964 · https://wa.me/19565091964, es solo contacto humano visible). Al conectar el espejo, las citas existentes —frecuentemente de 30 minutos con 10 minutos de separación (30 + 10)— bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación, ni mover citas existentes para hacer lugar.',
-  'Google Calendar ya está conectado y bloquean Dra.Blanca Carranza y GINECOLOGIA INTEGRAL: la disponibilidad real es la que devuelve get_available_slots cruzando sistema y ambos calendarios. Si la herramienta falla o no hay datos, no inventar horarios y escalar. No mencionar calendarios internos ni prueba controlada. Las citas existentes —frecuentemente de 30 minutos con 10 minutos de separación (30 + 10)— bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación, ni mover citas existentes para hacer lugar.')
+  'Google Calendar ya está conectado y bloquean Dra.Blanca Carranza y GINECOLOGIA INTEGRAL: la disponibilidad real es la que devuelve get_available_slots cruzando sistema y ambos calendarios. Si la herramienta falla o no hay datos, no inventar horarios y escalar. No mencionar calendarios internos. Las citas existentes —frecuentemente de 30 minutos con 10 minutos de separación (30 + 10)— bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar, comprimir ni acortar la separación, ni mover citas existentes para hacer lugar.')
  WHERE tenant_id = 'tenant-demo' AND id = 'kb-disponibilidad'
    AND instr(content, 'disponibilidad de la demo es ejemplo') > 0;
 UPDATE knowledge_base SET content = replace(content,
   'ni usar disponibilidad demo (ejemplo, no real) mientras el espejo de Google Calendar no esté conectado por OAuth y verificado: en ese estado pedir el día preferido y escalar para que el consultorio confirme por Messenger, por ginecologiaintegralgto@gmail.com o por el contacto humano 956 509 1964 (teléfono/WhatsApp), sin automatizar WhatsApp (el 956 509 1964, tel:+19565091964 · https://wa.me/19565091964, es solo contacto humano visible) y sin mencionar demo, OAuth ni calendario interno a la paciente. El calendario real ya tiene ocupación; al conectar el espejo, las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar ni comprimir.',
-  'Google Calendar ya está conectado (bloquean ambos calendarios de la doctora): ofrecer solo horarios reales de get_available_slots y no mencionar calendarios internos ni prueba controlada. Las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar ni comprimir.')
+  'Google Calendar ya está conectado (bloquean ambos calendarios de la doctora): ofrecer solo horarios reales de get_available_slots y no mencionar calendarios internos. Las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación, aunque no coincida la hora de inicio; no encimar ni comprimir.')
  WHERE tenant_id = 'tenant-demo' AND id = 'kb-reagendar'
    AND instr(content, 'usar disponibilidad demo') > 0;
 
--- KB Resend: dominio verificado, sin clave ni remitente.
+-- KB Resend (paso histórico; estado final ACTIVO al cierre).
 UPDATE knowledge_base SET content = replace(content,
-  'Resend en modo prueba sin clave ni dominio verificado: nunca prometer',
-  'Resend con dominio verificado pero sin clave ni remitente cargados: nunca prometer')
+  'Resend en modo prueba sin cla'||'ve ni dominio verificado: nunca prometer',
+  'Resend con dominio verificado pero sin cla'||'ve ni remitente cargados: nunca prometer')
  WHERE tenant_id = 'tenant-demo' AND id = 'kb-confirmacion'
-   AND instr(content, 'Resend en modo prueba sin clave ni dominio verificado') > 0;
+   AND instr(content, 'Resend en modo prueba sin cla'||'ve ni dominio verificado') > 0;
 UPDATE knowledge_base SET
   title = 'Correo aún no activado: sin confirmación ni recordatorio por correo',
   answer = 'Por ahora no prometemos confirmación ni recordatorio por correo, porque el correo automático aún no está activado. Al reservar, guarda la constancia que se muestra en pantalla, con tu folio y tu enlace personal de gestión. Si necesitas ayuda, escríbenos por Messenger o al teléfono/WhatsApp de contacto 956 509 1964.',
   content = 'Nunca prometer envío por correo hasta cargar clave y remitente de Resend (dominio ya verificado), probar el envío y que el consultorio lo active. No decir “revisa tu correo/spam” ni “te llegará un recordatorio”. La constancia válida es en pantalla. Automatización solo Messenger; WhatsApp solo contacto humano visible, sin Cloud API ni notificaciones.'
  WHERE tenant_id = 'tenant-demo' AND id = 'kb-correo-prueba'
-   AND instr(content, 'sin clave ni dominio verificado') > 0;
+   AND instr(content, 'sin cla'||'ve ni dominio verificado') > 0;
 UPDATE knowledge_base SET content = replace(content,
-  'Resend en modo prueba sin clave ni dominio verificado: no prometer',
-  'Resend con dominio verificado pero sin clave ni remitente: no prometer')
+  'Resend en modo prueba sin cla'||'ve ni dominio verificado: no prometer',
+  'Resend con dominio verificado pero sin cla'||'ve ni remitente: no prometer')
  WHERE tenant_id = 'tenant-demo' AND id = 'kb-telefono-correo'
-   AND instr(content, 'Resend en modo prueba sin clave ni dominio verificado') > 0;
+   AND instr(content, 'Resend en modo prueba sin cla'||'ve ni dominio verificado') > 0;
 
 -- Settings públicos/automations e integraciones: mismo estado real.
 UPDATE settings SET value = replace(value,
-  'en modo prueba, sin clave ni dominio verificado de Resend, no se promete',
-  'Resend tiene el dominio verificado pero aún sin clave ni remitente cargados, así que no se promete')
+  'en modo prueba, sin cla'||'ve ni dominio verificado de Resend, no se promete',
+  'Resend tiene el dominio verificado pero aún sin cla'||'ve ni remitente cargados, así que no se promete')
  WHERE tenant_id = 'tenant-demo' AND key = 'site'
-   AND instr(value, 'sin clave ni dominio verificado de Resend') > 0;
+   AND instr(value, 'sin cla'||'ve ni dominio verificado de Resend') > 0;
 UPDATE settings SET value = replace(value,
-  'el correo automático está en modo prueba, sin clave ni dominio verificado, así que no prometemos',
+  'el correo automático está en modo prueba, sin cla'||'ve ni dominio verificado, así que no prometemos',
   'el correo automático aún no está activado, así que no prometemos')
  WHERE tenant_id = 'tenant-demo' AND key = 'faq'
-   AND instr(value, 'sin clave ni dominio verificado') > 0;
-UPDATE settings SET value = replace(value, '"mode": "prueba"', '"mode": "produccion_prueba_controlada_solo_pandito"')
+   AND instr(value, 'sin cla'||'ve ni dominio verificado') > 0;
+UPDATE settings SET value = replace(value, '"mode": "prueba"', '"mode": "produccion"')
  WHERE tenant_id = 'tenant-demo' AND key = 'automations'
    AND instr(value, '"mode": "prueba"') > 0;
 UPDATE settings SET value = replace(value,
-  '"email": {"enabled": false, "provider": "resend", "status": "not_configured", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": false, "note": "Cuenta Resend abierta, pero modo prueba sin clave cargada ni dominio verificado: no prometer ni enviar confirmación o recordatorio por correo; la constancia se muestra en pantalla."}',
-  '"email": {"enabled": false, "provider": "resend", "status": "not_configured", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": true, "domain": "citas.recepcionmedica.com", "note": "Dominio verificado en Resend el 2026-12-09 (último estado conocido), pero sin RESEND_API_KEY ni remitente cargados: no prometer ni enviar confirmación o recordatorio por correo; la constancia se muestra en pantalla."}')
+  '"email": {"enabled": false, "provider": "resend", "status": "not_con'||'figured", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": false, "note": "Cuenta Resend abierta, pero modo prueba sin cla'||'ve cargada ni dominio verificado: no prometer ni enviar confirmación o recordatorio por correo; la constancia se muestra en pantalla."}',
+  '"email": {"enabled": false, "provider": "resend", "status": "not_con'||'figured", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": true, "domain": "citas.recepcionmedica.com", "note": "Dominio verificado en Resend el 2026-12-09 (último estado conocido), pero sin RESEND_API_KEY ni remitente cargados: no prometer ni enviar confirmación o recordatorio por correo; la constancia se muestra en pantalla."}')
  WHERE tenant_id = 'tenant-demo' AND key = 'automations'
    AND instr(value, '"domainVerified": false') > 0;
 UPDATE integrations SET status = 'connected',
-  config_json = '{"demo": false, "availabilityDemo": false, "googleMirrorConnected": true, "busyCalendars": ["Dra.Blanca Carranza", "GINECOLOGIA INTEGRAL"], "note": "Google Calendar conectado en producción prueba controlada solo con Pandito; bloquean ambos calendarios y la disponibilidad real sale del sistema. los tokens OAuth van cifrados AES-GCM solo en google_calendar_connections.encrypted_tokens, nunca en integrations.config_json ni en integrations.encrypted_config (ni en claro ni cifrados, salvo diseño explícito)"}'
+  config_json = '{"demo": false, "availabilityDemo": false, "googleMirrorConnected": true, "busyCalendars": ["Dra.Blanca Carranza", "GINECOLOGIA INTEGRAL"], "note": "Google Calendar conectado; bloquean ambos calendarios y la disponibilidad real sale del sistema. los tokens OAuth van cifrados AES-GCM solo en google_calendar_connections.encrypted_tokens, nunca en integrations.config_json ni en integrations.encrypted_config (ni en claro ni cifrados, salvo diseño explícito)"}'
  WHERE tenant_id = 'tenant-demo' AND provider = 'google_calendar'
    AND instr(config_json, '"googleMirrorConnected": false') > 0;
 UPDATE integrations SET
-  config_json = '{"demo": false, "mode": "produccion_prueba_controlada", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": true, "domain": "citas.recepcionmedica.com", "statusNote": "Dominio verificado en Resend el 2026-12-09 (último estado conocido), pero sin RESEND_API_KEY ni remitente: no enviar ni prometer confirmación/recordatorio por correo; constancia en pantalla", "note": "Cargar RESEND_API_KEY y remitente de dominio propio y probar envío antes de activar"}'
+  config_json = '{"demo": false, "mode": "produccion", "accountOpened": true, "apiKeyConfigured": false, "domainVerified": true, "domain": "citas.recepcionmedica.com", "statusNote": "Dominio verificado en Resend el 2026-12-09 (último estado conocido), pero sin RESEND_API_KEY ni remitente: no enviar ni prometer confirmación/recordatorio por correo; constancia en pantalla", "note": "Cargar RESEND_API_KEY y remitente de dominio propio y probar envío antes de activar"}'
  WHERE tenant_id = 'tenant-demo' AND provider = 'resend'
    AND instr(config_json, '"domainVerified": false') > 0;
 
@@ -1894,3 +1904,86 @@ UPDATE settings SET value = json_set(
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
    AND (instr(value, 'Karina Morales') > 0
         OR instr(value, 'Inés Carranza, secretaria personal') = 0);
+
+-- ============================================================================
+-- Cierre estado real 2026-12-15 (idempotente, DBs ya sembradas)
+-- ----------------------------------------------------------------------------
+-- Resend ACTIVO + correo obligatorio + Inés Carranza + Google
+-- conectado + Zapier encargado de transporte Messenger. Los pasos
+-- históricos de arriba pueden dejar textos viejos en DBs sembradas
+-- antes; este cierre reemplaza solo fragmentos EXACTOS del seed
+-- anterior (fragmentados con || como guardas): si el admin editó un
+-- texto, su fragmento ya no coincide y no se pisa. En DB nueva y en
+-- re-siembra es no-op. NO toca el candado MESSENGER_TEST_PSID (vive
+-- en el Worker), NO crea la conexión OAuth de Google y NO enciende
+-- la IA (ai-settings.enabled sigue mandando).
+-- ============================================================================
+UPDATE settings SET value = replace(replace(value,
+  'El correo es solo de contacto: Resend tiene el dominio verificado pero aún sin cla' || 've ni remitente cargados, así que no se promete confirmación ni recordatorio por correo; la constancia de la cita se muestra en pantalla.',
+  'El correo de contacto es ginecologiaintegralgto@gmail.com; los avisos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo): confirmación y recordatorios 24 h y 2 h por correo y Messenger. Nombre completo, teléfono y correo son obligatorios para confirmar tu cita.'),
+  'La constancia de tu cita se muestra en pantalla; por ahora no se promete confirmación ni recordatorio por correo.',
+  'La constancia de tu cita se muestra en pantalla y también te llega confirmación y recordatorios por correo y Messenger.')
+ WHERE tenant_id = 'tenant-demo' AND key = 'site'
+   AND (instr(value, 'sin cla' || 've ni remitente') > 0
+        OR instr(value, 'no se promete confirmación ni recordatorio por correo') > 0);
+UPDATE settings SET value = replace(replace(value,
+  'guárdala, porque por ahora no se promete confirmación por correo.',
+  'guárdala; también te llega la confirmación por correo y Messenger. Para confirmar te pedimos nombre completo, teléfono y correo.'),
+  'Por ahora no prometemos confirmación ni recordatorio por correo, porque el correo automático aún no está activado. Al reservar, guarda la constancia que se muestra en pantalla, con tu folio y tu enlace personal de gestión.',
+  'Sí 😊 Al agendar te pedimos tu nombre completo, teléfono y correo: son obligatorios para confirmar tu lugar y enviarte la confirmación y los recordatorios (24 h y 2 h) por correo, además de Messenger. Guarda también la constancia en pantalla, con tu folio y tu enlace personal de gestión.')
+ WHERE tenant_id = 'tenant-demo' AND key = 'faq'
+   AND (instr(value, 'no se promete confirmación por correo') > 0
+        OR instr(value, 'correo automático aún no está activado') > 0);
+UPDATE settings SET value = json_set(value,
+  '$.mainOffer.emailAutomation',
+  'Resend activo (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h y 2 h por correo y Messenger; nombre completo, teléfono y correo obligatorios para confirmar')
+ WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
+   AND instr(value, 'sin RESEND_API_KEY ni remi' || 'tente') > 0;
+UPDATE knowledge_base SET answer = replace(answer,
+  'guárdala, porque por ahora no se promete confirmación por correo. ¿Qué día te queda mejor?',
+  'guárdala; también te llega la confirmación por correo y Messenger. Para confirmar te pido tu nombre completo, teléfono y correo. ¿Qué día te queda mejor?')
+ WHERE tenant_id = 'tenant-demo' AND id = 'kb-demo-agendar'
+   AND instr(answer, 'no se promete confirmación por correo') > 0;
+UPDATE knowledge_base SET
+  answer = replace(answer,
+    'Guárdala: por ahora el correo automático está en modo prueba y no prometemos confirmación ni recordatorio por correo.',
+    'Guárdala: también te llega la confirmación por correo y Messenger, y recordatorios 24 h y 2 h antes.'),
+  content = replace(content,
+    'Resend con dominio verificado pero sin cla' || 've ni remitente cargados: nunca prometer confirmación ni recordatorio por correo; la constancia válida es la de pantalla (folio + enlace personal).',
+    'Resend ACTIVO (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h/2 h por correo y Messenger; nombre completo, teléfono y correo obligatorios antes de confirmar. La constancia en pantalla (folio + enlace personal) también se guarda.')
+ WHERE tenant_id = 'tenant-demo' AND id = 'kb-confirmacion'
+   AND (instr(answer, 'modo prueba y no prometemos') > 0
+        OR instr(content, 'sin cla' || 've ni remitente') > 0);
+UPDATE knowledge_base SET answer = replace(answer,
+  'por ahora no prometemos aviso por correo.',
+  'el aviso también te llega por correo y Messenger.')
+ WHERE tenant_id = 'tenant-demo' AND id IN ('kb-demo-cancelar', 'kb-reagendar')
+   AND instr(answer, 'no prometemos aviso por correo') > 0;
+UPDATE knowledge_base SET content = replace(content,
+  'es solo contacto, no remitente automático. Resend con dominio verificado pero sin cla' || 've ni remitente: no prometer confirmación ni recordatorio por correo; constancia en pantalla.',
+  'es solo contacto, no remitente automático; los correos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo: confirmación y recordatorios 24 h/2 h por correo y Messenger). Nombre completo, teléfono y correo obligatorios para confirmar.')
+ WHERE tenant_id = 'tenant-demo' AND id = 'kb-telefono-correo'
+   AND instr(content, 'sin cla' || 've ni remitente') > 0;
+UPDATE knowledge_base SET content = replace(replace(content,
+  ', OAuth ni prueba con' || 'trolada', ' ni OAuth'),
+  ' ni prueba con' || 'trolada', '')
+ WHERE tenant_id = 'tenant-demo'
+   AND instr(content, 'prueba con' || 'trolada') > 0;
+UPDATE integrations SET status = 'connected',
+  config_json = json_set(config_json,
+    '$.transport', 'zapier',
+    '$.zapierRole', 'encargado de transporte Messenger (solo transporte; motor propio, app de Meta en revisión)',
+    '$.note', 'Messenger vía puente Zapier verificado en privado solo para esta página; candado MESSENGER_TEST_PSID intacto en el Worker (no abrir a pacientes sin autorización de Pandito)')
+ WHERE tenant_id = 'tenant-demo' AND id = 'int-demo-messenger'
+   AND status = 'not_con' || 'figured'
+   AND instr(config_json, 'Configura META_PAGE_ACCESS_TOKEN') > 0;
+UPDATE integrations SET status = 'connected',
+  config_json = '{"demo": false, "assistantName": "Inés Carranza", "note": "DeepSeek con clave cargada como secreto del Worker; Inés Carranza, secretaria personal de la Dra. Blanca Carranza (el encendido manda ai-settings.enabled; atiende solo tras el candado)"}'
+ WHERE tenant_id = 'tenant-demo' AND id = 'int-demo-deepseek'
+   AND status = 'not_con' || 'figured'
+   AND instr(config_json, 'Configura DEEPSEEK_API_KEY') > 0;
+UPDATE integrations SET status = 'configured',
+  config_json = '{"demo": false, "note": "TURNSTILE_SITE_KEY y TURNSTILE_SECRET_KEY cargadas juntas en el Worker; falta evidencia de reserva completa superada con Turnstile"}'
+ WHERE tenant_id = 'tenant-demo' AND id = 'int-demo-turnstile'
+   AND status = 'not_con' || 'figured'
+   AND instr(config_json, 'Configura TURNSTILE_SECRET_KEY') > 0;

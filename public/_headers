@@ -1,15 +1,58 @@
-# PANDITO MEDICAL AI — cabeceras de caché para Cloudflare Static Assets.
+# PANDITO MEDICAL AI — cabeceras para Cloudflare Static Assets.
 #
 # Vite copia este archivo de public/ a dist/_headers y Cloudflare lo
 # parsea (no se sirve como asset). Solo aplica a respuestas de Static
 # Assets: /api/* lo responde el Worker con su propio Cache-Control
-# no-store y ninguna regla de aquí lo toca (sin /* global a propósito).
+# no-store y ninguna regla de aquí lo toca. Las páginas legales las
+# sirve el Worker (worker/routes/legal.ts) con su propia CSP cerrada.
 #
 # _headers se casa contra la URL pedida, no contra el archivo resuelto,
-# por eso la cáscara SPA lleva regla en cada ruta conocida además de
-# /index.html. Una ruta SPA futura sin regla cae al default de Static
-# Assets (public, max-age=0, must-revalidate + ETag), que también
-# revalida: seguro, solo menos explícito.
+# por eso la cáscara SPA lleva regla de caché en cada ruta conocida
+# además de /index.html. Una ruta SPA futura sin regla cae al default
+# de Static Assets (public, max-age=0, must-revalidate + ETag), que
+# también revalida: seguro, solo menos explícito.
+#
+# SEGURIDAD (regla /* de abajo, solo cabeceras de seguridad, sin
+# Cache-Control): aplica a todo asset estático, incluida la cáscara
+# SPA pedida en cualquier ruta. NO sustituye poner las mismas
+# cabeceras en el Worker para respuestas que no sean assets (API,
+# legales, redirects del gate por host, fallback ASSETS si Cloudflare
+# no aplicara _headers al binding): eso vive en worker/index.ts y debe
+# verificarse en vivo tras desplegar.
+#
+# CSP pensada para no romper lo que la app sí usa:
+# - script-src: bundle propio + Turnstile
+#   (challenges.cloudflare.com) + hash de los DOS scripts inline de
+#   index.html (data-admin-theme-init, data-install-guide) y del
+#   script inline de offline.html. Sin 'unsafe-inline' en scripts:
+#   si cambia cualquier script inline, recalcular su hash sha256
+#   sobre el contenido exacto entre <script> y </script> (Vite los
+#   preserva tal cual en dist; tests/qa-pwa.test.ts lo verifica).
+#   El JSON-LD no se ejecuta y no necesita hash.
+# - style-src con 'unsafe-inline': React inyecta <style> y estilos
+#   inline (pública, manage, admin/FullCalendar) y el CSS importa
+#   Google Fonts (fonts.googleapis.com; archivos en
+#   fonts.gstatic.com vía font-src).
+# - frame-src/connect-src de Turnstile: su widget vive en un iframe
+#   de challenges.cloudflare.com y habla con ese origen.
+# - img-src https: la foto de la doctora puede venir de una URL https
+#   declarada en settings; data:/blob: para iconos y previews.
+# - frame-ancestors 'none' + X-Frame-Options DENY: ni la pública ni
+#   /admin ni /manage/<token> se embeben en sitios ajenos.
+# - Referrer-Policy no-referrer: la URL de /manage/<token> no se
+#   filtra en el Referer al salir a Messenger/WhatsApp/Maps.
+# - HSTS sin preload (preload es casi irreversible y exige decisión
+#   aparte); includeSubDomains cubre app./<consultorio>. del dominio.
+# - Permissions-Policy: la app no usa cámara, micrófono, ubicación ni
+#   pagos en el navegador.
+
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://challenges.cloudflare.com 'sha256-TbDBAE4Lsw5fSKP5vbbMua/28t0f2ZTjNfslSD6u6BY=' 'sha256-lDfu8SrYZd1PBWZ4qH4OYsrFzc0TeZI2emFqWCfLyVY=' 'sha256-0P2UEehQtmH2wlXWogyBulD4gQ7UuunwsCkocNGSqiw='; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; worker-src 'self' blob:; manifest-src 'self'; media-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  X-Frame-Options: DENY
+  Referrer-Policy: no-referrer
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  X-Content-Type-Options: nosniff
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
 
 # Cáscara SPA y service worker: siempre revalidar para que un deploy
 # nuevo se vea de inmediato y nunca quede un sw.js viejo pegado.
