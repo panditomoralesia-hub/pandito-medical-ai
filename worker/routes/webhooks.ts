@@ -1,6 +1,12 @@
 /**
- * Webhook de Facebook Messenger (único canal de mensajería en esta fase).
- * Montado por el coordinador en /api/webhooks -> GET/POST /messenger.
+ * Webhooks de Facebook Messenger (único canal de mensajería en esta fase).
+ * Montado en /api/webhooks -> GET/POST /messenger (Meta directo, legado) y
+ * POST /zapier/messenger (puente Zapier autorizado el 2026-12-14). Ambos
+ * comparten processEvent: misma conversación, historial, guardrails,
+ * DeepSeek/tools, disponibilidad/reserva D1, espejo Google y Resend; solo
+ * cambia el transporte de salida. El puente Zapier valida secreto, encola
+ * en D1 (webhook_events) y responde 202 para no chocar con el timeout de
+ * Zapier; waitUntil procesa de inmediato y el cron de 15 min reintenta.
  *
  * - GET: verificación de Meta con META_VERIFY_TOKEN (hub.challenge).
  * - POST: firma X-Hub-Signature-256 con META_APP_SECRET, FAIL-CLOSED:
@@ -80,12 +86,19 @@ import {
 } from '../integrations/messenger';
 import { safeErrorName, sha256hex, timingSafeEqual } from '../lib/db';
 import {
+  sendZapierMessengerMessage,
+  zapierBridgeSecret,
+  zapierOutboundUrl,
+} from '../integrations/zapier-messenger';
+import {
   bookingUrl,
   hasContradictoryDemoSignals,
   isDemo,
+  messengerPsidAllowed,
   newId,
   nowIso,
   type IntegrationEnv,
+  type SendResult,
 } from '../integrations/types';
 
 export const webhooksRouter = new Hono<{ Bindings: IntegrationEnv }>();
@@ -299,11 +312,18 @@ interface MessagingEvent {
   postback?: { title?: string; payload?: string };
 }
 
+interface ProcessEventOptions {
+  transport?: 'meta' | 'zapier';
+  /** Reclamo ya hecho por la cola D1 de Zapier (token = created_at). */
+  preclaimedClaimCreatedAt?: string;
+}
+
 async function processEvent(
   env: IntegrationEnv,
   tenant: TenantRef,
   event: MessagingEvent,
   pageId: string,
+  options: ProcessEventOptions = {},
 ): Promise<void> {
   // Validación de forma: el payload es entrada externa aunque venga
   // firmado; tipos inesperados se ignoran, nunca se enlazan a la DB.
@@ -329,6 +349,9 @@ async function processEvent(
   // enviado desde otra app) crearía conversación consigo misma y un
   // bucle de auto-respuesta.
   if (psid === pageId) return;
+  // Prueba controlada: con MESSENGER_TEST_PSID solo esa persona entra;
+  // cualquier otra paciente se ignora sin IA ni respuesta.
+  if (!messengerPsidAllowed(env, psid)) return;
   // Solo message/postback son entrantes. Delivery/read/reaction/optin
   // traen sender+timestamp pero no mensaje: procesarlos crearía un
   // entrante vacío, inflaría unread y fabricaría prueba de ventana
@@ -403,7 +426,8 @@ async function processEvent(
   // del reclamante —sin esto, su 'failed' tardío tras el 'processed'
   // ajeno hacía reclamable un evento ya respondido y duplicaba la
   // respuesta en el siguiente duplicado de Meta—.
-  let claimCreatedAt = nowIso();
+  let claimCreatedAt = options.preclaimedClaimCreatedAt ?? nowIso();
+  if (!options.preclaimedClaimCreatedAt) {
   const claim = await env.DB.prepare(
     `INSERT OR IGNORE INTO webhook_events
        (id, tenant_id, provider, external_event_id, event_type, payload_json, status, created_at)
@@ -457,6 +481,7 @@ async function processEvent(
       .bind(claimCreatedAt, eventKey, tenant.id, existing.status, existing.created_at)
       .run();
     if ((reclaimed.meta.changes ?? 0) === 0) return; // otro reintento ganó
+  }
   }
 
   try {
@@ -706,15 +731,26 @@ async function processEvent(
     }
 
     if (reply) {
-      const sent = await sendMessengerMessage(env, {
-        psid,
-        text: reply,
-        // Ventana 24 h desde la hora real del evento ya recortada a
-        // ahora (inboundAt): un reintento/replay viejo no abre ventana
-        // nueva, y un timestamp ligeramente futuro por reloj de Meta
-        // no bloquea la respuesta inmediata.
-        lastInboundAt: inboundAt,
-      });
+      // Ventana 24 h desde la hora real del evento ya recortada a ahora
+      // (inboundAt): un reintento/replay viejo no abre ventana nueva, y un
+      // timestamp ligeramente futuro por reloj de Meta/Zapier no bloquea
+      // la respuesta inmediata. En transporte Zapier NO se llama Graph:
+      // la respuesta sale al Catch Hook del segundo Zap.
+      const sent: SendResult =
+        options.transport === 'zapier'
+          ? await sendZapierMessengerMessage(env, {
+              psid,
+              text: reply,
+              pageId,
+              messageId: eventKey,
+              idempotencyKey: eventKey,
+              lastInboundAt: inboundAt,
+            })
+          : await sendMessengerMessage(env, {
+              psid,
+              text: reply,
+              lastInboundAt: inboundAt,
+            });
       const storedStatus = sent.status === 'sent' ? 'sent' : 'failed';
       await env.DB.prepare(
         `INSERT INTO messages
@@ -736,6 +772,16 @@ async function processEvent(
             // en reintento reclamado (ver priorReply arriba). La clave
             // es el mid o el hash evt-…: sin PSID ni texto en claro.
             webhook_event_key: eventKey,
+            transport: options.transport === 'zapier' ? 'zapier' : 'meta',
+            provider: sent.provider,
+            ...(options.transport === 'zapier'
+              ? {
+                  transport: 'zapier',
+                  page_id: pageId,
+                  inbound_at: inboundAt,
+                  zapier_attempts: 1,
+                }
+              : {}),
             ...(sent.status === 'test_logged'
               ? { test_logged: true, note: 'Respuesta de prueba registrada, NO enviada.' }
               : {}),
@@ -951,7 +997,19 @@ webhooksRouter.post('/messenger', async (c) => {
       if (processedEvents >= MAX_WEBHOOK_EVENTS) break;
       processedEvents += 1;
       try {
-        await processEvent(c.env, tenant, event as MessagingEvent, pageId);
+        // Si el puente Zapier está configurado (aunque sea parcial), la
+        // salida debe ir por Zapier también cuando Meta directo gana la
+        // carrera y reclama el mid antes que el Zap entrante. Sin esto,
+        // processEvent caía a Graph, fallaba sin metadata.transport y el
+        // duplicado de Zapier quedaba ignorado: nunca había corrida del
+        // Zap saliente. Parcial = not_configured honesto, sin fallback.
+        const transport =
+          zapierBridgeSecret(c.env) || zapierOutboundUrl(c.env)
+            ? 'zapier'
+            : 'meta';
+        await processEvent(c.env, tenant, event as MessagingEvent, pageId, {
+          transport,
+        });
       } catch {
         // processEvent ya logueó sin PII y marcó failed: se sigue con
         // el resto del lote y se responde 500 para el reintento.
@@ -963,6 +1021,692 @@ webhooksRouter.post('/messenger', async (c) => {
     return c.json({ error: 'Error interno del servidor' }, 500);
   }
   return c.text('EVENT_RECEIVED');
+});
+
+/* ------------------------------------------------------------------ */
+/* Puente Zapier: cola durable en D1 + transporte de salida           */
+/*                                                                    */
+/* Zapier corta cada acción a ~30 s y DeepSeek/tools pueden tardar    */
+/* más. Por eso el endpoint solo valida, encola en webhook_events y   */
+/* responde 202; waitUntil procesa de inmediato con el MISMO          */
+/* processEvent de Meta directo y el cron cada 15 min reclama failed o     */
+/* received atascados. No hace falta Cloudflare Queues ni otro        */
+/* binding/costo: D1 ya es la fuente de verdad y webhook_events ya    */
+/* tenía UNIQUE(provider, external_event_id) + CAS de reclamo.        */
+/* El payload de cola guarda texto/PSID solo mientras el evento no    */
+/* termina (para poder reintentar sin perderlo); al cerrar            */
+/* processed/ignored se limpia a un resumen mínimo sin PII.           */
+/* ------------------------------------------------------------------ */
+
+const ZAPIER_MAX_ATTEMPTS = 5;
+const ZAPIER_STALE_MS = 10 * 60 * 1000;
+
+interface ZapierQueuePayload {
+  transport: 'zapier';
+  page_id: string;
+  psid: string;
+  text: string;
+  message_id: string;
+  timestamp: number;
+  attempts: number;
+}
+
+function parseZapierQueuePayload(raw: string): ZapierQueuePayload | null {
+  try {
+    const value = JSON.parse(raw) as Partial<ZapierQueuePayload>;
+    if (
+      value.transport !== 'zapier' ||
+      typeof value.page_id !== 'string' ||
+      !/^\d+$/.test(value.page_id) ||
+      typeof value.psid !== 'string' ||
+      !isValidMessengerPsid(value.psid) ||
+      value.psid === value.page_id ||
+      typeof value.text !== 'string' ||
+      !value.text.trim() ||
+      typeof value.message_id !== 'string' ||
+      !value.message_id ||
+      value.message_id.length > 256 ||
+      typeof value.timestamp !== 'number' ||
+      !Number.isFinite(value.timestamp) ||
+      value.timestamp <= 0
+    ) {
+      return null;
+    }
+    return {
+      transport: 'zapier',
+      page_id: value.page_id,
+      psid: value.psid,
+      text: value.text.slice(0, 10_000),
+      message_id: value.message_id,
+      timestamp: value.timestamp,
+      attempts:
+        typeof value.attempts === 'number' && Number.isFinite(value.attempts)
+          ? Math.max(0, Math.floor(value.attempts))
+          : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function scrubZapierQueuePayload(
+  env: IntegrationEnv,
+  tenantId: string,
+  messageId: string,
+): Promise<void> {
+  await env.DB.prepare(
+    `UPDATE webhook_events
+        SET payload_json = ?
+      WHERE provider = 'meta_messenger' AND tenant_id = ?
+        AND external_event_id = ?
+        AND status IN ('processed', 'ignored')
+        AND json_extract(payload_json, '$.transport') = 'zapier'`,
+  )
+    .bind(
+      JSON.stringify({ transport: 'zapier', kind: 'message', has_text: true }),
+      tenantId,
+      messageId,
+    )
+    .run()
+    .catch(() => undefined);
+}
+
+async function terminalizeZapierQueueRow(
+  env: IntegrationEnv,
+  row: {
+    tenant_id: string;
+    external_event_id: string;
+    status: string;
+    created_at: string;
+  },
+  error: string,
+): Promise<void> {
+  // Cierre terminal + scrub en la misma escritura CAS: filas inválidas,
+  // agotadas o fuera del candado PSID no deben quedarse received/failed
+  // con texto/PSID en payload_json ni bloquear el lote del cron para
+  // siempre (head-of-line). Si otro worker reclamó la fila, no se toca.
+  await env.DB.prepare(
+    `UPDATE webhook_events
+        SET status = 'ignored', error = ?, processed_at = ?,
+            payload_json = ?
+      WHERE provider = 'meta_messenger' AND tenant_id = ?
+        AND external_event_id = ? AND status = ? AND created_at = ?`,
+  )
+    .bind(
+      error,
+      nowIso(),
+      JSON.stringify({ transport: 'zapier', kind: 'message', has_text: true }),
+      row.tenant_id,
+      row.external_event_id,
+      row.status,
+      row.created_at,
+    )
+    .run()
+    .catch(() => undefined);
+}
+
+async function runZapierQueuedEvent(
+  env: IntegrationEnv,
+  tenant: TenantRef,
+  payload: ZapierQueuePayload,
+  claimCreatedAt: string,
+): Promise<void> {
+  if (!messengerPsidAllowed(env, payload.psid)) {
+    // Candado PSID activado/cambiado con el evento ya encolado:
+    // processEvent retornaría antes de reclamar/cerrar y la fila
+    // quedaría received con PII, reintentada por el cron sin fin.
+    await terminalizeZapierQueueRow(
+      env,
+      {
+        tenant_id: tenant.id,
+        external_event_id: payload.message_id,
+        status: 'received',
+        created_at: claimCreatedAt,
+      },
+      'messenger_test_psid_lock',
+    );
+    return;
+  }
+  try {
+    await processEvent(
+      env,
+      tenant,
+      {
+        sender: { id: payload.psid },
+        recipient: { id: payload.page_id },
+        timestamp: payload.timestamp,
+        message: { mid: payload.message_id, text: payload.text },
+      },
+      payload.page_id,
+      { transport: 'zapier', preclaimedClaimCreatedAt: claimCreatedAt },
+    );
+    // processEvent puede retornar sin cerrar en validaciones tempranas
+    // (forma/timestamp/candado). Con reclamo previo eso dejaba la fila
+    // received con PII y el cron la reintentaba para siempre: si sigue
+    // received con nuestro claim, es un ignorado terminal.
+    await terminalizeZapierQueueRow(
+      env,
+      {
+        tenant_id: tenant.id,
+        external_event_id: payload.message_id,
+        status: 'received',
+        created_at: claimCreatedAt,
+      },
+      'zapier_event_ignored',
+    );
+  } catch (err) {
+    // processEvent ya marcó failed (CAS) si alcanzó a reclamar; el cron
+    // lo reintenta hasta ZAPIER_MAX_ATTEMPTS. Sin PII en el log.
+    console.error('[zapier] procesar encolado falló:', safeErrorName(err));
+  } finally {
+    await scrubZapierQueuePayload(env, tenant.id, payload.message_id);
+  }
+}
+
+async function enqueueZapierEvent(
+  env: IntegrationEnv,
+  tenant: TenantRef,
+  payload: ZapierQueuePayload,
+): Promise<
+  | { status: 'queued' | 'reclaimed'; claimCreatedAt: string }
+  | { status: 'duplicate' }
+> {
+  const claimCreatedAt = nowIso();
+  const inserted = await env.DB.prepare(
+    `INSERT OR IGNORE INTO webhook_events
+       (id, tenant_id, provider, external_event_id, event_type, payload_json, status, created_at)
+     VALUES (?, ?, 'meta_messenger', ?, 'zapier_message', ?, 'received', ?)`,
+  )
+    .bind(
+      newId(),
+      tenant.id,
+      payload.message_id,
+      JSON.stringify(payload),
+      claimCreatedAt,
+    )
+    .run();
+  if ((inserted.meta.changes ?? 0) > 0) {
+    return { status: 'queued', claimCreatedAt };
+  }
+
+  const existing = await env.DB.prepare(
+    `SELECT tenant_id, status, created_at, payload_json FROM webhook_events
+      WHERE provider = 'meta_messenger' AND external_event_id = ?`,
+  )
+    .bind(payload.message_id)
+    .first<{
+      tenant_id: string;
+      status: string;
+      created_at: string;
+      payload_json: string;
+    }>();
+  if (!existing || existing.tenant_id !== tenant.id) {
+    return { status: 'duplicate' };
+  }
+  const createdMs = new Date(existing.created_at).getTime();
+  const reclaimable =
+    existing.status === 'failed' ||
+    (existing.status === 'received' &&
+      !Number.isNaN(createdMs) &&
+      Date.now() - createdMs > ZAPIER_STALE_MS);
+  if (!reclaimable) return { status: 'duplicate' };
+
+  const previous = parseZapierQueuePayload(existing.payload_json);
+  const nextPayload: ZapierQueuePayload = {
+    ...payload,
+    attempts: (previous?.attempts ?? payload.attempts) + 1,
+  };
+  if (nextPayload.attempts > ZAPIER_MAX_ATTEMPTS) {
+    return { status: 'duplicate' };
+  }
+  const reclaimed = await env.DB.prepare(
+    `UPDATE webhook_events
+        SET status = 'received', error = NULL, processed_at = NULL,
+            event_type = 'zapier_message', payload_json = ?, created_at = ?
+      WHERE provider = 'meta_messenger' AND external_event_id = ?
+        AND tenant_id = ? AND status = ? AND created_at = ?`,
+  )
+    .bind(
+      JSON.stringify(nextPayload),
+      claimCreatedAt,
+      payload.message_id,
+      tenant.id,
+      existing.status,
+      existing.created_at,
+    )
+    .run();
+  if ((reclaimed.meta.changes ?? 0) === 0) return { status: 'duplicate' };
+  return { status: 'reclaimed', claimCreatedAt };
+}
+
+/**
+ * Reintentos del cron: (1) entrantes Zapier failed/atascados y
+ * (2) respuestas ya generadas cuyo Catch Hook falló/no estaba
+ * configurado. En (2) NO se vuelve a correr la IA ni sus tools: se
+ * reenvía el texto ya guardado, así un reintento no duplica la cita.
+ */
+export async function processZapierMessengerQueue(
+  env: IntegrationEnv,
+  limit = 10,
+): Promise<{ inbound: number; outbound: number }> {
+  const cap = Math.max(1, Math.min(25, Math.floor(limit) || 10));
+  let inbound = 0;
+  let outbound = 0;
+
+  const staleBefore = new Date(Date.now() - ZAPIER_STALE_MS).toISOString();
+  const { results: queued } = await env.DB.prepare(
+    `SELECT tenant_id, external_event_id, status, created_at, payload_json
+       FROM webhook_events
+      WHERE provider = 'meta_messenger'
+        AND json_extract(payload_json, '$.transport') = 'zapier'
+        AND (status = 'failed' OR (status = 'received' AND created_at < ?))
+      ORDER BY created_at ASC
+      LIMIT ?`,
+  )
+    .bind(staleBefore, cap)
+    .all<{
+      tenant_id: string;
+      external_event_id: string;
+      status: string;
+      created_at: string;
+      payload_json: string;
+    }>();
+
+  for (const row of queued) {
+    const payload = parseZapierQueuePayload(row.payload_json);
+    if (!payload || payload.attempts >= ZAPIER_MAX_ATTEMPTS) {
+      await terminalizeZapierQueueRow(
+        env,
+        row,
+        !payload ? 'zapier_payload_invalid' : 'zapier_max_attempts',
+      );
+      continue;
+    }
+    if (!messengerPsidAllowed(env, payload.psid)) {
+      await terminalizeZapierQueueRow(env, row, 'messenger_test_psid_lock');
+      continue;
+    }
+    const tenant = await env.DB.prepare(
+      'SELECT id, slug, name FROM tenants WHERE id = ?',
+    )
+      .bind(row.tenant_id)
+      .first<TenantRef>();
+    if (!tenant) {
+      await terminalizeZapierQueueRow(env, row, 'zapier_tenant_missing');
+      continue;
+    }
+    const claimCreatedAt = nowIso();
+    const nextPayload = { ...payload, attempts: payload.attempts + 1 };
+    const claimed = await env.DB.prepare(
+      `UPDATE webhook_events
+          SET status = 'received', error = NULL, processed_at = NULL,
+              payload_json = ?, created_at = ?
+        WHERE provider = 'meta_messenger' AND external_event_id = ?
+          AND tenant_id = ? AND status = ? AND created_at = ?`,
+    )
+      .bind(
+        JSON.stringify(nextPayload),
+        claimCreatedAt,
+        row.external_event_id,
+        row.tenant_id,
+        row.status,
+        row.created_at,
+      )
+      .run();
+    if ((claimed.meta.changes ?? 0) === 0) continue;
+    inbound += 1;
+    await runZapierQueuedEvent(env, tenant, nextPayload, claimCreatedAt);
+  }
+
+  const { results: replies } = await env.DB.prepare(
+    `SELECT m.id, m.tenant_id, m.body, m.metadata_json, c.external_id AS psid
+       FROM messages m
+       JOIN conversations c ON c.id = m.conversation_id
+      WHERE m.direction = 'outbound'
+        AND m.status = 'failed'
+        AND json_extract(m.metadata_json, '$.transport') = 'zapier'
+        AND json_extract(m.metadata_json, '$.send_status') IN ('failed', 'not_configured')
+      ORDER BY m.created_at ASC
+      LIMIT ?`,
+  )
+    .bind(cap)
+    .all<{
+      id: string;
+      tenant_id: string;
+      body: string;
+      metadata_json: string;
+      psid: string | null;
+    }>();
+
+  for (const row of replies) {
+    let metadata: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(row.metadata_json) as unknown;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('metadata no objeto');
+      }
+      metadata = parsed as Record<string, unknown>;
+    } catch {
+      // Metadata corrupta: terminalizar para que no bloquee el lote del
+      // cron en cada corrida (la fila sigue visible como failed).
+      await env.DB.prepare(
+        `UPDATE messages SET metadata_json = ?
+          WHERE id = ? AND tenant_id = ? AND status = 'failed'
+            AND metadata_json = ?`,
+      )
+        .bind(
+          JSON.stringify({
+            transport: 'zapier',
+            send_status: 'test_logged',
+            detail: 'Metadata de reintento Zapier inválida; no se reenvió.',
+            zapier_attempts: ZAPIER_MAX_ATTEMPTS,
+            zapier_claim_at: null,
+          }),
+          row.id,
+          row.tenant_id,
+          row.metadata_json,
+        )
+        .run()
+        .catch(() => undefined);
+      continue;
+    }
+    const attempts =
+      typeof metadata.zapier_attempts === 'number' &&
+      Number.isFinite(metadata.zapier_attempts)
+        ? Math.floor(metadata.zapier_attempts)
+        : 0;
+    if (attempts >= ZAPIER_MAX_ATTEMPTS || !row.psid) {
+      await env.DB.prepare(
+        `UPDATE messages SET metadata_json = ?
+          WHERE id = ? AND tenant_id = ? AND status = 'failed'
+            AND metadata_json = ?`,
+      )
+        .bind(
+          JSON.stringify({
+            ...metadata,
+            send_status: 'test_logged',
+            zapier_attempts: ZAPIER_MAX_ATTEMPTS,
+            zapier_claim_at: null,
+          }),
+          row.id,
+          row.tenant_id,
+          row.metadata_json,
+        )
+        .run()
+        .catch(() => undefined);
+      continue;
+    }
+    const claimAt =
+      typeof metadata.zapier_claim_at === 'string'
+        ? new Date(metadata.zapier_claim_at).getTime()
+        : NaN;
+    if (!Number.isNaN(claimAt) && Date.now() - claimAt <= ZAPIER_STALE_MS) {
+      continue;
+    }
+    const claimedMetadata = {
+      ...metadata,
+      zapier_attempts: attempts + 1,
+      zapier_claim_at: nowIso(),
+    };
+    const claimed = await env.DB.prepare(
+      `UPDATE messages SET metadata_json = ?
+        WHERE id = ? AND tenant_id = ? AND status = 'failed'
+          AND metadata_json = ?`,
+    )
+      .bind(JSON.stringify(claimedMetadata), row.id, row.tenant_id, row.metadata_json)
+      .run();
+    if ((claimed.meta.changes ?? 0) === 0) continue;
+
+    const sent = await sendZapierMessengerMessage(env, {
+      psid: row.psid,
+      text: row.body,
+      pageId:
+        typeof metadata.page_id === 'string' ? metadata.page_id : undefined,
+      messageId:
+        typeof metadata.webhook_event_key === 'string'
+          ? metadata.webhook_event_key
+          : row.id,
+      idempotencyKey:
+        typeof metadata.webhook_event_key === 'string'
+          ? metadata.webhook_event_key
+          : row.id,
+      lastInboundAt:
+        typeof metadata.inbound_at === 'string' ? metadata.inbound_at : null,
+    });
+    const nextMetadata = {
+      ...claimedMetadata,
+      send_status: sent.status,
+      detail: sent.detail,
+      zapier_claim_at: null,
+    };
+    await env.DB.prepare(
+      `UPDATE messages
+          SET status = ?, external_message_id = ?, metadata_json = ?
+        WHERE id = ? AND tenant_id = ?`,
+    )
+      .bind(
+        sent.status === 'sent' ? 'sent' : 'failed',
+        sent.providerMessageId ?? null,
+        JSON.stringify(nextMetadata),
+        row.id,
+        row.tenant_id,
+      )
+      .run()
+      .catch(() => undefined);
+    outbound += 1;
+  }
+
+  return { inbound, outbound };
+}
+
+function zapierField(
+  payload: Record<string, unknown>,
+  aliases: readonly string[],
+): unknown {
+  for (const alias of aliases) {
+    const value = payload[alias];
+    if (value !== undefined && value !== null && value !== '') return value;
+  }
+  return undefined;
+}
+
+function zapierString(value: unknown): string | undefined {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? trimmed : undefined;
+  }
+  if (typeof value === 'number' && Number.isSafeInteger(value)) {
+    return String(value);
+  }
+  return undefined;
+}
+
+function zapierTimestamp(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    // Zapier/Meta pueden mandar segundos o milisegundos.
+    return value < 10_000_000_000 ? Math.floor(value * 1000) : Math.floor(value);
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return numeric < 10_000_000_000
+        ? Math.floor(numeric * 1000)
+        : Math.floor(numeric);
+    }
+    const parsed = new Date(value).getTime();
+    if (!Number.isNaN(parsed) && parsed > 0) return parsed;
+  }
+  return undefined;
+}
+
+function zapierTruthy(value: unknown): boolean {
+  return (
+    value === true ||
+    value === 1 ||
+    (typeof value === 'string' &&
+      ['true', '1', 'yes', 'si', 'sí'].includes(value.trim().toLowerCase()))
+  );
+}
+
+webhooksRouter.post('/zapier/messenger', async (c) => {
+  const declared = c.req.header('content-length')?.trim();
+  if (
+    declared !== undefined &&
+    /^\d+$/.test(declared) &&
+    Number(declared) > MAX_WEBHOOK_BODY_BYTES
+  ) {
+    return c.json({ error: 'Cuerpo demasiado grande.', code: 'body_too_large' }, 413);
+  }
+
+  const expectedSecret = zapierBridgeSecret(c.env);
+  if (!expectedSecret) {
+    return c.json(
+      {
+        error: 'Puente Zapier no configurado; falta ZAPIER_BRIDGE_SECRET válido.',
+        code: 'zapier_not_configured',
+      },
+      503,
+    );
+  }
+  const authorization = c.req.header('authorization')?.trim() ?? '';
+  const providedSecret =
+    c.req.header('x-pandito-zapier-secret')?.trim() ||
+    (/^Bearer\s+(.+)$/i.exec(authorization)?.[1]?.trim() ?? '');
+  const secretOk =
+    providedSecret.length > 0 &&
+    timingSafeEqual(
+      new TextEncoder().encode(await sha256hex(providedSecret)),
+      new TextEncoder().encode(await sha256hex(expectedSecret)),
+    );
+  if (!secretOk) {
+    return c.json({ error: 'Secreto inválido.', code: 'invalid_secret' }, 401);
+  }
+
+  const rawBytes = await readBodyWithCap(c.req.raw);
+  if (rawBytes === null) {
+    return c.json({ error: 'Cuerpo demasiado grande.', code: 'body_too_large' }, 413);
+  }
+  let payload: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(rawBytes)) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('payload no objeto');
+    }
+    payload = parsed as Record<string, unknown>;
+  } catch {
+    return c.json({ error: 'JSON inválido.', code: 'invalid_json' }, 400);
+  }
+
+  const text = zapierString(
+    zapierField(payload, ['text', 'message_text', 'messageText', 'body']),
+  )?.slice(0, 10_000);
+  const pageId = zapierString(
+    zapierField(payload, ['page_id', 'pageId', 'page']),
+  );
+  const psid = zapierString(
+    zapierField(payload, [
+      'psid',
+      'sender_psid',
+      'senderPsid',
+      'sender_id',
+      'senderId',
+    ]),
+  );
+  const senderType = zapierString(
+    zapierField(payload, ['sender_type', 'senderType']),
+  )?.toLowerCase();
+  const fromPage =
+    zapierTruthy(zapierField(payload, ['is_echo', 'isEcho', 'from_page', 'fromPage', 'is_page_message'])) ||
+    senderType === 'page';
+
+  // Nunca responder a la propia Página: eco explícito o PSID == page_id.
+  if (fromPage || (pageId && psid === pageId)) {
+    return c.json({ ok: true, ignored: 'page_message' }, 202);
+  }
+  if (!text || !pageId || !/^\d+$/.test(pageId) || !psid || !isValidMessengerPsid(psid)) {
+    return c.json(
+      {
+        error:
+          'Faltan o son inválidos text, page_id o psid; no se encoló nada.',
+        code: 'invalid_payload',
+      },
+      400,
+    );
+  }
+
+  if (!messengerPsidAllowed(c.env, psid)) {
+    // Prueba controlada: no encolar a nadie fuera del candado. Antes se
+    // encolaba con texto/PSID y processEvent retornaba sin cerrar la
+    // fila: cola atorada con PII reintentada por el cron.
+    return c.json({ ok: true, ignored: 'messenger_test_psid_lock' }, 202);
+  }
+
+  const timestamp =
+    zapierTimestamp(
+      zapierField(payload, ['timestamp', 'time', 'created_at', 'createdAt']),
+    ) ?? Date.now();
+  if (timestamp > Date.now() + 10 * 60 * 1000) {
+    return c.json(
+      { error: 'Timestamp demasiado futuro; no se encoló nada.', code: 'invalid_timestamp' },
+      400,
+    );
+  }
+
+  let messageId = zapierString(
+    zapierField(payload, ['message_id', 'messageId', 'mid']),
+  )?.slice(0, 256);
+  if (!messageId) {
+    // Si el trigger de Zapier no expone Message Id, la clave determinista
+    // usa página+PSID+hora+texto: un reintento del mismo Zap no duplica,
+    // aunque dos mensajes idénticos en el mismo instante se tratarían
+    // como uno. Mapear Message Id siempre que Zapier lo muestre.
+    messageId = `zapier-${await sha256hex(
+      JSON.stringify([pageId, psid, timestamp, text]),
+    )}`;
+  }
+
+  const tenant = await resolveTenant(c.env, pageId);
+  if (!tenant) {
+    return c.json(
+      {
+        error: 'La página no está configurada para ningún consultorio.',
+        code: 'page_not_configured',
+      },
+      404,
+    );
+  }
+
+  const queuePayload: ZapierQueuePayload = {
+    transport: 'zapier',
+    page_id: pageId,
+    psid,
+    text,
+    message_id: messageId,
+    timestamp,
+    attempts: 0,
+  };
+  const queued = await enqueueZapierEvent(c.env, tenant, queuePayload);
+  if (queued.status === 'duplicate') {
+    return c.json({ ok: true, duplicate: true, message_id: messageId }, 202);
+  }
+
+  const work = runZapierQueuedEvent(
+    c.env,
+    tenant,
+    queuePayload,
+    queued.claimCreatedAt,
+  );
+  try {
+    c.executionCtx.waitUntil(work);
+  } catch {
+    // Sin ExecutionContext (pruebas/embebido): procesar antes de responder
+    // para no perder el trabajo; en Cloudflare siempre va por waitUntil.
+    await work;
+  }
+  return c.json(
+    { ok: true, queued: true, duplicate: false, message_id: messageId },
+    202,
+  );
 });
 
 /**
@@ -994,6 +1738,8 @@ function isUnsignedDemoAllowed(env: IntegrationEnv): boolean {
     env.META_PAGE_ACCESS_TOKEN,
     env.DEEPSEEK_API_KEY,
     env.META_VERIFY_TOKEN,
+    env.ZAPIER_BRIDGE_SECRET,
+    env.ZAPIER_OUTBOUND_WEBHOOK_URL,
     env.RESEND_API_KEY,
     // Las tres piezas OAuth de Google cuentan como secreto configurado
     // (contrato, «Env y secretos»): un despliegue con client id o
