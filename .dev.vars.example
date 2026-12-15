@@ -37,6 +37,8 @@ TOKEN_ENCRYPTION_KEY=
 # (`wrangler secret put`), nunca por chat ni en GitHub.
 DEEPSEEK_API_KEY=
 DEEPSEEK_MODEL=
+# Tope de llamadas/día por tenant (vacío = 500 prudente; 0 = cero llamadas).
+DEEPSEEK_DAILY_CALL_CAP=
 
 # --- Meta Messenger (fase posterior) ---
 # Sin tokens cargados. META_VERIFY_TOKEN lo define el proyecto y se
@@ -85,3 +87,30 @@ TURNSTILE_SECRET_KEY=
 # un usuario real ya creado) la ruta responde 404 inerte. Nunca en URL,
 # chat ni GitHub. Ver docs/ADMIN-SETUP.md.
 ADMIN_SETUP_TOKEN=
+
+# --- Retención / ARCO (worker/integrations/retention.ts) ---
+# 'false' = dry-run diario de conteos sin purgar (valor actual en
+# wrangler.jsonc). 'true' activa la purga real en el cron: NO ponerlo
+# sin autorización expresa y revisión legal. Ausente = inerte.
+RETENTION_PURGE_ENABLED=false
+
+# --- Respaldo cifrado (worker/integrations/backup.ts) ---
+# Desactivado por defecto; además exige el binding R2 privado y
+# dedicado BACKUPS (no es una variable: va en wrangler.jsonc cuando
+# se cree el bucket, nunca reutilizar MEDIA). Sin flags en 'true'
+# exacto no se lee D1 ni se escribe R2. Ver docs/BACKUPS.md.
+BACKUP_ENABLED=
+BACKUP_CRON_ENABLED=
+BACKUP_RESTORE_VERIFY_ENABLED=
+BACKUP_PRIVATE_BUCKET_CONFIRMED=
+BACKUP_ALLOW_DEMO_EXPORT=
+BACKUP_ALLOW_DEMO_RESTORE_VERIFY=
+BACKUP_ALLOW_CROSS_ENVIRONMENT_RESTORE=
+BACKUP_RECIPIENT_PUBLIC_KEY=
+BACKUP_KEY_ID=
+BACKUP_PREFIX=
+# Claves privadas: SOLO en un job controlado de restauración, jamás
+# en el Worker que exporta ni en este archivo con valores reales.
+BACKUP_PRIVATE_KEY=
+BACKUP_PREVIOUS_PRIVATE_KEY=
+BACKUP_PREVIOUS_KEY_ID=

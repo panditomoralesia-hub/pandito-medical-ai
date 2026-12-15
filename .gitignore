@@ -164,6 +164,10 @@ backup*.sql
 *.sql.zip
 *.bak
 *.backup
+# Respaldo local cifrado de scripts/backup-local.mjs: aunque va
+# cifrado, es una copia completa de D1 y nunca entra al repo.
+*.pmbak
+*.[Pp][Mm][Bb][Aa][Kk]
 d1-export*.sql
 *-d1-export.sql
 # Ningún CSV entra: pacientes, citas, finanzas (trae nombre de paciente)

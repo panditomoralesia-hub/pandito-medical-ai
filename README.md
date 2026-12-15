@@ -4,87 +4,51 @@ Plataforma propia de administración de consultorios (arranque: ginecología),
 pensada para comercializarse como SaaS multiconsultorio. Motor propio de
 reservaciones y automatizaciones: **sin Calendly, ManyChat, GoHighLevel,
 Make ni n8n**; Zapier solo como **puente Messenger autorizado el
-2026-12-14** (la secretaria, agenda y disponibilidad siguen siendo propias;
-ver `docs/CONECTAR-ZAPIER-MESSENGER.md`). La **automatización es solo
-Messenger + Resend**:
-Messenger es la única mensajería automatizada y Resend el adaptador de
-correo transaccional, hoy en **modo prueba / no configurado** (ver aviso
-de estado). El **correo y el teléfono del consultorio son solo datos de
+2026-12-14** (transporte, no motor: la secretaria, agenda y disponibilidad
+siguen siendo propias; ver `docs/CONECTAR-ZAPIER-MESSENGER.md`). La
+**automatización es solo Messenger + Resend**: Messenger es la única
+mensajería automatizada y Resend el correo transaccional. La secretaria es
+**Inés Carranza, secretaria personal de la Dra. Blanca Carranza**: antes de
+confirmar pide uno por uno **nombre completo, teléfono y correo**, los tres
+obligatorios. El **correo y el teléfono del consultorio son solo datos de
 contacto**: el correo de contacto nunca es remitente ni `reply_to`, y el
 teléfono solo se muestra como contacto visible. **Nada de WhatsApp
 Cloud API**: WhatsApp queda fuera de alcance hasta que se pida.
-Google Calendar existe únicamente como **espejo opcional** de sincronización
-y **no está conectado**: **D1/la plataforma es la fuente de verdad** y, si
-se conecta, el espejo v1 usaría solo el calendario `primary` de la cuenta
-conectada (sin selector de calendario). El calendario real de la doctora ya
-se verificó en **solo lectura** el 2026-12-07 (ver "Primer consultorio"),
-pero el **espejo OAuth de esta plataforma aún no está conectado**: no hay
-sincronización corriendo ni datos importados.
+Google Calendar es **espejo opcional** de sincronización y ya está
+**conectado**: **D1/la plataforma es la fuente de verdad**, bloquean ambos
+calendarios de la doctora («Dra.Blanca Carranza» y «GINECOLOGIA INTEGRAL»)
+y las citas de la plataforma se copian al calendario destino
+«Dra.Blanca Carranza» (Principal).
 
-> **Estado al 2026-12-07: Fase 1 MVP en demo desplegada y verificada +
-> cimientos de Fases 2/3, sin pacientes reales.** La demo vive en
-> <https://pandito-medical-ai.pandito-mx.workers.dev> (panel en `/admin`,
-> con la credencial demo documentada abajo), en Cloudflare gratis
-> (Worker + D1 + R2, sin tocar PANDITO MX), con reserva demo y
-> anti-doble-reserva verificados en vivo. Sigue siendo **demo**: datos de
-> ejemplo claramente etiquetados, sin pacientes reales, sin expedientes
-> clínicos ni diagnósticos, y el `index` lleva
-> **`noindex,nofollow`**. **Dominio comprado:** `recepcionmedica.com` se
-> compró el 2026-12-07 en el Cloudflare de Pandito (USD $11.17/año,
-> registro activo a nombre de Oscar Morales, expira 2027-12-07,
-> auto-renovación y privacidad WHOIS activadas, zona DNS activa). Ojo:
-> dominio comprado **no** significa sitio en producción en ese dominio:
-> la demo sigue en la URL `workers.dev` de arriba y el dominio aún no
-> sirve la plataforma. **GitHub:** el repo privado `pandito-medical-ai`
-> ya se creó y el snapshot del proyecto ya se subió, sin secretos (los
-> **8 binarios** —4 PNG de iconos PWA + 4 variantes optimizadas de la
-> foto— quedaron fuera de ese snapshot); cualquier conteo de archivos
-> caduca si el árbol cambia, así que hay que recontar sobre el árbol
-> congelado antes de citar una cifra. La **disponibilidad de la demo es
-> solo un ejemplo** y **no** refleja la agenda real de la doctora: hasta
-> conectar el espejo OAuth de Google Calendar (lectura `freeBusy` →
-> `external_busy_slots`), la plataforma no bloquea los horarios ya
-> ocupados en su Google Calendar, así que no debe ofrecerse
-> disponibilidad real ni tomarse reservas reales con base en la demo.
-> Hoy ninguna integración puede operar: **Messenger y el espejo de
-> Google siguen pendientes** (sin app de Meta/App Review y sin OAuth,
-> respectivamente; `disconnected`/`not_configured` según el proveedor,
-> ver «Estado de integraciones»), Turnstile no tiene llaves, y la **IA
-> está apagada**: no hay asistente respondiendo. En demo explícita o
-> contradicción de señales demo, Messenger/Resend/DeepSeek/Google
-> tampoco salen a la red aunque existan credenciales (fail-closed,
-> `test_logged`, nunca envío fingido); la única excepción es Turnstile
-> (ver abajo). **DeepSeek:** la cuenta se abrió a nombre de Pandito
-> (dueño del SaaS), se le cargaron **$5 de saldo** y la clave ya quedó
-> guardada como **secreto cifrado `DEEPSEEK_API_KEY` en el Worker**
-> `pandito-medical-ai` (verificado en su Chrome: «Value encrypted»; el
-> valor nunca va en el repo ni por chat). Aun así la plataforma sigue
-> en demo y **no le habla a DeepSeek hasta salir de demo**: IA apagada,
-> sin llamadas a la API, con modelo por defecto `deepseek-flash` en el
-> adaptador. **Resend:** la cuenta se abrió a nombre de Pandito (dueño
-> del SaaS) y el dominio de envío (`citas.recepcionmedica.com`, con
-> SPF/DKIM/DMARC) está en verificación: **el DKIM sigue pendiente de
-> propagación/verificación**, así que Resend sigue en **modo prueba /
-> no configurado** y no envía correos reales desde la plataforma; la
-> clave se cargará solo por flujo seguro, nunca por chat ni en el repo.
-> El `reply_to` está **retirado y no se usa** hasta autorización
-> explícita; el correo de contacto del consultorio solo va en el
-> **cuerpo/contacto** del mensaje, **nunca como remitente ni como
-> `reply_to`**. **Sin cumplimiento normativo declarado**: el aviso de
-> privacidad es una **plantilla** pendiente de revisión, y **Workers
-> Paid no está autorizado**. No usar con datos reales hasta completar
-> la lista de `docs/SECURITY-PRIVACY.md`.
+> **Estado al 2026-12-15: producción privada con candado, sin pacientes.**
+> La app responde en <https://app.recepcionmedica.com>
+> (`APP_ENV=production`, `DEMO_MODE=false`, `noindex,nofollow`) y Messenger
+> solo atiende a Pandito por el candado `MESSENGER_TEST_PSID` (secreto del
+> Worker, nunca en el repo): **no se quita sin autorización expresa de
+> Pandito** y ninguna paciente real entra hasta cerrar
+> `docs/CHECKLIST-PRODUCCION.md`. Puente Zapier verificado en privado solo
+> para Ginecologia Integral Gto (page_id `1121622451045438`); la app de Meta
+> «Recepcion Medica» sigue en revisión, sin aprobación ni rechazo.
+> **Resend activo**: dominio de envío `citas.recepcionmedica.com`
+> verificado, clave como secreto del Worker y remitente
+> `avisos@citas.recepcionmedica.com`; confirmación/cancelación probadas y
+> recordatorios 24 h/2 h por correo y Messenger en la prueba controlada.
+> `reply_to` no se usa y el correo de contacto nunca es remitente.
+> **Google Calendar conectado** (bloquean «Dra.Blanca Carranza» y
+> «GINECOLOGIA INTEGRAL»); el OAuth sigue en modo Prueba, así que el
+> refresh puede expirar (~2026-12-22) y tocaría reconectar. DeepSeek opera
+> como secretaria Inés Carranza solo tras el candado. Cron: `*/5` en
+> `wrangler.jsonc`; en vivo sigue `*/15` hasta desplegar esa configuración
+> (no afirmar `*/5` en vivo antes del deploy). GitHub: repo privado
+> `panditomoralesia-hub/pandito-medical-ai`; cualquier conteo de archivos
+> caduca si el árbol cambia. **Sin cumplimiento normativo declarado**:
+> el aviso de privacidad sigue en revisión y **Workers Paid no está
+> autorizado**.
 >
-> **Pruebas locales verificadas el 2026-12-07:** suite completa
-> `npm test` **1068/1068** (25 archivos), `npm run build` exit `0`
-> (incluye typecheck) y `npm run smoke` **SMOKE OK: 15/15 pasos ok**
-> con D1 local aislada, reserva/doble reserva rechazada/manage/
-> reagenda/cancela/login admin/dashboard/logout. Esto prueba el árbol
-> local de ese momento; si el árbol cambia, hay que re-correr la puerta.
-> La demo desplegada (URL `workers.dev` de arriba) se verificó además en
-> vivo, con reserva demo y anti-doble-reserva. GitHub: el repo privado
-> `pandito-medical-ai` ya se creó y el snapshot ya se subió sin secretos
-> (ver aviso de estado arriba).
+> Las cifras de pruebas/build/smoke de corridas anteriores (p. ej. la demo
+> del 2026-12-07) son históricas: la puerta vigente se corre sobre el
+> árbol congelado (`npm test`, `npm run build`, `npm run smoke`) y solo esa
+> salida prueba el árbol actual.
 
 ## Qué incluye
 
@@ -120,15 +84,18 @@ sincronización corriendo ni datos importados.
   pendientes de la puerta final),
   automatizaciones,
   plantillas, bitácora de notificaciones, base de conocimiento y ajustes de IA.
-- **Integraciones como adaptadores**: DeepSeek (asistente, sin datos
-  sensibles), Messenger, Resend, Turnstile y espejo opcional de Google
-  Calendar. Ninguna puede operar hoy y la plataforma sigue funcionando
-  sin ellas (ver «Estado de integraciones» abajo y
-  `docs/INTEGRATIONS-SETUP.md`).
-- **API:** set exacto de **62 rutas método+ruta** (salud, pública, auth,
-  admin, Google espejo y webhook solo Messenger), incluido
+- **Integraciones como adaptadores**: DeepSeek (secretaria Inés Carranza,
+  sin datos sensibles), Messenger vía puente Zapier, Resend, Turnstile y
+  espejo opcional de Google Calendar, operando en producción privada con
+  candado (ver «Estado de integraciones» abajo y
+  `docs/INTEGRATIONS-SETUP.md`); sin credenciales cada adaptador se apaga
+  honesto (`test_logged`/`not_configured`), sin fingir envío.
+- **API:** set exacto de **74 rutas método+ruta** (45 admin + 10 auth +
+  7 pública + 7 Google + 3 webhooks Messenger/Zapier + `GET /api/health` y
+  `GET /api/ready`), incluido
   `POST /api/admin/conversations/:id/mark-read`; el set completo y su
-  contrato están en `CONTRACT.md` (§ API).
+  contrato están en `CONTRACT.md` (§ API) y
+  `tests/qa-api-contract.test.ts`.
 - **Automatizaciones con filtro pre-batch y despacho inmediato:** las
   cuatro vías —**panel admin**, **reserva pública**, **manage público**
   (cancelar/reagendar con enlace personal) y **recepcionista
@@ -146,9 +113,11 @@ sincronización corriendo ni datos importados.
   enlace manage falla, cancelar va sin filtro ni despacho y reagendar
   sin filtro. En demo/sin credenciales ese despacho deja `test_logged`,
   nunca un envío fingido.
-- **Cron** cada 15 min solo como **red de seguridad** para
+- **Cron** solo como **red de seguridad** para
   recordatorios/notificaciones encoladas que queden `pending` (p. ej.
   las excepciones de arriba); no es la vía normal de despacho.
+  Configuración del repo: `*/5` en `wrangler.jsonc`; en vivo sigue `*/15`
+  hasta desplegar esa configuración.
 - **PWA** instalable (manifest + **service worker v6**).
 
 ## Estado de integraciones: `configured` = puede operar, nunca «conectado»
@@ -177,11 +146,11 @@ frena nada).
 
 | Proveedor | Hoy | `configured:true` exigiría (techo `configured_not_verified`) |
 | --- | --- | --- |
-| Messenger (única mensajería automatizada) | Sin credenciales: `configured:false` / `disconnected`; **no conectado**, falta app de Meta, token de página y App Review | Token de página utilizable (recortado, sin espacios internos) y sin demo/contradicción. Token presente pero frenado por demo → `configured:false` / `not_configured` con el motivo. No verifica token, PSID ni ventana de 24 h |
-| Google Calendar (espejo opcional, solo `primary`) | Sin credenciales y **no conectado** (OAuth sin conectar; D1 es la fuente de verdad) | Las **4 piezas**: `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` + `GOOGLE_REDIRECT_URI` + `TOKEN_ENCRYPTION_KEY` de **≥32** caracteres, y sin demo/contradicción; id+secret solos no configuran, y con las 4 en demo → `not_configured`. No prueba redirect de este host ni conexión OAuth guardada (eso es `GET /api/admin/google/status`); v1 usa solo el calendario `primary`, sin selector |
-| Turnstile | Sin llaves: `configured:false` / `not_configured`; sin secret no hay llamada ni exigencia de token | **Ambas** llaves tras recortar (`TURNSTILE_SECRET_KEY` + `TURNSTILE_SITE_KEY`), también en demo (es la excepción al freno); si falta cualquiera o viene en blanco → `not_configured`. Ojo: secret sin site key reporta `not_configured` pero **bloquea** la reserva pública (exige token sin widget que resolver); solo site key expone el widget sin exigir token |
-| Resend (correo transaccional en prueba) | Cuenta abierta a nombre de Pandito; dominio `recepcionmedica.com` comprado y subdominio de envío `citas.recepcionmedica.com` en verificación, con **DKIM pendiente de propagación/verificación** (SPF/DKIM/DMARC por confirmar): `configured:false` / `not_configured`, no envía correos reales | Solo clave utilizable **+** remitente `RESEND_FROM_EMAIL` válido de **dominio propio** (buzón público tipo Gmail y `onboarding@resend.dev` no sirven) **+** sin demo/contradicción; la clave sola no configura nada y el dominio verificado quedaría por confirmar en vivo. `reply_to` **retirado y no usado** hasta autorización explícita; el correo de contacto solo va en cuerpo/contacto, nunca remitente ni `reply_to` |
-| DeepSeek (asistente) | Cuenta abierta a nombre de Pandito, con **$5 de saldo** y **secreto `DEEPSEEK_API_KEY` ya cargado cifrado en el Worker**; aun así, en demo el freno lo deja `configured:false` / `not_configured`: **IA apagada** y sin llamadas a la API hasta salir de demo | Clave utilizable y sin demo/contradicción (conexión y saldo sin verificar en vivo: el panel no llama a la API ni gasta saldo); en demo → `not_configured`. Modelo por defecto de panel y motor: **`deepseek-flash`** (los retirados `deepseek-chat`/`deepseek-reasoner` se normalizan a ese default) |
+| Messenger (única mensajería automatizada) | Operando en prueba controlada vía **puente Zapier** solo para Ginecologia Integral Gto, tras el candado `MESSENGER_TEST_PSID`; la app de Meta sigue en revisión y el webhook directo queda como legado | Token de página utilizable (recortado, sin espacios internos) y sin demo/contradicción. Token presente pero frenado por demo → `configured:false` / `not_configured` con el motivo. No verifica token, PSID ni ventana de 24 h |
+| Google Calendar (espejo opcional) | **Conectado**: bloquean «Dra.Blanca Carranza» y «GINECOLOGIA INTEGRAL», espejo de escritura a «Dra.Blanca Carranza» (Principal); D1 es la fuente de verdad y el OAuth en Prueba puede expirar (~2026-12-22) | Las **4 piezas**: `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET` + `GOOGLE_REDIRECT_URI` + `TOKEN_ENCRYPTION_KEY` de **≥32** caracteres, y sin demo/contradicción; id+secret solos no configuran, y con las 4 en demo → `not_configured`. No prueba redirect de este host ni conexión OAuth guardada (eso es `GET /api/admin/google/status`); la selección multi-calendario se valida en servidor contra la cuenta real |
+| Turnstile | Llaves cargadas en el Worker (site key plain_text conservada con `keep_vars`, secret como secreto); falta evidencia de reserva completa superada con Turnstile en la prueba controlada | **Ambas** llaves tras recortar (`TURNSTILE_SECRET_KEY` + `TURNSTILE_SITE_KEY`), también en demo (es la excepción al freno); si falta cualquiera o viene en blanco → `not_configured`. Ojo: secret sin site key reporta `not_configured` pero **bloquea** la reserva pública (exige token sin widget que resolver); solo site key expone el widget sin exigir token |
+| Resend (correo transaccional) | **Resend activo**: cuenta abierta a nombre de Pandito, dominio de envío `citas.recepcionmedica.com` verificado, clave como secreto del Worker y remitente `avisos@citas.recepcionmedica.com`; confirmación/cancelación probadas y recordatorios 24 h/2 h en la prueba controlada | Solo clave utilizable **+** remitente `RESEND_FROM_EMAIL` válido de **dominio propio** (buzón público tipo Gmail y `onboarding@resend.dev` no sirven) **+** sin demo/contradicción; la clave sola no configura nada y el panel no confirma el dominio en vivo (techo `configured_not_verified`). `reply_to` no se usa; el correo de contacto solo va en cuerpo/contacto, nunca remitente ni `reply_to` |
+| DeepSeek (secretaria Inés Carranza) | Cuenta abierta a nombre de Pandito, con saldo y **secreto `DEEPSEEK_API_KEY` cargado cifrado en el Worker**; opera solo tras el candado de prueba controlada (en demo/contradicción el freno lo deja `configured:false` / `not_configured`, sin llamadas) | Clave utilizable y sin demo/contradicción (conexión y saldo sin verificar en vivo: el panel no llama a la API ni gasta saldo); en demo → `not_configured`. Modelo por defecto de panel y motor: **`deepseek-flash`** (los retirados `deepseek-chat`/`deepseek-reasoner` se normalizan a ese default) |
 
 WhatsApp **no** es integración: **sin WhatsApp Cloud API**, webhook,
 rutas ni automatización; la automatización es solo **Messenger +
@@ -229,13 +198,13 @@ npm run dev   # http://127.0.0.1:5173, /api se proxya al Worker en :8787
 ```
 
 Verificación rápida (smoke): `GET http://127.0.0.1:8787/api/health` debe
-responder `{"ok":true,...}`. Sitio público demo: `/?tenant=demo` (o la raíz,
-que carga el tenant demo). Panel: `/admin`. La disponibilidad que muestre
-esa demo es de ejemplo, no la agenda real (ver aviso de estado arriba).
+responder `{"ok":true,...}` (y `GET /api/ready` es la readiness ops con
+ping a D1). Sitio público local: `/?tenant=demo`. Panel: `/admin`. Lo
+local es desarrollo con datos demo; la producción privada con candado es
+la del aviso de estado.
 
-Comandos locales exactos de verificación (la puerta de cierre 15/15 sigue
-pendiente sobre el árbol congelado; el smoke histórico 14/14 no la
-sustituye):
+Comandos locales exactos de verificación (la salida sobre el árbol
+congelado es la evidencia vigente; cifras históricas no la sustituyen):
 
 ```bash
 npm test
@@ -264,9 +233,9 @@ Tenant demo: id `tenant-demo`, slug `demo`; clínica `clinic-demo`, doctora
 | `npm run preview` | `vite preview` (sirve el build) |
 | `npm test` | `vitest run` (reservas, auth, integraciones y QA) |
 | `npm run typecheck` | `tsc -b` |
-| `npm run smoke` | `node scripts/smoke-local.mjs`; puerta de cierre 15/15 aún pendiente de ejecutar/verificar sobre el árbol congelado |
+| `npm run smoke` | `node scripts/smoke-local.mjs` (smoke local con D1 aislada; su salida sobre el árbol congelado es la evidencia vigente) |
 | `npm run deploy:dry-run` | `wrangler deploy --dry-run --minify --outdir /tmp/pma-bundle`; valida el bundle sin desplegar (no es un despliegue) |
-| `npm run deploy` | `npm run build && wrangler deploy --minify`; con este flujo la **demo ya está desplegada y verificada** en la URL `workers.dev` del aviso de estado (requiere D1/R2 creados y secretos; sigue siendo demo, no producción) |
+| `npm run deploy` | `npm run build && wrangler deploy --minify`; despliega a la **producción privada con candado** (no ejecutar sin autorización: el deploy activa el cron `*/5` del repo y no debe quitar el candado) |
 | `npm run db:migrate:local` | `wrangler d1 migrations apply pandito-medical-ai --local` |
 | `npm run db:seed:local` | `wrangler d1 execute pandito-medical-ai --local --file=migrations/seed-demo.sql` |
 
@@ -279,7 +248,7 @@ src/
   components/   Primitivas UI compartidas
   lib/api.ts    Cliente API del front
 worker/
-  index.ts      Monta routers, /api/health, cron, assets
+  index.ts      Monta routers, /api/health, /api/ready, cron, assets
   routes/       public.ts · auth.ts · admin.ts · google.ts (espejo) · webhooks.ts (solo Messenger)
   booking/      Disponibilidad y anti-sobreposición
   auth/         Sesiones y contraseñas PBKDF2
@@ -301,19 +270,19 @@ docs/           Arquitectura, base de datos, seguridad, integraciones, fases
 - `docs/SECURITY-PRIVACY.md` — medidas, pendientes antes de datos reales y plantilla de aviso.
 - `docs/PHASES.md` — qué está hecho, qué es adaptador y qué falta (honesto).
 - `docs/KB-FAQ.md` — base de conocimiento, FAQ y respuestas rápidas del primer consultorio.
-- `docs/DEPLOY.md` — runbook para desplegar la demo en Cloudflare.
+- `docs/DEPLOY.md` — runbook de despliegue en Cloudflare.
+- `docs/CHECKLIST-PRODUCCION.md` — checklist para abrir a pacientes (candado).
 - `docs/DEPLOY-API.md` — despliegue alterno vía conector Cloudflare, sin Wrangler autenticado.
 - `docs/GITHUB-CLOUDFLARE.md` — cómo se guarda el proyecto en GitHub y su relación con Cloudflare.
 - `docs/PWA.md` — PWA, accesibilidad y móvil.
 - `CONTRACT.md` — contrato de integración entre agentes (API, convenciones).
 
-## Primer consultorio (datos reales aportados, aún no cargados como tenant)
+## Primer consultorio (producción privada con candado, sin pacientes)
 
-**Ginecología Integral Gto** será el primer tenant/consultorio, con la
-**Dra. Blanca Carranza**. Datos aportados por Pandito el 2026-12-07 (flyer
-del servicio); están sembrados solo en el tenant demo etiquetado de la
-**demo desplegada** (URL `workers.dev` del aviso de estado), todavía no
-cargados como tenant real ni en producción:
+**Ginecología Integral Gto** es el primer tenant/consultorio, con la
+**Dra. Blanca Carranza**, operando en producción privada con candado solo
+para Pandito (sin pacientes; ver aviso de estado). Datos aportados por
+Pandito desde el 2026-12-07:
 
 - **Servicio estrella — Chequeo ginecológico completo: $1,200 MXN.**
   Precio **permanente, sin fecha de término** (confirmado 2026-12-07): no
@@ -328,27 +297,25 @@ cargados como tenant real ni en producción:
 - **Dirección:** Plaza de la Paz número 20, consultorio 14, segundo
   piso, Col. Centro, Guanajuato, Gto.
 - **Foto de la doctora:** ya se **recibió la foto real de la Dra. Blanca
-  Carranza** (2026-12-07) para la página pública y **ya se ve en la demo
-  desplegada** (verificada en vivo en la URL `workers.dev` del aviso de
-  estado; sigue siendo demo con `noindex`, no producción). Los activos
+  Carranza** (2026-12-07) para la página pública y se ve en la app
+  (producción privada con `noindex,nofollow`, sin pacientes). Los activos
   están en el árbol local en **`public/images/`**, en **4 variantes
   optimizadas y sin EXIF**: `dra-blanca-carranza-900x1100.webp`
   (principal, ~49 KB), `dra-blanca-carranza-720x880.webp` (móvil,
   ~35 KB), `dra-blanca-carranza-900x1100.jpg` (respaldo, ~111 KB) y
   `dra-blanca-carranza-720x880.jpg` (respaldo móvil, ~76 KB); Vite los
   copia a `dist/images/` en el build y se sirven same-origin bajo
-  `/images/…` en la demo desplegada. La
+  `/images/…`. La
   foto es **editable en el editor del sitio / `settings`**
   (`settings.site.doctorPhotoUrl`, con respaldo en
   `doctors.photo_url`): acepta una ruta same-origin `/images/…` o una
   URL `https://…`, sin rebuild. **Quitarla explícitamente en el
   editor/`settings` = se muestran las iniciales** de la doctora. El
   seed ya trae **tombstone corregido**: re-sembrar (re-seed) **no
-  resucita** una foto quitada explícitamente. La foto ya se ve en la
-  demo desplegada, pero su **consentimiento de uso/publicación sigue
-  por registrar** antes de cualquier uso real.
+  resucita** una foto quitada explícitamente. Su **consentimiento de
+  uso/publicación sigue por registrar** antes de abrir a pacientes.
   **R2 es solo el destino futuro** de esa foto: hoy se sirve same-origin
-  bajo `/images/…` en la demo, **no desde R2**; a futuro podrá servirse
+  bajo `/images/…`, **no desde R2**; a futuro podrá servirse
   desde R2 cambiando solo esa URL en el editor/`settings`. La **foto
   original pesada y el flyer original no van a GitHub** (ni con EXIF ni
   a resolución completa); el snapshot ya subido al repo privado excluyó
@@ -367,103 +334,63 @@ cargados como tenant real ni en producción:
   citas y bloqueos existentes; estos horarios no garantizan lugar. Ojo: en
   la agenda real ya existente (ver Google Calendar abajo) muchas citas
   duran **30 minutos con 10 de separación** y algunas **40 minutos**, así
-  que no todo el día real sigue una rejilla uniforme de 40: al conectar el
-  espejo, los intervalos ocupados reales deben bloquear por empalme, no
-  asumirse vacíos por no coincidir con la rejilla del chequeo.
+  que no todo el día real sigue una rejilla uniforme de 40: con el espejo
+  conectado, los intervalos ocupados reales bloquean por empalme, no se
+  asumen vacíos por no coincidir con la rejilla del chequeo.
 - **Facebook:** página Ginecología Integral Gto, page_id `1121622451045438`
   (verificada 2026-12-07: categoría Médico(a), casi vacía, sin bio, teléfono,
   correo, dirección, horarios ni username publicados en ese momento; el
   teléfono **956 509 1964** ya quedó autorizado como contacto visible,
   sin que este README afirme que ya se publicó en la página; no confundir con la
   otra página "Ginecologia Integral" `@[username de otra página, descartado]`).
-  **Messenger no está conectado** a esta plataforma: falta la app de Meta,
-  tokens y App Review (ver `docs/INTEGRATIONS-SETUP.md`).
+  **Messenger opera vía puente Zapier** solo para esta página y tras el
+  candado de prueba controlada; la app de Meta sigue en revisión (ver
+  `docs/INTEGRATIONS-SETUP.md` y `docs/CONECTAR-ZAPIER-MESSENGER.md`).
 - **Correo solo de contacto:** `ginecologiaintegralgto@gmail.com` (confirmado
   2026-12-07). Es solo el correo de contacto del consultorio y puede
   compartirse como tal; no es un canal de automatización y solo puede ir
   en el **cuerpo/contacto** de un correo, **nunca como remitente ni como
   `reply_to`** (`reply_to` retirado y no usado hasta autorización
-  explícita): los correos automáticos solo podrán salir desde un
-  remitente en un dominio verificado en Resend. La
-  cuenta de Resend ya se abrió a nombre de Pandito y el dominio
-  `recepcionmedica.com` ya se compró, pero el subdominio de envío
-  `citas.recepcionmedica.com` sigue en verificación con el **DKIM
-  pendiente de propagación/verificación** (modo prueba / no
-  configurado), así que todavía no envía correos reales desde la
-  plataforma.
+  explícita): los correos automáticos salen desde el remitente
+  `avisos@citas.recepcionmedica.com`. **Resend activo**: la cuenta de
+  Resend ya se abrió a nombre de Pandito, el dominio de envío
+  `citas.recepcionmedica.com` está verificado y la clave vive como
+  secreto del Worker (nunca por chat ni en el repo); confirmación y
+  cancelación ya se probaron en la prueba controlada.
 - **Sin WhatsApp (automatización):** por decisión expresa (2026-12-07) la
-  única mensajería automatizada es Messenger; correo y teléfono son solo
-  datos de contacto y Resend sigue en modo prueba / no configurado. El
+  única mensajería automatizada es Messenger (vía puente Zapier tras el
+  candado); el teléfono es solo dato de contacto y Resend es el correo
+  transaccional activo. El
   número **956 509 1964** sí puede mostrarse como teléfono de contacto
   visible, pero WhatsApp como canal integrado/automatizado queda fuera
   de alcance hasta que se pida.
-- **Google Calendar (verificado en solo lectura el 2026-12-07; espejo aún
-  no conectado):** solo espejo opcional de sincronización; **D1/la
-  plataforma es la fuente de verdad**, el espejo v1 usaría solo el
-  calendario `primary` de la cuenta conectada y hoy **no está conectado**.
-  El 2026-12-07 se revisó en solo lectura, con acceso
-  autorizado por Pandito, la sesión de la Dra. Blanca Carranza
-  (`ginecologiaintegralgto@gmail.com`): su Google Calendar **ya tiene una
-  agenda de citas activa** (eventos «DRA. CARRANZA-…», calendarios
-  «Dra.Blanca Carranza» y «GINECOLOGIA INTEGRAL»), con **6 lugares de lunes
-  a viernes entre 16:40 y 20:40** y **ocupación real** — foto de ese día,
-  sin nombres de pacientes: 7 dic lleno (6/6), 8 dic 4 reservados, 9 dic 1,
-  10 dic 2, 11 dic 0, 14 dic 2 y 17 dic 1; muchas citas de **30 minutos +
-  10 de separación** y algunas de **40 minutos**. Esa revisión fue solo
-  lectura: no se creó, modificó ni importó ningún evento. La **conexión
-  formal OAuth del espejo todavía no existe**: faltan el consentimiento/
-  credenciales OAuth y conectar la lectura `freeBusy` →
-  `external_busy_slots` para que esos horarios ocupados bloqueen la
-  disponibilidad en la plataforma (y, ya conectado, copiar las citas nuevas
-  a Google). Mientras eso no esté conectado y verificado, la disponibilidad
-  de la demo es solo un ejemplo y **no** debe presentarse como la agenda
-  real ni usarse para prometer lugares.
+- **Google Calendar conectado (espejo opcional):** **D1/la plataforma es
+  la fuente de verdad**; bloquean ambos calendarios de la doctora
+  («Dra.Blanca Carranza» y «GINECOLOGIA INTEGRAL», lectura `freeBusy` →
+  `external_busy_slots`) y las citas nuevas de la plataforma se copian al
+  calendario destino «Dra.Blanca Carranza» (Principal). La revisión en solo lectura
+  del 2026-12-07 (agenda real activa, citas de **30 minutos + 10 de
+  separación** y algunas de **40 minutos**) quedó superada por la conexión
+  OAuth posterior. El OAuth sigue en modo Prueba: el refresh puede expirar
+  (~2026-12-22) y tocaría reconectar; sin espejo fresco no se promete
+  disponibilidad real.
 
-**Pendientes antes de cargar/publicar el tenant real:** cédula profesional
-de la Dra. Blanca Carranza, registrar el consentimiento de
-uso/publicación de la foto (ya se ve en la demo desplegada, pero el
-consentimiento sigue por registrar antes de cualquier uso real; sus 4
-variantes optimizadas sin EXIF están en `public/images/`, editables en
-el editor/`settings` (`settings.site.doctorPhotoUrl`; quitarla
-explícitamente = iniciales), con R2 como destino futuro aún sin servido
-desde ahí y sin subir nunca el original pesado ni el flyer original a
-GitHub),
-foto del consultorio si se quiere mostrar, formas de pago a aceptar y si habrá cobro en línea
-(pagos aún sin definir ni activar; sin cobros reales sin autorización),
-preparación previa para el chequeo (qué debe hacer/traer la paciente,
-aún sin confirmar — no inventarla en sitio, KB ni Messenger), cómo y
-cuándo se entregan los resultados, terminar la verificación de Resend
-—dominio `recepcionmedica.com` ya comprado, subdominio
-`citas.recepcionmedica.com` con **DKIM pendiente de
-propagación/verificación** (SPF/DKIM/DMARC por confirmar)— y cargar su
-clave por flujo seguro (cuenta ya abierta a nombre de Pandito, en modo
-prueba; el correo de contacto ya está confirmado, ver arriba, y solo va
-en cuerpo/contacto, nunca como remitente ni `reply_to`), credenciales de
-cada integración (**Messenger y Google siguen pendientes**: sin app de
-Meta/App Review y sin OAuth del espejo; Turnstile sin llaves; DeepSeek
-con cuenta a nombre de Pandito, $5 de saldo y **secreto
-`DEEPSEEK_API_KEY` ya cargado cifrado en el Worker**, pero en demo la IA
-sigue apagada, sin llamadas a la API, con default `deepseek-flash`;
-Resend en prueba con DKIM pendiente y `reply_to` retirado y no usado
-hasta autorización explícita; hoy ninguna puede operar —`configured`
-exige poder operar de verdad, con techo `configured_not_verified`,
-nunca «conectado»—) y la
-**conexión formal OAuth del espejo de Google Calendar** (`freeBusy` →
-`external_busy_slots`, con las citas reales ya existentes bloqueando la
-disponibilidad), además de la revisión legal/privacidad (aviso de
-privacidad, términos y cumplimiento aplicable; ver
-`docs/SECURITY-PRIVACY.md`). Ya hecho el 2026-12-07: **demo desplegada y
-verificada** en la URL `workers.dev` del aviso de estado, **dominio
-`recepcionmedica.com` comprado** (aún sin servir la plataforma en ese
-dominio), **secreto de DeepSeek cargado** en el Worker y **repo privado
-de GitHub creado con el snapshot subido** sin secretos (8 binarios fuera
-del snapshot; recontar sobre el árbol congelado antes de citar una
-cifra de archivos). No se afirma que ninguna integración esté conectada
-—la revisión del calendario del 2026-12-07 fue solo lectura y no conectó
-nada; Messenger y Google siguen pendientes— ni que el proyecto cumpla
-norma alguna. Mientras tanto la demo sigue usando datos ficticios
-etiquetados, su disponibilidad es solo un ejemplo, y no se publica nada en
-la página desde este proyecto.
+**Pendientes antes de abrir a pacientes** (detalle y evidencia en
+`docs/CHECKLIST-PRODUCCION.md`): registrar el consentimiento de
+uso/publicación de la foto, formas de pago a aceptar y si habrá cobro en
+línea (sin cobros reales sin autorización), preparación previa para el
+chequeo (qué debe hacer/traer la paciente, aún sin confirmar — no
+inventarla en sitio, KB ni Messenger), cómo y cuándo se entregan los
+resultados, revisión legal/privacidad (aviso, términos y cumplimiento
+aplicable; ver `docs/SECURITY-PRIVACY.md`), aprobación de Meta o
+continuidad del puente Zapier, OAuth de Google fuera de Prueba y, al
+final, autorización expresa de Pandito para quitar el candado
+`MESSENGER_TEST_PSID`. Ya operan en la prueba controlada: puente Zapier
+solo para Ginecologia Integral Gto, **Resend activo** con dominio
+`citas.recepcionmedica.com` verificado, **Google Calendar conectado**
+(bloquean «Dra.Blanca Carranza» y «GINECOLOGIA INTEGRAL») y la secretaria
+Inés Carranza pidiendo nombre completo, teléfono y correo obligatorios.
+No se afirma cumplimiento normativo alguno.
 
 ## Reglas del proyecto
 
@@ -476,8 +403,8 @@ la página desde este proyecto.
   recontarla sobre el árbol congelado antes de citarla.
 - Sin cumplimiento normativo declarado: aviso de privacidad en
   **plantilla** pendiente de revisión y **Workers Paid no autorizado**.
-- Foto de la doctora visible solo en la demo desplegada, con
-  consentimiento de uso/publicación **por registrar** antes de
-  cualquier uso real.
+- Foto de la doctora visible en la app con `noindex,nofollow`, con
+  consentimiento de uso/publicación **por registrar** antes de abrir a
+  pacientes.
 - Todo botón funciona o no existe. Español (México).
 - Sin servicios de pago ni cobros reales sin autorización expresa.

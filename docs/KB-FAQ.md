@@ -3,9 +3,20 @@
 > **Uso:** contenido listo para cargar en la base de conocimiento de PANDITO
 > MEDICAL AI y para configurar respuestas rápidas de Facebook Messenger.
 > **Idioma y tono:** español de México, amable, claro y breve.
-> **Última actualización de datos:** 2026-12-07.
-> **Automatización:** solo Messenger + correo Resend (en modo prueba, ver
-> abajo); nada de WhatsApp Cloud API, cliente, plantillas ni
+> **Última actualización de datos:** 2026-12-15.
+> **Estado actual (2026-12-15, interno): PRODUCCIÓN PRIVADA con candado**
+> `MESSENGER_TEST_PSID`: la app vive en https://app.recepcionmedica.com
+> (`APP_ENV=production`, `DEMO_MODE=false`, `noindex,nofollow` conservado),
+> Messenger atiende solo a la persona del candado (Pandito) vía puente
+> Zapier mientras Meta sigue en revisión, Resend está activo (dominio
+> `citas.recepcionmedica.com` verificado, clave y remitente cargados),
+> DeepSeek tiene clave cargada, el espejo de Google Calendar está
+> conectado (bloquean ambos calendarios de la doctora) y la secretaria
+> es Inés Carranza. **No abrir a pacientes ni quitar el candado** sin
+> autorización expresa de Pandito; donde una nota interna vieja de este
+> documento diga demo/modo prueba/sin clave/espejo no conectado, manda
+> este estado.
+> **Automatización:** solo Messenger + correo Resend; nada de WhatsApp Cloud API, cliente, plantillas ni
 > notificaciones WhatsApp. **Página correcta (interno):** Ginecologia
 > Integral Gto, page_id `1121622451045438`; datos de cualquier otra página
 > parecida están descartados y no deben reintroducirse ni usarse. El teléfono/WhatsApp
@@ -13,14 +24,13 @@
 > atención humana: [llamar](tel:+19565091964) ·
 > [WhatsApp](https://wa.me/19565091964). No es un canal de automatización:
 > sin WhatsApp Cloud API, sin robot y sin notificaciones por WhatsApp. Los
-> correos automáticos (Resend) están en modo prueba, sin clave cargada ni
-> dominio verificado y con `reply_to` no usado (el correo de contacto
-> no es remitente ni `reply_to`; `reply_to` está retirado hasta
-> autorización explícita): no prometer correo real a la
-> paciente. DeepSeek (interno): cuenta abierta a nombre de Pandito y
-> con saldo, pero sin clave cargada e IA apagada/en prueba (default
-> `deepseek-flash` si se fija modelo); el saldo por sí solo no conecta
-> nada y la IA no está activa. Estado del panel (interno):
+> correos automáticos (Resend) están activos en producción privada:
+> confirmación y recordatorios 24 h/2 h por correo y Messenger, con
+> `reply_to` no usado (el correo de contacto no es remitente ni
+> `reply_to`; `reply_to` está retirado hasta autorización explícita).
+> DeepSeek (interno): cuenta a nombre de Pandito con saldo y clave
+> cargada como secreto; la IA atiende solo la prueba controlada con
+> candado, no público real. Estado del panel (interno):
 > `configured` = puede operar, con techo `configured_not_verified`;
 > nunca "conectado" solo por credenciales.
 > **Automations/despacho (interno; no explicarlo a la paciente):**
@@ -28,57 +38,49 @@
 > DeepSeek leen `settings.automations`, filtran pre-batch (el aviso
 > apagado o fuera de canal ni nace `pending`) y despachan de inmediato
 > tras el commit; el cron de 15 min es solo la red de seguridad. Eso
-> **no** cambia lo que se promete hoy: en demo/contradicción el
-> despacho cae a `test_logged` con cero salidas, Messenger no tiene
-> token/App Review y Resend sigue en modo prueba, así que no se
-> promete confirmación ni recordatorio real por Messenger ni por
-> correo (regla 15). Canales de `automations`: solo `email`/`messenger`;
-> WhatsApp jamás es canal (un `channel: 'whatsapp'` guardado = ningún
-> canal, fail-closed). Seed demo: confirmación y recordatorio 24 h
-> encendidos solo por Messenger, recordatorio 2 h apagado.
+> en producción privada el despacho envía de verdad, pero Messenger
+> solo a la persona del candado; en demo/contradicción caería a
+> `test_logged` con cero salidas. Canales de `automations`: solo
+> `email`/`messenger`; WhatsApp jamás es canal (un
+> `channel: 'whatsapp'` guardado = ningún canal, fail-closed).
+> Estado vigente: confirmación y recordatorios 24 h/2 h encendidos
+> por correo y Messenger.
 > **Service worker (interno):** SW **v6** en código
 > (`VERSION = 'v6'`, `public/sw.js`); la foto de la doctora no se
 > precachea (solo entra a caché runtime la variante pedida, con purga
 > 401/403/404/410) y nunca se cachea `/api`, `/manage` ni `/admin`.
-> Código verificado ≠ despliegue: no afirmar que el SW o la página
-> estén activos en línea sin URL verificada.
-> **Foto de la doctora:** foto real de la Dra. Blanca Carranza recibida,
-> **sin publicar** y con el **consentimiento por registrar** (no consta
-> registrado); preparada para la página pública demo editable, con **4 variantes**
+> La página de producción privada ya está desplegada; no afirmar
+> apertura pública: sigue con candado y `noindex,nofollow`.
+> **Foto de la doctora:** foto real de la Dra. Blanca Carranza Sánchez
+> en la página de producción privada, con el **consentimiento por
+> registrar** antes de cualquier apertura pública; **4 variantes**
 > optimizadas en `public/images/` (`dra-blanca-carranza-720x880.webp`,
 > `dra-blanca-carranza-900x1100.webp`, `dra-blanca-carranza-900x1100.jpg` y
-> `dra-blanca-carranza-720x880.jpg`). Esto **no** afirma que la página esté
-> publicada ni desplegada: hasta verificar la URL publicada, no decir a la
-> paciente que ya puede verla en línea. A futuro los activos pueden
+> `dra-blanca-carranza-720x880.jpg`). Esto **no** afirma apertura
+> pública: la página sigue privada con candado. A futuro los activos pueden
 > migrarse a Cloudflare R2; hoy la fuente documentada es `public/images/`,
 > **sin servido desde R2** y sin afirmar que ya estén en R2.
 > **Quitar explícito = iniciales (interno):** si el admin quita la foto
 > y guarda `settings.site.doctorPhotoUrl` en `''` o `null` explícito
 > (tombstone), la pública muestra las **iniciales** de la doctora; no
-> resucita la foto demo ni se cae a `doctors.photo_url` como respaldo,
+> resucita la foto ni se cae a `doctors.photo_url` como respaldo,
 > y **re-correr el seed tampoco la resucita** (el parche solo completa
 > la clave ausente). En ese estado no debe decirse a la paciente que
 > su foto está en la página.
-> **Estado demo/despliegue (interno; no decirlo a la paciente, detalle en
-> `docs/DEPLOY.md`):** el despliegue en Cloudflare (capa gratis) **aún no
-> se ha hecho** y wrangler **no está autenticado**; smoke **14/14
-> histórico** con la puerta vigente de **15/15 pendiente**; en la ruta API
-> va la prueba de assets/JWT **antes** de crear D1/R2/Worker;
-> `APP_BASE_URL` solo tras confirmar la URL real viva y `SESSION_SECRET`
-> nunca se expone (solo nombres, nunca valores). La demo ya trae
-> **`noindex,nofollow` verificado en código** (`index.html`); solo
-> falta confirmar que el rebuild y la respuesta pública lo conserven
-> antes de compartir URL. La plataforma/D1 es la
-> fuente de verdad y el espejo de Google Calendar **no está conectado**
-> (v1 solo miraría el calendario `primary` de la cuenta conectada; antes
-> de confiar hay que verificar que la agenda real sea ese `primary`): la
-> disponibilidad de la demo es **ejemplo, no real**.
+> **Estado producción privada (interno; no decirlo a la paciente):**
+> Worker/D1/R2 desplegados en Cloudflare, app en
+> https://app.recepcionmedica.com con `APP_ENV=production` +
+> `DEMO_MODE=false`, candado `MESSENGER_TEST_PSID` activo (solo
+> Pandito; NO quitar sin su autorización), `noindex,nofollow`
+> conservado hasta abrir al público y secretos solo por nombre, nunca
+> valores. La plataforma/D1 es la fuente de verdad y el espejo de
+> Google Calendar está **conectado**: bloquean ambos calendarios de la
+> doctora, así que la disponibilidad que devuelve el sistema es la
+> real de la prueba controlada, no ejemplo.
 > **Privacidad (interno):** no se declara **cumplimiento normativo**
-> alguno; el aviso de privacidad es una **plantilla pendiente de
-> revisión** profesional, no un aviso válido todavía. La demo va **sin pacientes reales** (datos ficticios etiquetados). **Sin repositorio
-> remoto confirmado, sin deploy y sin URL pública verificada**; smoke
-> **15/15 pendiente**. Nunca revelar nombres de pacientes ni prometer
-> correo automático (ver reglas 12 y 15).
+> alguno; el aviso de privacidad sigue **pendiente de revisión**
+> profesional antes de abrir a pacientes reales. Nunca revelar
+> nombres de pacientes (regla 12).
 
 ## 1. Reglas de uso para la recepcionista virtual
 
@@ -89,10 +91,10 @@
    se llena y el que más pide la gente; no usar eso como presión de cupos
    ante la paciente).
 2. Responder solo con la información de este documento y con la disponibilidad
-   real que devuelva el sistema de citas **ya con el espejo de Google
-   conectado y los ocupados reales sincronizados**; la disponibilidad de
-   la demo es de ejemplo y nunca se ofrece como real (reglas 9 y 10).
-3. **No inventar** cédula profesional, formas de pago, anticipos,
+   real que devuelva el sistema de citas **con el espejo de Google
+   conectado y los ocupados reales sincronizados** (reglas 9 y 10);
+   nunca deducirla de la parrilla general.
+3. **No inventar** formas de pago, anticipos,
    facturación, preparación para estudios, tiempos de entrega de resultados,
    otros servicios, otros precios ni políticas de cancelación. El
    teléfono/WhatsApp confirmado y publicable es **956 509 1964**
@@ -120,30 +122,23 @@
    La parrilla general —lunes a viernes, inicios 16:40, 17:20, 18:00, 18:40,
    19:20 y 20:00, última cita a las 20:00— es solo el horario de consulta,
    **no** significa que esos lugares estén libres.
-9. **Espejo OAuth aún no conectado en la demo (regla interna).** La
-   plataforma/D1 es la fuente de verdad y Google Calendar es solo
-   un espejo opcional **no conectado** (v1 solo usaría el calendario
-   `primary` de la cuenta conectada; si la agenda real vive en un
-   calendario secundario/compartido, ese ocupado no bloquearía: verificar
-   en vivo que la agenda real sea el `primary` antes de confiar). Mientras el espejo del calendario
-   real no esté conectado por OAuth y verificado, la plataforma no ve la
-   ocupación real. Por eso la disponibilidad de la demo
-   es **solo un ejemplo, no disponibilidad real**: nunca presentarla a una
-   paciente como horario libre, apartable o confirmado, y nunca mencionar a
-   la paciente la demo, el OAuth ni el calendario interno. En ese estado solo
-   puede darse el horario general, preguntar el día preferido y escalar para
-   que el consultorio confirme la disponibilidad real por Messenger, por el
-   correo de contacto `ginecologiaintegralgto@gmail.com` o por el contacto
-   humano **956 509 1964** (`tel:+19565091964` ·
-   `https://wa.me/19565091964`). Ese número puede compartirse como contacto
-   visible, pero la automatización sigue solo por Messenger: no afirmar que
+9. **Espejo de Google conectado (regla interna).** La plataforma/D1 es
+   la fuente de verdad y Google Calendar es espejo conectado: bloquean
+   ambos calendarios de la doctora, así que la disponibilidad que
+   devuelve el sistema ya descuenta la ocupación real. Nunca mencionar
+   a la paciente el OAuth ni el calendario interno, ni revelar nombres
+   o motivos de ocupación (regla 12). Si el sistema no responde o hay
+   duda, no adivinar: escalar por Messenger, por el correo de contacto
+   `ginecologiaintegralgto@gmail.com` o por el contacto humano
+   **956 509 1964** (`tel:+19565091964` ·
+   `https://wa.me/19565091964`), solo contacto visible: no afirmar que
    un robot atiende el WhatsApp ni prometer notificaciones por ese canal.
 10. **Nunca ofrecer un horario concreto sin consultar el sistema** en ese
-    momento: ni por la parrilla general, ni por la demo, ni por una
-    conversación anterior, ni porque un día “se ve libre”. Solo pueden
-    ofrecerse los horarios concretos que el sistema —ya con el espejo
-    conectado y verificado— devuelva como disponibles. Si el sistema no
-    responde, el espejo no está conectado o hay duda, no adivinar: escalar.
+    momento: ni por la parrilla general, ni por una conversación
+    anterior, ni porque un día “se ve libre”. Solo pueden ofrecerse los
+    horarios concretos que el sistema —con el espejo conectado—
+    devuelva como disponibles. Si el sistema no responde o hay duda,
+    no adivinar: escalar.
 11. **Bloqueo por empalme al conectar el espejo (regla interna).** Las citas
     ya existentes en el calendario real bloquean la disponibilidad. Muchas
     duran 30 minutos con 10 minutos de separación y algunas duran 40
@@ -161,36 +156,32 @@
     el hueco con una suposición.
 14. Ante una posible emergencia, interrumpir el flujo de ventas/agenda y dar la
     respuesta de emergencia de KB-15.
-15. **Correos automáticos en modo prueba (regla interna; no mencionar Resend,
-    la clave ni el dominio a la paciente).** Resend aún no tiene clave
-    cargada ni dominio verificado, así que no hay envío real de correos
-    automáticos: nunca prometer confirmación, recordatorio, cancelación o
-    reagenda por correo, ni decir «te llegará un correo» o que el enlace
-    personal vendrá por correo. La confirmación válida por ahora es la que
-    el sistema muestra en pantalla (y lo que se confirme por Messenger según
-    el flujo); pedir guardarla. Esto no cambia el correo de contacto
-    confirmado `ginecologiaintegralgto@gmail.com`, que sí puede compartirse:
-    es para contacto manual, no el remitente automático. Solo podrá
-    prometerse correo automático cuando la clave esté cargada por el flujo
-    seguro, el dominio esté verificado y un envío real de prueba haya
-    llegado. Además `reply_to` no se usa hoy: el correo de contacto no
-    es remitente ni `reply_to` de los automáticos. Hasta entonces, si
-    la paciente pide confirmación por correo,
-    decirle que por ahora no se la podemos prometer por ese medio, darle el
-    correo de contacto y el teléfono/WhatsApp humano **956 509 1964**, y
-    escalar si necesita constancia.
+15. **Correos automáticos activos en producción privada (regla interna;
+    no mencionar Resend, la clave ni el dominio a la paciente).**
+    Confirmación y recordatorios 24 h/2 h salen por correo y Messenger;
+    el correo de la paciente es obligatorio para confirmar por
+    Messenger y se guarda en su ficha. La constancia válida es la del
+    sistema (folio + enlace personal de gestión), mostrada en pantalla
+    y enviada por correo/Messenger; pedir guardarla y no afirmar que
+    el correo ya salió hasta que el sistema lo registre. El correo de
+    contacto `ginecologiaintegralgto@gmail.com` puede compartirse: es
+    contacto manual, no el remitente automático, y `reply_to` no se
+    usa. Mientras siga el candado, todo esto opera solo en la prueba
+    controlada con Pandito; no invitar a pacientes ni compartir el
+    enlace como apertura pública.
 16. **Teléfono/WhatsApp visible; mensajería automatizada solo Messenger
-    (+ correo Resend en modo prueba).** El número
+    (+ correo Resend).** El número
     **956 509 1964** (`tel:+19565091964` ·
     `https://wa.me/19565091964`) está confirmado y autorizado para
     publicarse y compartirse cuando pidan teléfono, WhatsApp o hablar con
     una persona. Es solo contacto para atención humana: la mensajería
     automatizada opera solo por Messenger y el correo automatizado solo
-    por Resend (hoy en modo prueba, sin prometer correo real), sin
+    por Resend, sin
     WhatsApp Cloud API, sin cliente ni plantillas de WhatsApp, sin robot
     en WhatsApp y sin promesa de respuesta automática por ese canal.
-17. **Foto real sí; cédula y formación no se inventan.** La foto real de la
-    Dra. Blanca Carranza está preparada para la página pública demo editable
+17. **Foto real sí; cédula confirmada, formación no se inventa.** La foto
+    real de la Dra. Blanca Carranza Sánchez está en la página de
+    producción privada editable
     (4 variantes optimizadas en `public/images/`; R2 es una opción futura,
     hoy sin servido desde R2, no el estado actual documentado). La recepcionista **sí puede decir que la foto
     de la doctora está en la página pública solo si esa página ya se publicó y
@@ -200,37 +191,34 @@
     esos datos siguen pendientes y, si preguntan, se escala sin inventar.
     Si el admin quitó la foto y guardó `settings.site.doctorPhotoUrl` en
     `''`/`null` explícito, la pública muestra **iniciales** (quitar
-    explícito = iniciales): no resucita la foto demo ni se cae a
+    explícito = iniciales): no resucita la foto ni se cae a
     `doctors.photo_url`, y la recepcionista no debe afirmar que la foto
-    está en la página en ese estado. Hoy la foto está **sin publicar** y
-    el **consentimiento está por registrar** (no consta registrado): uso
-    solo con **consentimiento registrado** de la doctora para la página
-    pública demo, variantes
-    **sin EXIF/GPS**, tombstone al quitar y demo con
-    `noindex,nofollow`; sin consentimiento registrado se muestran
-    iniciales aunque existan los archivos.
+    está en la página en ese estado. El **consentimiento está por
+    registrar** antes de cualquier apertura pública: variantes
+    **sin EXIF/GPS**, tombstone al quitar y producción privada con
+    `noindex,nofollow` y candado. Cédula confirmada de la Dra. Blanca
+    Carranza Sánchez: Céd. Prof. 979408, Céd. Esp. 3273113, SSG 7413;
+    compartirla tal cual si la piden, sin agregar formación,
+    universidad ni trayectoria no confirmadas.
 18. **Ventana de 24 h de Messenger (regla interna).** Solo se responde
     por Messenger dentro de la **ventana de 24 h** desde el último
     mensaje entrante de la persona. Fuera de ventana no se envía ni se
     inventan tags para saltarla: se espera a que la persona escriba de
     nuevo o escala una persona del consultorio por un canal válido. No
     prometer respuesta automática fuera de esa ventana.
-19. **Espejo Google: `freeBusy`, solo intervalos (regla interna).** La
-    plataforma/D1 es la fuente de verdad; Google Calendar es
-    espejo opcional **no conectado** y v1 solo usaría el calendario
-    `primary` de la cuenta conectada (verificar que la agenda real sea
-    ese `primary`; un calendario secundario/compartido no bloquearía). Al conectarlo, la lectura es solo
-    `freeBusy`: **solo intervalos ocupado/libre**, sin títulos, nombres
-    de pacientes, asistentes, lugares ni descripciones. Nunca revelar
-    nombres de pacientes ni motivos de ocupación (regla 12), y la
-    disponibilidad sigue siendo de ejemplo hasta conectar el espejo y
-    sincronizar los ocupados reales. La conexión la autoriza
-    **personalmente la doctora** en la pantalla oficial de Google con su
-    cuenta `ginecologiaintegralgto@gmail.com`: **nunca** se le pide su
-    contraseña en la plataforma, por chat ni por ningún medio.
-20. **DeepSeek apagado y minimización (regla interna).** Cuenta con
-    saldo pero **sin clave cargada: la IA está apagada** y no atiende
-    público real. Si se carga la clave, minimización estricta: nunca
+19. **Espejo Google conectado: solo intervalos (regla interna).** La
+    plataforma/D1 es la fuente de verdad; Google Calendar es espejo
+    conectado y bloquean ambos calendarios de la doctora. La lectura
+    de ocupación es **solo intervalos ocupado/libre**, sin títulos,
+    nombres de pacientes, asistentes, lugares ni descripciones. Nunca
+    revelar nombres de pacientes ni motivos de ocupación (regla 12).
+    La conexión la autorizó **personalmente la doctora** en la pantalla
+    oficial de Google con su cuenta `ginecologiaintegralgto@gmail.com`:
+    **nunca** se le pide su contraseña en la plataforma, por chat ni
+    por ningún medio.
+20. **DeepSeek en prueba controlada y minimización (regla interna).**
+    Clave cargada como secreto; la IA atiende solo a la persona del
+    candado, no público real. Minimización estricta: nunca
     expedientes, diagnósticos ni datos sensibles a DeepSeek, solo
     contexto operativo mínimo y nombre de pila para reservar.
 21. **Automations y despacho inmediato (regla interna; no mencionar
@@ -239,22 +227,17 @@
     `settings.automations` del tenant, filtran pre-batch —confirmación
     y recordatorios apagados o fuera de canal ni nacen `pending`— y
     despachan de inmediato tras el commit, acotado a la cita; el cron
-    de 15 min es la red de seguridad, no el camino principal.
+    (cada 5 min; en vivo */15 hasta desplegar el nuevo) es la red de
+    seguridad, no el camino principal.
     Cancelación y reagendado son transaccionales sin interruptor (solo
     los frenan consentimiento/canal; los recordatorios del reagendado
     sí se filtran). Canales válidos: solo `email`/`messenger`; WhatsApp
     jamás es canal de automatización y un canal guardado fuera de esos
-    es ningún canal (fail-closed). Seed demo: confirmación y
-    recordatorio 24 h solo por Messenger, recordatorio 2 h apagado.
-    **Hoy eso no envía nada real**: demo/contradicción = `test_logged`
-    con cero salidas (única excepción potencial: Turnstile
-    `siteverify` si su secret estuviera cargado, y no lo está),
-    Messenger sin token/App Review y Resend en modo prueba sin clave
-    ni dominio verificado. Por eso la constancia válida sigue siendo
-    la de pantalla y no se promete aviso real por ningún canal
-    (reglas 15 y 16). Cuando se active de verdad, el aviso permitido
-    saldrá de inmediato y no "en unos 15 minutos": no prometer tiempos
-    hasta verificar un envío real de prueba.
+    es ningún canal (fail-closed). Estado vigente: confirmación y
+    recordatorios 24 h/2 h por correo y Messenger, enviando de verdad
+    en producción privada pero Messenger solo a la persona del candado
+    (reglas 15 y 16). El aviso permitido sale de inmediato tras el
+    commit; no prometer tiempos exactos de entrega.
 
 ### Datos confirmados
 
@@ -262,8 +245,8 @@
 | --- | --- |
 | Consultorio | Ginecología Integral Gto |
 | Página de Facebook (interno) | Ginecologia Integral Gto, page_id `1121622451045438`; única página con automatización de Messenger prevista, datos de otra página parecida descartados |
-| Doctora | Dra. Blanca Carranza |
-| Foto de la doctora (interno) | Foto real recibida, **sin publicar**, **consentimiento por registrar**; preparada para la página pública demo editable; 4 variantes optimizadas en `public/images/` (`dra-blanca-carranza-720x880.webp`, `dra-blanca-carranza-900x1100.webp`, `dra-blanca-carranza-900x1100.jpg`, `dra-blanca-carranza-720x880.jpg`). No afirmar publicación/deploy hasta verificar la URL en línea; migración a R2 solo como futuro, hoy sin servido desde R2; quitar explícito = iniciales: si el admin quita la foto y guarda `settings.site.doctorPhotoUrl` en `''`/`null` explícito, la pública muestra **iniciales**, sin resucitar la foto demo ni caer a `doctors.photo_url` |
+| Doctora | Dra. Blanca Carranza Sánchez (Ginecología y Obstetricia; Céd. Prof. 979408, Céd. Esp. 3273113, SSG 7413) |
+| Foto de la doctora (interno) | Foto real en la página de producción privada, **consentimiento por registrar** antes de abrir al público; 4 variantes optimizadas en `public/images/` (`dra-blanca-carranza-720x880.webp`, `dra-blanca-carranza-900x1100.webp`, `dra-blanca-carranza-900x1100.jpg`, `dra-blanca-carranza-720x880.jpg`). No afirmar apertura pública (sigue candado + `noindex,nofollow`); migración a R2 solo como futuro, hoy sin servido desde R2; quitar explícito = iniciales: si el admin quita la foto y guarda `settings.site.doctorPhotoUrl` en `''`/`null` explícito, la pública muestra **iniciales**, sin resucitar la foto ni caer a `doctors.photo_url` |
 | Servicio principal | Chequeo ginecológico completo |
 | Precio | $1,200 MXN, permanente, sin fecha de término; editable en el panel admin |
 | Dirección | Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto. |
@@ -275,69 +258,57 @@
 | Teléfono/WhatsApp de contacto | 956 509 1964 — confirmado y autorizado como contacto visible para atención humana |
 | Enlace telefónico | tel:+19565091964 |
 | Enlace WhatsApp | https://wa.me/19565091964 |
-| Canal de automatización | Solo Messenger + correo Resend (modo prueba); sin WhatsApp Cloud API, cliente, plantillas, robot ni notificaciones por WhatsApp |
+| Canal de automatización | Solo Messenger (puente Zapier, candado activo) + correo Resend activo; sin WhatsApp Cloud API, cliente, plantillas, robot ni notificaciones por WhatsApp |
 | Correo de contacto | ginecologiaintegralgto@gmail.com |
 | Correo de contacto (nota interna) | Editable en el editor de la página; si cambia, actualizar KB/FAQ/respuestas; nunca remitente de Resend ni `reply_to` (`reply_to` retirado hasta autorización explícita) |
-| Correos automáticos (interno, no publicar) | Resend en modo prueba, sin clave cargada ni dominio verificado y `reply_to` no usado: no prometer confirmación ni recordatorio por correo real. DeepSeek con cuenta y saldo pero sin clave cargada e IA apagada/en prueba (default `deepseek-flash`); el saldo no conecta nada |
-| Automations/despacho (interno, no publicar) | Admin/pública/manage/DeepSeek leen `settings.automations`, filtran pre-batch y despachan de inmediato; cron 15 min = red. Canales solo `email`/`messenger`, WhatsApp jamás canal. Seed: confirmación + recordatorio 24 h solo Messenger, 2 h apagado. En demo/contradicción cero salidas (`test_logged`): no prometer aviso real |
+| Correos automáticos (interno, no publicar) | Resend activo: dominio `citas.recepcionmedica.com` verificado, clave y remitente cargados, `reply_to` no usado; confirmación y recordatorios 24 h/2 h por correo y Messenger en la prueba controlada. DeepSeek con clave cargada; IA solo con candado, no público real |
+| Automations/despacho (interno, no publicar) | Admin/pública/manage/DeepSeek leen `settings.automations`, filtran pre-batch y despachan de inmediato; cron = red. Canales solo `email`/`messenger`, WhatsApp jamás canal. Confirmación + recordatorios 24 h/2 h por correo y Messenger; Messenger solo a la persona del candado |
 | Service worker (interno, no publicar) | SW v6 en código (`VERSION = 'v6'`, `public/sw.js`): foto no precacheada (runtime solo la variante pedida, purga 401/403/404/410), sin caché de `/api`/`/manage`/`/admin` ni chunks lazy del panel en precache. No afirma despliegue ni URL activa |
-| Disponibilidad real | Solo la que devuelva el sistema al consultarlo ya con el espejo conectado y los ocupados reales sincronizados; nunca deducirla de la parrilla ni de la demo (ejemplo) |
-| Estado del espejo (interno, no publicar) | Plataforma/D1 = fuente de verdad; calendario real de la doctora con ocupación; espejo OAuth de Google **no conectado** (v1 solo calendario `primary` de la cuenta conectada; verificar que la agenda real sea ese `primary`), por lo que la disponibilidad demo es ejemplo, no real |
-| Estado demo/despliegue (interno, no publicar) | Despliegue Cloudflare gratis aún no hecho, wrangler no autenticado, smoke 14/14 histórico y puerta 15/15 pendiente sobre el árbol congelado, prueba assets/JWT antes de crear D1/R2/Worker, `APP_BASE_URL` solo tras URL real, `SESSION_SECRET` sin exponer y demo con `noindex,nofollow` verificado en código (detalle en `docs/DEPLOY.md`) |
+| Disponibilidad real | Solo la que devuelva el sistema al consultarlo, con el espejo conectado y ambos calendarios bloqueando; nunca deducirla de la parrilla general |
+| Estado del espejo (interno, no publicar) | Plataforma/D1 = fuente de verdad; espejo de Google **conectado**, bloquean ambos calendarios de la doctora y las citas nuevas se copian a Google |
+| Estado producción privada (interno, no publicar) | Desplegado en Cloudflare: https://app.recepcionmedica.com, `APP_ENV=production`, `DEMO_MODE=false`, candado `MESSENGER_TEST_PSID` activo (solo Pandito), `noindex,nofollow` conservado, Meta en revisión con puente Zapier; NO abrir a pacientes sin autorización de Pandito |
 
 ### Datos pendientes de confirmar — no publicar como hechos
 
-- Cédula profesional de la Dra. Blanca Carranza, así como su formación,
-  especialidad, universidad, años de experiencia y trayectoria: no inventar
-  ninguno de estos datos a partir de la foto ni de páginas con nombres
-  parecidos; escalar si preguntan.
-- Registro del consentimiento de la Dra. Blanca Carranza para publicar su
-  foto real en la página pública demo (hoy **por registrar**; sin ese
-  registro no se publica y se muestran iniciales) y publicación/deploy
-  verificados de esa página con la foto: las 4 variantes optimizadas ya están en
-  `public/images/`, pero el despliegue en Cloudflare (capa gratis) aún no
-  se ha hecho y no debe afirmarse que la foto ya está en línea hasta
-  comprobar la URL publicada. La migración de esos activos a Cloudflare R2
-  es futura y opcional, hoy sin servido desde R2; no afirmar que ya
-  residen o se sirven desde R2. Si el admin quitó la foto guardando
-  `settings.site.doctorPhotoUrl` en `''`/`null` explícito, la pública
-  muestra **iniciales** (quitar explícito = iniciales) y no resucita la
-  foto demo ni `doctors.photo_url`; no afirmar foto visible en ese estado.
-- Demo con `noindex,nofollow` ya verificado en código (`index.html`);
-  pendiente solo confirmar que el rebuild/respuesta pública lo
-  conserven, y puerta de despliegue pendiente (interno, ver
-  `docs/DEPLOY.md`): wrangler no
-  autenticado, smoke 14/14 histórico con puerta 15/15 pendiente, prueba de
-  assets/JWT antes de crear D1/R2/Worker, `APP_BASE_URL` solo tras la URL
-  real viva y `SESSION_SECRET` sin exponer.
+- Formación, universidad, años de experiencia y trayectoria de la Dra.
+  Blanca Carranza Sánchez: no inventar ninguno de estos datos a partir
+  de la foto ni de páginas con nombres parecidos; escalar si preguntan.
+  La cédula sí está confirmada (Céd. Prof. 979408, Céd. Esp. 3273113,
+  SSG 7413) y se comparte tal cual.
+- Registro del consentimiento de la Dra. Blanca Carranza Sánchez para
+  su foto real (hoy **por registrar**; registrarlo antes de cualquier
+  apertura pública). La foto ya está en la página de producción
+  privada con sus 4 variantes en `public/images/`; la migración a
+  Cloudflare R2 es futura y opcional, hoy sin servido desde R2. Si el
+  admin quitó la foto guardando `settings.site.doctorPhotoUrl` en
+  `''`/`null` explícito, la pública muestra **iniciales** (quitar
+  explícito = iniciales) y no resucita la foto ni `doctors.photo_url`;
+  no afirmar foto visible en ese estado.
+- Apertura pública pendiente (interno): producción privada con candado
+  `MESSENGER_TEST_PSID` y `noindex,nofollow`; quitar candado/noindex y
+  abrir a pacientes exige autorización expresa de Pandito y cerrar el
+  checklist de producción. Meta sigue en revisión; Messenger opera
+  por el puente Zapier solo con la persona del candado.
 - Formas de pago, anticipo y facturación (KB-09): escalar, no inventar.
 - Preparación previa para los estudios y entrega/tiempos de resultados
   (KB-12): escalar, no dar indicaciones clínicas sin confirmar.
-- Credenciales de las integraciones (Messenger sobre la página
-  Ginecologia Integral Gto, page_id `1121622451045438`, con App Review;
-  Turnstile con `TURNSTILE_SITE_KEY` y `TURNSTILE_SECRET_KEY` juntos,
-  nunca una sin la otra; DeepSeek ya tiene cuenta abierta a nombre de
-  Pandito **con saldo**, pero sigue **sin clave cargada** e IA
-  apagada/en prueba —default `deepseek-flash`—, así que la IA no está
-  activa y el saldo no conecta nada). En el panel, `configured` =
-  puede operar con techo `configured_not_verified`; nunca "conectado"
-  solo por credenciales.
-- Resend en modo prueba: falta cargar la clave por el flujo seguro y
-  verificar el dominio, y `reply_to` no se usa (el correo de contacto
-  no es remitente ni `reply_to`); sin eso no hay correos automáticos
-  reales y no
-  debe prometerse confirmación, recordatorio, cancelación ni reagenda por
-  correo. Verificar además un envío real de prueba antes de activar esa
-  promesa en KB, FAQ o respuestas rápidas.
-- Conexión OAuth del espejo del calendario real de la doctora: aún no está
-  conectado en la demo (v1 solo calendario `primary`). Falta que **ella
-  lo autorice personalmente** en la pantalla oficial de Google —nunca
-  pedirle su contraseña en la plataforma ni por chat— y verificar que
-  las citas existentes (muchas de 30 minutos con 10 minutos de
-  separación y algunas de 40 minutos) bloqueen por empalme cualquier
-  chequeo de 40 minutos que se cruce con ellas, sin exponer nombres de
-  pacientes. Hasta conectar el espejo y sincronizar los ocupados
-  reales, toda disponibilidad demo es ejemplo, no real.
+- App Review de Meta sigue en revisión: Messenger opera por el puente
+  Zapier autorizado, solo con la persona del candado, sobre la página
+  Ginecologia Integral Gto (page_id `1121622451045438`). Turnstile con
+  site key + secret juntos y DeepSeek con clave cargada, ya en el
+  Worker por flujo seguro. En el panel, `configured` = puede operar
+  con techo `configured_not_verified`; nunca "conectado" solo por
+  credenciales.
+- Resend activo (dominio verificado, clave y remitente cargados;
+  `reply_to` no se usa y el correo de contacto no es remitente ni
+  `reply_to`): verificar entrega real en la prueba controlada antes
+  de prometer correo a pacientes al abrir.
+- Espejo de Google conectado con autorización personal de la doctora
+  en la pantalla oficial de Google (nunca pedirle su contraseña):
+  bloquean ambos calendarios; las citas existentes (muchas de 30
+  minutos con 10 de separación y algunas de 40) bloquean por empalme
+  cualquier chequeo de 40 minutos que se cruce, sin exponer nombres
+  de pacientes.
 - Revisión legal/privacidad antes de publicar o usar datos reales: el
   aviso de privacidad es una **plantilla pendiente de revisión** y no
   se declara cumplimiento normativo alguno.
@@ -350,9 +321,10 @@ para atención humana, mientras la automatización sigue solo por Messenger.
 El correo de contacto (`ginecologiaintegralgto@gmail.com`) tampoco está
 pendiente: está confirmado y puede compartirse con las pacientes. Ojo
 interno: ese correo es de contacto,
-**no** el remitente de Resend. Resend está en modo prueba, sin clave cargada
-ni dominio verificado, así que todavía no hay correos automáticos reales y
-no debe prometerse ninguno a la paciente.
+**no** el remitente de Resend. Resend está activo en producción
+privada (dominio verificado, clave y remitente cargados): confirmación
+y recordatorios salen por correo y Messenger solo en la prueba
+controlada con candado, sin abrir a pacientes todavía.
 
 ---
 
@@ -367,10 +339,10 @@ Cada entrada se carga con estos campos:
 - `content`: regla interna indicada, cuando exista. No enviarla a la paciente.
 - `tags_json`: etiquetas indicadas.
 - `sort_order`: orden indicado.
-- `is_active`: `1`, salvo KB-18: cargarla con `is_active`: `0` mientras la
-  foto siga sin publicar (y sin consentimiento registrado y verificación
-  en línea), porque su respuesta afirma que la foto está en la página
-  pública. KB-08 no se carga por separado, según su nota interna.
+- `is_active`: `1`, salvo KB-18: cargarla con `is_active`: `0` hasta
+  registrar el consentimiento de la foto y abrir al público, porque su
+  respuesta afirma que la foto está en la página pública. KB-08 no se
+  carga por separado, según su nota interna.
 
 ### KB-00 — Chequeo ginecológico completo: precio e inclusiones
 
@@ -449,13 +421,11 @@ Cada entrada se carga con estos campos:
   permanente). Pedir solo los datos administrativos mínimos del flujo.
   No pedir síntomas, antecedentes, resultados ni documentos por Messenger. No
   decir “ya quedó” hasta recibir confirmación del sistema y no ofrecer un
-  horario concreto sin consultarlo. Mientras el espejo OAuth no esté
-  conectado y verificado, la disponibilidad demo es solo ejemplo: no usarla
-  con una paciente real ni prometer un lugar; pedir su día preferido y
-  escalar para confirmación del consultorio por Messenger, correo o el
-  contacto humano 956 509 1964 (teléfono/WhatsApp visible, sin automatizar
-  WhatsApp). Tampoco prometer confirmación por correo: Resend sigue
-  en modo prueba, sin clave ni dominio verificado.
+  horario concreto sin consultarlo: la disponibilidad sale del sistema
+  con el espejo de Google conectado (ambos calendarios bloquean). La
+  confirmación y los recordatorios salen por correo y Messenger en la
+  prueba controlada; el correo de la paciente es obligatorio para
+  confirmar por Messenger.
 
 ### KB-04 — Disponibilidad y horario ocupado
 
@@ -473,14 +443,10 @@ Cada entrada se carga con estos campos:
 - **Regla interna:** Nunca ofrecer un horario concreto sin consultar el
   sistema en ese momento. El calendario real de la doctora ya tiene
   ocupación, así que la parrilla lunes a viernes 16:40–20:00 (última cita
-  20:00) no garantiza lugares libres. Mientras el espejo OAuth no esté
-  conectado y verificado, la disponibilidad de la demo es ejemplo, no real:
-  no presentarla como libre ni apartable, no mencionar demo/OAuth/calendario
-  interno a la paciente y escalar para que el consultorio confirme por
-  Messenger, por `ginecologiaintegralgto@gmail.com` o por el contacto humano
-  956 509 1964 (`tel:+19565091964` · `https://wa.me/19565091964`), sin
-  automatizar WhatsApp. Al
-  conectar el espejo, las citas existentes —frecuentemente de 30 minutos con
+  20:00) no garantiza lugares libres. El espejo de Google está
+  conectado y ambos calendarios bloquean: ofrecer solo horarios que el
+  sistema devuelva, sin mencionar OAuth/calendario interno a la
+  paciente. Las citas existentes —frecuentemente de 30 minutos con
   10 minutos de separación— bloquean por empalme todo chequeo de 40 minutos
   que se cruce con la cita o su separación, aunque no coincida la hora de
   inicio; no encimar ni comprimir. Si el horario pedido está ocupado, decir
@@ -499,15 +465,13 @@ Cada entrada se carga con estos campos:
 - **Respuesta para la paciente:**
 
 > Tu cita queda confirmada cuando el sistema te muestra en pantalla la
-> confirmación con la fecha y la hora; guárdala. Por ahora no te prometemos
-> esa confirmación por correo. Si no la ves en pantalla, no des por apartado
-> el horario y escríbenos por aquí para revisarlo.
+> constancia con la fecha, la hora, tu folio y tu enlace personal de
+> gestión; guárdala. También te llega por correo y Messenger. Si no la
+> ves, no des por apartado el horario y escríbenos por aquí.
 
 - **Regla interna:** No confirmar manualmente una cita que el sistema no haya
   registrado. Si hay discrepancia entre el mensaje y el sistema, escalar.
-  No prometer confirmación ni recordatorio por correo mientras Resend esté
-  en modo prueba, sin clave cargada ni dominio verificado; la constancia
-  válida por ahora es la confirmación en pantalla.
+  No afirmar que el correo ya salió hasta que el sistema lo registre.
 
 ### KB-06 — Cancelar una cita
 
@@ -542,8 +506,8 @@ Cada entrada se carga con estos campos:
 
 - **Regla interna:** No cancelar la cita anterior ni prometer la nueva hasta
   que el sistema confirme el cambio. Tampoco ofrecer un horario concreto de
-  reagenda sin consultar el sistema, ni usar disponibilidad demo (ejemplo, no
-  real) mientras el espejo OAuth no esté conectado y verificado; las citas
+  reagenda sin consultar el sistema (espejo de Google conectado, ambos
+  calendarios bloquean); las citas
   existentes de 30 + 10 minutos bloquean por empalme. No inventar límites de
   reagenda ni cargos, y no revelar nombres de pacientes.
 
@@ -588,20 +552,20 @@ Cada entrada se carga con estos campos:
 ### KB-10 — Cédula profesional y formación
 
 - **Categoría:** Consultorio
-- **Título:** Cédula profesional y formación — por confirmar
+- **Título:** Cédula profesional confirmada; formación por confirmar
 - **Pregunta:** ¿Cuál es la cédula profesional y la formación de la doctora?
 - **Etiquetas:** `["cedula","profesional","formacion","especialidad","trayectoria","doctora","blanca carranza"]`
 - **Orden:** 70
 - **Respuesta para la paciente:**
 
-> La atención es con la **Dra. Blanca Carranza**. Todavía no tengo confirmados
-> su número de cédula profesional ni los datos de su formación para
-> compartirlos por aquí; permíteme pasarlo con el consultorio para que te los
-> proporcionen correctamente.
+> La atención es con la **Dra. Blanca Carranza Sánchez**, Ginecología y
+> Obstetricia. Su cédula profesional es **979408**, cédula de
+> especialidad **3273113** y registro SSG **7413**. ¿Quieres que te ayude
+> a agendar tu chequeo?
 
-- **Regla interna:** Escalar. Nunca inventar ni buscar cédula, formación,
-  especialidad, universidad, años de experiencia o trayectoria de otra persona
-  con nombre parecido, ni deducirlos de la foto real de la doctora.
+- **Regla interna:** Compartir la cédula tal cual. Nunca inventar
+  formación, universidad, años de experiencia o trayectoria de otra
+  persona con nombre parecido, ni deducirlos de la foto; eso se escala.
 
 ### KB-18 — Foto de la doctora en la página pública
 
@@ -616,22 +580,20 @@ Cada entrada se carga con estos campos:
 > su foto. ¿Quieres que te ayude a agendar tu chequeo ginecológico completo
 > de **$1,200 MXN**?
 
-- **Regla interna:** La foto real está **sin publicar**, con el
-  **consentimiento por registrar**, preparada para la página pública demo
-  editable, con 4 variantes optimizadas en `public/images/`
+- **Regla interna:** La foto real está en la página de producción
+  privada, con el **consentimiento por registrar** antes de abrir al
+  público, con 4 variantes optimizadas en `public/images/`
   (`dra-blanca-carranza-720x880.webp`, `dra-blanca-carranza-900x1100.webp`,
   `dra-blanca-carranza-900x1100.jpg` y `dra-blanca-carranza-720x880.jpg`);
-  R2 es futuro, hoy sin servido desde R2, no el estado actual documentado. Enviar la respuesta anterior **solo si** la página ya se
-  publicó y se verificó en línea que la foto se ve. Si aún no hay publicación
-  verificada, no afirmar que está publicada/desplegada ni inventar una URL:
-  decir que la atención es con la Dra. Blanca Carranza, ofrecer ayuda para
-  agendar y escalar solo si insisten en ver la foto o piden cédula/formación.
+  R2 es futuro, hoy sin servido desde R2. Enviar la respuesta anterior
+  **solo** en la prueba controlada o ya con apertura pública
+  autorizada; no invitar a pacientes mientras siga el candado.
   Quitar explícito = iniciales: si el admin quitó la foto y guardó
   `settings.site.doctorPhotoUrl` en `''`/`null` explícito, la pública
-  muestra las **iniciales**, sin resucitar la foto demo ni caer a
+  muestra las **iniciales**, sin resucitar la foto ni caer a
   `doctors.photo_url`; en ese estado no enviar la respuesta de foto ni
-  decir que está en la página. La foto no autoriza afirmar cédula,
-  formación, especialidad ni trayectoria.
+  decir que está en la página. La foto no autoriza afirmar formación
+  ni trayectoria; la cédula confirmada va en KB-10.
 
 ### KB-11 — Teléfono, WhatsApp y correo de contacto
 
@@ -658,9 +620,8 @@ Cada entrada se carga con estos campos:
   de contacto manual **editable** en el editor de la página (si cambia,
   actualizar KB/FAQ/respuestas), nunca remitente de Resend ni
   `reply_to` (`reply_to` retirado hasta autorización explícita). Resend
-  está en modo prueba,
-  sin clave cargada ni dominio verificado: no prometer correos automáticos
-  reales (confirmación, recordatorio, cancelación o reagenda por correo).
+  está activo en producción privada: confirmación y recordatorios por
+  correo y Messenger solo en la prueba controlada con candado.
   No usar teléfonos o correos de páginas con nombres parecidos.
 
 ### KB-12 — Preparación y resultados
@@ -773,21 +734,16 @@ Cada entrada se carga con estos campos:
 
 ## 3. FAQ pública breve
 
-Esta versión sirve para el sitio público. No incluir las reglas internas.
-Mientras el espejo de Google no esté conectado y verificado, esta FAQ solo
-puede publicarse junto al aviso de disponibilidad de ejemplo (demo) que
-debe mostrar el sitio: los horarios que el sistema muestre no reflejan todavía
-las citas reales del consultorio. Tampoco debe prometerse confirmación ni
-recordatorio por correo mientras Resend siga en modo prueba, sin clave
-cargada ni dominio verificado; el correo publicable es solo el de contacto.
-El teléfono/WhatsApp 956 509 1964 sí es contacto visible autorizado para
-atención humana; la automatización es solo por Messenger. La foto real de la
-Dra. Blanca Carranza está sin publicar, con el consentimiento por
-registrar, preparada para la página pública demo editable (4
-variantes optimizadas en `public/images/`; R2 solo como futuro, hoy sin
-servido desde R2): la respuesta de foto de
-esta FAQ se activa cuando la página esté publicada y verificada en línea, sin
-afirmar antes publicación ni deploy.
+Esta versión sirve para el sitio. No incluir las reglas internas.
+Estado: producción privada con candado; el espejo de Google está
+conectado (ambos calendarios bloquean) y Resend activo, así que la
+disponibilidad y la confirmación por correo/Messenger son las reales
+de la prueba controlada, sin abrir a pacientes todavía. El
+teléfono/WhatsApp 956 509 1964 es contacto visible autorizado para
+atención humana; la automatización es solo por Messenger. La foto
+real de la Dra. Blanca Carranza Sánchez está en la página privada (4
+variantes en `public/images/`; R2 solo como futuro), con el
+consentimiento por registrar antes de abrir al público.
 
 ### ¿Cuánto cuesta el chequeo ginecológico completo y qué incluye?
 
@@ -795,15 +751,13 @@ Cuesta **$1,200 MXN** con la Dra. Blanca Carranza. Incluye consulta,
 Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas,
 detección de cáncer cérvico uterino y detección de cáncer ovárico.
 
-### ¿Quién me atiende? ¿Puedo ver su foto? (activar solo con la página publicada y la foto verificada en línea)
+### ¿Quién me atiende? ¿Puedo ver su foto?
 
-Te atiende la Dra. Blanca Carranza. Su foto real está en esta página pública.
-<!-- Activar/publicar esta respuesta solo con la página ya publicada y la
-foto verificada en línea; no afirmar deploy antes de comprobarlo. Si el
-admin quitó la foto guardando settings.site.doctorPhotoUrl en ''/null
-explícito, la pública muestra iniciales (quitar explícito = iniciales,
-sin resucitar la foto demo ni doctors.photo_url) y esta respuesta no
-se activa. -->
+Te atiende la Dra. Blanca Carranza Sánchez. Su foto real está en esta página.
+<!-- Si el admin quitó la foto guardando settings.site.doctorPhotoUrl
+en ''/null explícito, la pública muestra iniciales (quitar explícito =
+iniciales, sin resucitar la foto ni doctors.photo_url) y esta respuesta
+no se activa. Apertura pública solo con autorización de Pandito. -->
 
 ### ¿Dónde está el consultorio?
 
@@ -825,8 +779,9 @@ disponibles en el enlace de reservas, escribe por Messenger de la página, al
 correo ginecologiaintegralgto@gmail.com o llama/escribe por WhatsApp al
 [956 509 1964](tel:+19565091964) ([WhatsApp](https://wa.me/19565091964)).
 La cita queda apartada solo
-cuando el sistema te muestre la confirmación en pantalla; guárdala, porque
-por ahora no se promete esa confirmación por correo.
+cuando el sistema te muestre la constancia en pantalla con tu folio y
+tu enlace personal de gestión; guárdala. También te llega por correo y
+Messenger.
 
 ### ¿Cuál es el teléfono, WhatsApp y correo de contacto?
 
@@ -863,26 +818,20 @@ Messenger del consultorio no atiende emergencias.
 ## 4. Respuestas rápidas para Messenger
 
 > **Regla interna de disponibilidad:** QR-07 y QR-08 solo pueden enviarse con
-> día, hora y opciones devueltos por el sistema ya con el espejo del
-> calendario real conectado por OAuth y verificado. Mientras eso no ocurra,
-> la disponibilidad de la demo es solo ejemplo, no real: no enviar esos
-> textos con horarios de la demo a una paciente real, no ofrecer ningún
-> horario concreto sin consultar el sistema y escalar para confirmación del
-> consultorio por Messenger, correo o el contacto humano 956 509 1964
-> (teléfono/WhatsApp visible). Nunca incluir nombres de pacientes ni
-> presentar WhatsApp como canal automatizado: la automatización es solo por
-> Messenger, sin WhatsApp Cloud API ni notificaciones por WhatsApp. Lo mismo
-> aplica a QR-00, QR-01, QR-02, QR-05 y QR-11: mientras el espejo
-> no esté conectado y los ocupados reales sincronizados, no prometer
-> revisar ni mostrar horarios disponibles ni ofrecer horario concreto;
-> pedir el día preferido y escalar para confirmación del consultorio.
+> día, hora y opciones devueltos por el sistema, con el espejo de
+> Google conectado y ambos calendarios bloqueando. Nunca ofrecer un
+> horario concreto sin consultar el sistema, incluir nombres de
+> pacientes ni presentar WhatsApp como canal automatizado: la
+> automatización es solo por Messenger, sin WhatsApp Cloud API ni
+> notificaciones por WhatsApp. Mientras siga el candado, todo opera
+> solo en la prueba controlada con Pandito.
 >
-> **Regla interna de correo:** Resend está en modo prueba, sin clave cargada
-> ni dominio verificado. Ninguna respuesta rápida debe prometer confirmación,
-> recordatorio, cancelación o reagenda por correo real, ni que el enlace
-> personal llegará por correo; la constancia válida por ahora es la
-> confirmación que el sistema muestra en pantalla. El correo de contacto
-> `ginecologiaintegralgto@gmail.com` sí puede compartirse para contacto manual.
+> **Regla interna de correo:** Resend está activo en producción
+> privada. La constancia válida es la del sistema (folio + enlace
+> personal), en pantalla y por correo/Messenger; no afirmar que el
+> correo ya salió hasta que el sistema lo registre. El correo de
+> contacto `ginecologiaintegralgto@gmail.com` puede compartirse para
+> contacto manual; nunca es remitente ni `reply_to`.
 
 ### Botones iniciales sugeridos
 
@@ -985,15 +934,12 @@ Usar etiquetas cortas para los botones de respuesta rápida:
 > todavía están por confirmar; permíteme pasarlo con el consultorio para darte
 > el dato correcto. Por seguridad, no compartas datos de tarjeta por Messenger.
 
-### QR-14 — Cédula por confirmar
+### QR-14 — Cédula confirmada
 
-> Todavía no tengo confirmadas la cédula ni la formación de la doctora para
-> compartirlas y no quiero darte información incorrecta. Permíteme pasarlo con
-> el consultorio. Mientras
-> tanto, te puedo ayudar por este Messenger, por nuestro correo de contacto
-> ginecologiaintegralgto@gmail.com o en el teléfono/WhatsApp
-> **956 509 1964**: [llamar](tel:+19565091964) ·
-> [WhatsApp](https://wa.me/19565091964).
+> La atención es con la Dra. Blanca Carranza Sánchez, Ginecología y
+> Obstetricia. Su cédula profesional es **979408**, cédula de
+> especialidad **3273113** y registro SSG **7413**. ¿Te ayudo a agendar
+> tu chequeo?
 
 ### QR-21 — Teléfono, WhatsApp y correo de contacto
 
@@ -1002,25 +948,23 @@ Usar etiquetas cortas para los botones de respuesta rápida:
 > Nuestro correo de contacto es **ginecologiaintegralgto@gmail.com** y por
 > Messenger también te atendemos con gusto. ¿En qué te puedo ayudar?
 
-### QR-22 — Foto de la doctora (solo con página publicada y verificada)
+### QR-22 — Foto de la doctora
 
-> Te atiende la **Dra. Blanca Carranza**. En nuestra página pública puedes ver
+> Te atiende la **Dra. Blanca Carranza Sánchez**. En nuestra página puedes ver
 > su foto. ¿Quieres que te ayude a agendar tu chequeo de **$1,200 MXN**?
 
-<!-- Regla interna: no enviar QR-22 hasta verificar en línea la página pública
-publicada con la foto real visible. Antes de eso no afirmar publicación/deploy
-ni dar URL no verificada; las 4 variantes optimizadas están en public/images/
-y R2 es futuro, hoy sin servido desde R2. Si el admin quitó la foto
-guardando settings.site.doctorPhotoUrl en ''/null explícito, la pública
-muestra iniciales (quitar explícito = iniciales, sin resucitar la foto
-demo ni doctors.photo_url) y QR-22 no se envía. La foto no confirma cédula ni
-formación: eso se escala (QR-14). -->
+<!-- Regla interna: foto en la página de producción privada; enviar
+solo en la prueba controlada o ya con apertura pública autorizada.
+Si el admin quitó la foto guardando settings.site.doctorPhotoUrl en
+''/null explícito, la pública muestra iniciales (quitar explícito =
+iniciales, sin resucitar la foto ni doctors.photo_url) y QR-22 no se
+envía. La cédula confirmada va en QR-14; formación no se inventa. -->
 
 ### QR-15 — Emergencia
 
 > Si es una emergencia, llama ahora al **911** o acude de inmediato al servicio
-> de urgencias más cercano. No esperes respuesta por Messenger, porque este
-> canal no atiende emergencias.
+> de urgencias más cercano. No esperes respuesta por Messenger ni por
+> WhatsApp, porque esos canales no atienden emergencias.
 
 ### QR-16 — Escalar a una persona
 
@@ -1062,11 +1006,10 @@ cualquiera de estos casos:
 - Posible emergencia o urgencia.
 - Síntomas, dolor, sangrado, embarazo, dudas clínicas o interpretación de
   resultados.
-- Preguntas sobre cédula, formación, especialidad, trayectoria, pagos,
-  anticipo o facturación mientras sigan sin confirmar. La foto real de la
-  doctora no es motivo de escalación por sí sola si la página pública ya está
-  publicada y verificada (puede decirse que ahí está su foto); si no hay
-  publicación verificada, no afirmarla. (El teléfono/WhatsApp 956 509 1964 y
+- Preguntas sobre formación, trayectoria, pagos, anticipo o
+  facturación mientras sigan sin confirmar (la cédula confirmada se
+  responde directo, QR-14). La foto real de la doctora no es motivo de
+  escalación por sí sola en la prueba controlada. (El teléfono/WhatsApp 956 509 1964 y
   el correo de contacto ya
   están confirmados: responderlos directo, sin escalar; el número es
   contacto humano visible y la automatización sigue solo por Messenger.)
@@ -1074,11 +1017,10 @@ cualquiera de estos casos:
 - Otro servicio, precio o duración no incluidos en este documento.
 - La persona pide hablar con alguien, presenta una queja o está molesta.
 - Hay diferencia entre lo que dice la paciente y lo registrado en el sistema.
-- La paciente pide un horario concreto y el sistema no responde, o el espejo
-  OAuth del calendario real aún no está conectado/verificado (la
-  disponibilidad demo es ejemplo, no real): no ofrecer horario concreto y
-  escalar para confirmación por Messenger, correo o el contacto humano
-  956 509 1964 (teléfono/WhatsApp visible), sin automatizar WhatsApp.
+- La paciente pide un horario concreto y el sistema no responde: no
+  ofrecer horario concreto y escalar para confirmación por Messenger,
+  correo o el contacto humano 956 509 1964 (teléfono/WhatsApp
+  visible), sin automatizar WhatsApp.
 - La paciente pregunta quién ocupa un horario o pide datos de otra paciente:
   no revelar nombres ni motivos de ocupación; escalar sin confirmar identidad
   alguna.
@@ -1094,36 +1036,31 @@ Mensaje de escalación:
 
 ## 6. Checklist antes de publicar o activar
 
-- [ ] Confirmar cédula profesional y formación de la Dra. Blanca Carranza;
-      hasta entonces no inventarlos ni deducirlos de su foto.
-- [x] Foto real de la Dra. Blanca Carranza preparada para la página pública
-      demo editable, con 4 variantes optimizadas en `public/images/`
+- [x] Cédula confirmada de la Dra. Blanca Carranza Sánchez (Céd. Prof.
+      979408, Céd. Esp. 3273113, SSG 7413); formación/trayectoria no se
+      inventan ni se deducen de su foto.
+- [x] Foto real de la Dra. Blanca Carranza Sánchez en la página de
+      producción privada editable, con 4 variantes en `public/images/`
       (`dra-blanca-carranza-720x880.webp`,
       `dra-blanca-carranza-900x1100.webp`,
       `dra-blanca-carranza-900x1100.jpg`,
       `dra-blanca-carranza-720x880.jpg`).
-- [ ] Registrar el consentimiento de la Dra. Blanca Carranza para la foto
-      en la página pública demo (hoy por registrar; sin registro no se
-      publica y se muestran iniciales).
-- [ ] Verificar publicación/deploy en línea de la página pública con la foto
-      visible antes de que la recepcionista diga que la foto está en la
-      página o comparta una URL; no afirmar deploy sin esa comprobación.
-      Comprobar también el quitar explícito: con
-      `settings.site.doctorPhotoUrl` en `''`/`null` explícito tras quitar
-      la foto, la pública muestra **iniciales**, sin resucitar la foto
-      demo ni caer a `doctors.photo_url`, y no se afirma foto visible.
+- [ ] Registrar el consentimiento de la Dra. Blanca Carranza Sánchez
+      para la foto antes de abrir al público (hoy por registrar).
+- [ ] Al abrir al público, verificar la página con la foto visible y
+      el quitar explícito: con `settings.site.doctorPhotoUrl` en
+      `''`/`null` explícito tras quitar la foto, la pública muestra
+      **iniciales**, sin resucitar la foto ni caer a `doctors.photo_url`,
+      y no se afirma foto visible.
 - [ ] (Futuro, opcional) Migrar las 4 variantes de la foto a Cloudflare R2
       y actualizar esta KB; mientras tanto la fuente documentada es
       `public/images/`, hoy sin servido desde R2 y sin afirmar que ya están
       en R2.
-- [x] Demo con `noindex,nofollow` verificado en código (`index.html`).
-- [ ] Confirmar que el rebuild (`dist/index.html`) y la respuesta
-      pública lo conserven, y cerrar la puerta de despliegue de
-      `docs/DEPLOY.md` antes de compartir URL:
-      despliegue Cloudflare gratis aún no hecho, wrangler no autenticado,
-      smoke 14/14 histórico con puerta 15/15 pendiente, prueba assets/JWT
-      antes de crear D1/R2/Worker, `APP_BASE_URL` solo tras URL real y
-      `SESSION_SECRET` sin exponer.
+- [x] Producción privada desplegada con `noindex,nofollow` y candado
+      `MESSENGER_TEST_PSID` (solo Pandito).
+- [ ] Apertura pública: autorización expresa de Pandito, quitar
+      candado/noindex solo entonces y cerrar
+      `docs/CHECKLIST-PRODUCCION.md` con evidencia.
 - [x] Teléfono/WhatsApp confirmado y autorizado como contacto visible:
       956 509 1964 (`tel:+19565091964` · `https://wa.me/19565091964`);
       automatización solo por Messenger, sin WhatsApp Cloud API ni
@@ -1132,46 +1069,33 @@ Mensaje de escalación:
 - [ ] Confirmar preparación previa y entrega/tiempos de resultados (KB-12).
 - [x] Correo de contacto confirmado: ginecologiaintegralgto@gmail.com (es de
       contacto manual, no remitente Resend).
-- [ ] Resend: cargar la clave por el flujo seguro, verificar el dominio
-      real de prueba. `reply_to` está retirado y solo se reintroduce con
+- [x] Resend activo: dominio verificado, clave y remitente cargados
+      por flujo seguro. `reply_to` retirado; solo se reintroduce con
       autorización explícita de Pandito (el correo de contacto nunca es
-      remitente ni `reply_to`). Hasta entonces sigue en modo prueba
-      y KB, FAQ y respuestas rápidas no deben prometer confirmación,
-      recordatorio, cancelación ni reagenda por correo real.
-- [ ] Cargar credenciales de las demás integraciones (Messenger sobre
-      Ginecologia Integral Gto, page_id `1121622451045438`, con App
-      Review; Turnstile con site key y secret **juntos**; DeepSeek ya
-      tiene cuenta con saldo, falta cargar su clave por flujo seguro
-      con autorización, IA apagada/en prueba, default
-      `deepseek-flash`). Recordar: `configured` en el panel = puede
-      operar, techo `configured_not_verified`, nunca "conectado" solo
-      por credenciales.
-- [ ] (Interno, no publicar) Antes de salir de demo, revisar los
+      remitente ni `reply_to`).
+- [ ] Meta App Review aprobado (hoy en revisión; Messenger por puente
+      Zapier solo con candado). Turnstile y DeepSeek ya cargados por
+      flujo seguro. Recordar: `configured` en el panel = puede operar,
+      techo `configured_not_verified`, nunca "conectado" solo por
+      credenciales.
+- [ ] (Interno, no publicar) Antes de abrir al público, revisar los
       interruptores de `settings.automations`
       (`confirmation`/`reminder24h`/`reminder2h`, canales solo
       `email`/`messenger`; WhatsApp nunca canal) y confirmar el SW v6
-      (`VERSION = 'v6'`) en el build verificado: admin/pública/manage/
-      DeepSeek filtran pre-batch y despachan de inmediato, con el cron
-      de 15 min de red, así que el primer aviso real no espera al cron.
-      Hasta verificar un envío real de prueba, KB/FAQ/respuestas no
-      prometen confirmación ni recordatorio por Messenger ni correo.
+      (`VERSION = 'v6'`) en el build verificado: el aviso sale de
+      inmediato tras el commit, con el cron de red.
 - [ ] (Interno admin, no publicar) Verificar mark-read (abrir hilo /
       `POST …/conversations/:id/mark-read` limpia no leídos sin reabrir
       cerradas) y validaciones de `settings.site` en servidor
       (`doctorPhotoUrl`/`messengerUrl`/`mapUrl` + alias, `400` si
       inválidos; tombstone de foto válido) antes de activar.
-- [ ] Conectar por OAuth el espejo del calendario real de la doctora (aún no
-      conectado en la demo; v1 solo `primary`), con la autorización
-      **personal de ella** en la pantalla oficial de Google y **nunca**
-      pidiéndole su contraseña en la plataforma ni por chat, y verificar,
-      sin nombres de pacientes en pruebas ni registros de la KB, que la
-      ocupación existente bloquea la disponibilidad: en particular, que
-      una cita existente de 30 minutos con 10 minutos de separación —y
-      también las de 40 minutos— bloquea por empalme cualquier chequeo de
-      40 minutos que se cruce con ella o con su separación.
-- [ ] Verificar que la disponibilidad demo esté identificada como ejemplo, no
-      real, y que la recepcionista nunca ofrezca un horario concreto sin
-      consultar el sistema con el espejo conectado y verificado.
+- [x] Espejo de Google conectado con autorización **personal de la
+      doctora** en la pantalla oficial de Google (nunca su contraseña
+      por chat/plataforma); bloquean ambos calendarios.
+- [ ] Verificar en la prueba controlada, sin nombres de pacientes, que
+      una cita existente de 30 + 10 minutos —y las de 40— bloquea por
+      empalme cualquier chequeo de 40 minutos que se cruce, y que la
+      recepcionista nunca ofrezca horario sin consultar el sistema.
 - [ ] Completar la revisión legal/privacidad: aviso de privacidad en
       plantilla pendiente de revisión, sin cumplimiento normativo
       declarado hasta esa revisión.
@@ -1183,15 +1107,13 @@ Mensaje de escalación:
 - [ ] Probar en Messenger: chequeo de $1,200 permanente ofrecido primero,
       precio, ubicación, horario general lunes a viernes 16:40–20:00 (última
       cita 20:00), agenda sin ofrecer horario concreto sin consultar el
-      sistema, horario ocupado sin nombres de pacientes, disponibilidad demo
-      tratada como ejemplo y no como real, cancelación, reagenda, pago,
-      cédula, teléfono/WhatsApp visible 956 509 1964 con enlaces
-      `tel:+19565091964` y `https://wa.me/19565091964`, correo de contacto,
-      automatización solo por Messenger sin robot ni notificaciones por
-      WhatsApp, ausencia de promesa de correo automático real (Resend en
-      modo prueba, sin clave ni dominio verificado), foto de la doctora solo
-      afirmada con página publicada y verificada y foto visible —con
-      quitar explícito (`settings.site.doctorPhotoUrl` en `''`/`null`) se
-      muestran **iniciales**, sin resucitar la foto demo ni
-      `doctors.photo_url`, y no se afirma la foto— (sin inventar cédula ni
-      formación), pregunta médica y emergencia.
+      sistema, horario ocupado sin nombres de pacientes, cancelación,
+      reagenda, pago, cédula confirmada, teléfono/WhatsApp visible
+      956 509 1964 con enlaces `tel:+19565091964` y
+      `https://wa.me/19565091964`, correo de contacto, automatización
+      solo por Messenger sin robot ni notificaciones por WhatsApp,
+      confirmación/recordatorios por correo y Messenger en la prueba
+      controlada, foto de la doctora —con quitar explícito
+      (`settings.site.doctorPhotoUrl` en `''`/`null`) se muestran
+      **iniciales**, sin resucitar la foto ni `doctors.photo_url`—
+      (sin inventar formación), pregunta médica y emergencia.
