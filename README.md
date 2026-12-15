@@ -3,7 +3,10 @@
 Plataforma propia de administración de consultorios (arranque: ginecología),
 pensada para comercializarse como SaaS multiconsultorio. Motor propio de
 reservaciones y automatizaciones: **sin Calendly, ManyChat, GoHighLevel,
-Make, Zapier ni n8n**. La **automatización es solo Messenger + Resend**:
+Make ni n8n**; Zapier solo como **puente Messenger autorizado el
+2026-12-14** (la secretaria, agenda y disponibilidad siguen siendo propias;
+ver `docs/CONECTAR-ZAPIER-MESSENGER.md`). La **automatización es solo
+Messenger + Resend**:
 Messenger es la única mensajería automatizada y Resend el adaptador de
 correo transaccional, hoy en **modo prueba / no configurado** (ver aviso
 de estado). El **correo y el teléfono del consultorio son solo datos de

@@ -2,8 +2,9 @@
 
 > Estado al 2026-12-07: **no conectado**. No hay proyecto de Google Cloud,
 > credenciales OAuth ni consentimiento de la doctora. El código del espejo
-> está listo y probado con mocks (122 pruebas del frente en verde:
-> `tests/qa-google-routes.test.ts` + `tests/integrations.test.ts`), pero
+> está listo y probado con mocks (pruebas del frente en verde:
+> `tests/qa-google-routes.test.ts` + `tests/integrations.test.ts` +
+> `tests/google-multi-calendar.test.ts`), pero
 > hasta completar esta guía la plataforma opera sola como fuente de verdad
 > y la ocupación real de Google **no** bloquea la disponibilidad.
 > Sin nombres de pacientes en esta guía.
@@ -12,46 +13,42 @@
 
 - La plataforma/D1 es la **fuente de verdad** de disponibilidad, citas y
   recordatorios. Google Calendar es solo un espejo opcional.
-- **Lectura:** freeBusy del calendario `primary` de la cuenta autorizada se
+- **Lectura:** freeBusy de TODOS los calendarios de bloqueo elegidos
+  en panel (`busy_calendar_ids`; sin elección, solo `primary`) se
   copia a `external_busy_slots` (solo inicio/fin, sin títulos ni nombres)
   y bloquea candidatos por empalme real de intervalos. Una cita de
   30 min + 10 de separación bloquea el candidato de 40 min que traslapa;
   no se ofrecen huecos parciales.
-- **Escritura:** las citas de la plataforma se copian a Google con datos
+- **Escritura:** las citas de la plataforma se copian a UN calendario
+  destino elegido en panel (`write_calendar_id`; sin elección,
+  `primary`) en Google con datos
   mínimos (servicio, horario, folio; nada clínico, sin nombre de la
   paciente), idempotente por `google_event_id` determinista. Cancelar
   borra el espejo; reagendar lo actualiza; tras update/delete se refrescan
   los bloqueos sin esperar al cron de 15 min.
-- **Limitación v1:** solo el calendario **`primary`** de la cuenta que
-  consiente. La cuenta del consultorio
+- **Multi-calendario:** la cuenta del consultorio
   (`ginecologiaintegralgto@gmail.com`) tiene dos calendarios con agenda
   (Dra.Blanca Carranza y GINECOLOGIA INTEGRAL, lun–vie 16:40–20:40).
-  Si la ocupación vive en un secundario que no es el `primary`, esos
-  bloqueos **no** se importan. Confirmarlo es el paso 0.
+  Tras conectar, en panel Sistema → Google Calendar → **Elegir
+  calendarios** se marcan todos los que bloquean y el destino de
+  copia. Si no se elige nada, manda `primary` (compatibilidad).
+  Si un calendario de bloqueo falla en freeBusy, no se toca ningún
+  bloqueo previo (fail-closed).
 - Eventos de todo el día marcados "libre" (transparente) no bloquean:
   vacaciones como all-day transparente no frenan reservas.
 - La disponibilidad se decide contra bloqueos cacheados (cron `*/15`,
   sync manual o refresco tras update/delete). Un evento creado en Google
   hace 5 minutos puede aún no bloquear. No es anti-choque absoluto.
 
-## Paso 0 — Confirmar cuál calendario es el `primary` (con la doctora)
+## Paso 0 — Saber en qué calendarios vive la ocupación (con la doctora)
 
-Antes de crear credenciales, con la sesión de
-`ginecologiaintegralgto@gmail.com` abierta:
-
-1. Google Calendar → ⚙ Configuración → **Configuración de otros
-   calendarios** (o "Configuración de mis calendarios").
-2. El calendario principal de la cuenta es el que lleva el correo de la
-   cuenta como ID y no se puede eliminar/compartir igual que los demás;
-   en "Integrar el calendario" su **ID de calendario** es el propio
-   correo. Los secundarios tienen ID tipo `...@group.calendar.google.com`.
-3. Verificar en la vista semanal **en cuál calendario viven las citas
-   reales** lun–vie 16:40–20:40 (color del evento → calendario dueño).
-4. Si la ocupación vive en el `primary`: seguir con esta guía.
-   Si vive en un secundario: **detenerse** — hace falta selector/
-   multi-calendario en freeBusy (scope extra
-   `calendar.calendarlist.readonly`, hoy no pedido) antes de prometer
-   que la agenda real bloquea. No conectar "a ver qué pasa".
+Antes de conectar, con la sesión de
+`ginecologiaintegralgto@gmail.com` abierta, verificar en la vista
+semanal en cuál(es) calendario(s) viven las citas reales lun–vie
+16:40–20:40 (color del evento → calendario dueño). Ya no es
+bloqueante que vivan en un secundario: tras conectar se marcan en
+**Elegir calendarios** todos los que deban bloquear (se pueden marcar
+ambos) y el destino donde se copian las citas de la plataforma.
 
 ## Paso 1 — Proyecto en Google Cloud (cuenta de Pandito, dueño del SaaS)
 
@@ -65,9 +62,13 @@ DeepSeek); la doctora solo consiente el acceso a su calendario.
    - Tipo de usuario: **Externo**.
    - Nombre de la app: `PANDITO MEDICAL AI`; correo de asistencia: el de
      Pandito; dominio de la app: el host desplegado (cuando exista).
-   - **Permisos (scopes): agregar solo estos dos** (sensibles):
+   - **Permisos (scopes): agregar solo estos tres** (sensibles):
      - `https://www.googleapis.com/auth/calendar.events`
      - `https://www.googleapis.com/auth/calendar.freebusy`
+     - `https://www.googleapis.com/auth/calendar.calendarlist.readonly`
+       (solo para listar calendarios y elegir bloqueo/destino; si una
+       conexión vieja no lo trae, el espejo sigue operando y el panel
+       pide reconectar únicamente para poder listar)
      Nunca `auth/calendar` (acceso total).
    - **Estado de publicación:** en modo *Prueba (Testing)* hay que
      agregar `ginecologiaintegralgto@gmail.com` como **usuario de
@@ -137,12 +138,17 @@ Si el redirect URI no coincide con el host, el panel lo dice
    ningún medio. Verificar que la cuenta que muestra Google sea la del
    consultorio antes de aceptar (no hay `login_hint`: consentir con otra
    cuenta conecta el `primary` de esa otra cuenta).
-3. Aceptar **todos** los permisos (eventos + ocupado/libre). Si desmarca
-   uno, la plataforma detecta los scopes concedidos, no guarda la
+3. Aceptar los permisos de eventos + ocupado/libre (sin esos no se
+   conecta). El de lista de calendarios es para elegir calendarios;
+   si lo desmarca, conecta igual pero no podrá listar hasta reconectar.
+   Si desmarca uno requerido, la plataforma detecta los scopes concedidos, no guarda la
    conexión y el panel regresa con `reason=missing_scopes`: reintentar
    aceptando todo.
 4. Al volver, el panel muestra **Conectado** y corre la primera
-   sincronización (backfill de citas futuras + freeBusy). Los tokens
+   sincronización (backfill de citas futuras + freeBusy). Enseguida:
+   **Elegir calendarios** → marcar todos los que tengan citas reales
+   (principal y/o GINECOLOGIA INTEGRAL) y el destino de copia →
+   Guardar (sincroniza bloqueos al guardar). Los tokens
    quedan cifrados en `google_calendar_connections.encrypted_tokens`;
    ninguna respuesta del panel los expone.
 
@@ -177,8 +183,8 @@ Sin pacientes reales hasta pasar esto:
 ## Qué necesita Pandito / la doctora para encenderlo
 
 1. **URL desplegada** del Worker (sin host no hay redirect URI real).
-2. **Confirmación del paso 0**: en cuál calendario vive la ocupación y
-   si es el `primary` de `ginecologiaintegralgto@gmail.com`.
+2. **Paso 0**: en cuál(es) calendario(s) vive la ocupación, para
+   marcarlos como bloqueo tras conectar.
 3. Crear el proyecto de Google Cloud a su nombre (paso 1) y cargar los
    4 secretos por flujo seguro (paso 2) — nunca pegar claves en el chat.
 4. Que la doctora consienta en la pantalla de Google (paso 3), con su

@@ -86,7 +86,8 @@ Cloudflare Worker (Hono, worker/index.ts) ── ASSETS: SPA estática (dist/)
 ```
 
 Un solo Worker (diseño en código, **sin desplegar** todavía, § Estado). Sin
-Calendly/ManyChat/GoHighLevel/Make/Zapier/n8n; Google nunca es el
+Calendly/ManyChat/GoHighLevel/Make/n8n (Zapier solo puente Messenger
+2026-12-14); Google nunca es el
 motor de reservas. **Toda regla de negocio vive en el Worker**: la UI no decide
 disponibilidad, precios ni permisos, solo pinta lo que la API devuelve.
 

@@ -46,6 +46,18 @@ META_APP_SECRET=
 META_VERIFY_TOKEN=
 META_PAGE_ID=
 
+# --- Puente Zapier <-> Messenger (autorizado 2026-12-14) ---
+# ZAPIER_BRIDGE_SECRET: secreto compartido largo (>=24, sin espacios) que
+# el Zap entrante manda en X-Pandito-Zapier-Secret y el Zap saliente filtra
+# en bridge_secret. ZAPIER_OUTBOUND_WEBHOOK_URL: URL Catch Hook del Zap
+# saliente (https://hooks.zapier.com/hooks/catch/...); es capacidad de
+# envío, tratarla como secreto. Ver docs/CONECTAR-ZAPIER-MESSENGER.md.
+ZAPIER_BRIDGE_SECRET=
+ZAPIER_OUTBOUND_WEBHOOK_URL=
+# MESSENGER_TEST_PSID: opcional; si se carga, Messenger solo procesa y
+# responde a ese PSID (prueba controlada). Quitarlo para abrir a pacientes.
+MESSENGER_TEST_PSID=
+
 # --- Resend (correo) ---
 # Cuenta abierta, sin clave cargada y sin dominio verificado.
 # RESEND_FROM_EMAIL requiere un dominio verificado en Resend antes de
@@ -64,3 +76,12 @@ GOOGLE_REDIRECT_URI=
 # Cargar SITE_KEY y SECRET_KEY juntos o ninguno; nunca solo uno.
 TURNSTILE_SITE_KEY=
 TURNSTILE_SECRET_KEY=
+
+# --- Setup único del primer superadmin real ---
+# ADMIN_SETUP_TOKEN: secreto temporal de 32+ caracteres aleatorios, solo
+# para crear la cuenta de dueño en /api/auth/setup-admin cuando aún no
+# existe ningún usuario real no-demo. Cargarlo como Worker Secret justo
+# antes de usarlo y BORRARLO en cuanto el setup termine; sin él (o con
+# un usuario real ya creado) la ruta responde 404 inerte. Nunca en URL,
+# chat ni GitHub. Ver docs/ADMIN-SETUP.md.
+ADMIN_SETUP_TOKEN=
