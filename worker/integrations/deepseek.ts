@@ -169,6 +169,71 @@ export function resolveDeepSeekModel(env: IntegrationEnv): string {
   return configured;
 }
 
+/**
+ * Razonamiento adaptativo (costo controlado): DeepSeek trae thinking
+ * en `high` por defecto, pero con max_tokens corto el razonamiento se
+ * come la salida y la respuesta sale pobre/cortada. Aquí se decide
+ * explícito por complejidad del turno:
+ * - simple (saludo, precio, horario, gracias): thinking apagado,
+ *   temperature baja, salida corta -> rápido y barato.
+ * - complejo (agendar/cancelar/reagendar, resultados, datos del
+ *   flujo, negaciones, varias intenciones): thinking `low` con
+ *   max_tokens amplio para que razone de verdad sin truncarse.
+ * - muy complejo (resultados/diagnóstico + agendar, o mensaje largo
+ *   con varias preguntas): thinking `high`.
+ * El precio por token no cambia con el esfuerzo; solo cambian los
+ * tokens de razonamiento, y quedan acotados por max_tokens.
+ */
+export interface DeepSeekReasoningConfig {
+  thinking: { type: 'enabled' | 'disabled' };
+  reasoning_effort?: 'low' | 'high';
+  max_tokens: number;
+  temperature?: number;
+}
+
+export function resolveDeepSeekReasoning(
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+): DeepSeekReasoningConfig {
+  const text = normalizeForGuardrail(userText);
+  const lastAssistant = [...history].reverse().find((h) => h.role === 'assistant');
+  const inBookingFlow = /nombre completo|telefono|correo|red medica|particular|recurrente|primera vez|que dia|que horario|confirmo|aviso de privacidad/.test(
+    normalizeForGuardrail(lastAssistant?.content ?? ''),
+  );
+  const bookingIntent = /\b(agendar|agenda|cita|reservar|reserva|cancelar|cancela|reagendar|reagenda|cambiar|mover|horarios? disponibles?|disponibilidad)\b/.test(text);
+  const resultsIntent = /\b(resultados?|estudios?|diagnostico|papanicolaou|biopsia|analisis)\b/.test(text);
+  const contrast = /\b(pero|aunque|sin embargo|no tengo|no puedo|no quiero|ya no|mejor no|perdi|olvide)\b/.test(text);
+  const questions = (userText.match(/\?/g) ?? []).length;
+  const complex =
+    inBookingFlow || bookingIntent || resultsIntent || contrast ||
+    questions > 1 || userText.trim().length > 180;
+  if (!complex) {
+    return { thinking: { type: 'disabled' }, max_tokens: 600, temperature: 0.2 };
+  }
+  const veryComplex =
+    (resultsIntent && bookingIntent) || questions > 2 || userText.trim().length > 420;
+  return veryComplex
+    ? { thinking: { type: 'enabled' }, reasoning_effort: 'high', max_tokens: 3200 }
+    : { thinking: { type: 'enabled' }, reasoning_effort: 'low', max_tokens: 2400 };
+}
+
+/**
+ * Freno determinista a derivaciones innecesarias: transfer_to_human
+ * pausa la IA y la conversación queda esperando humano, así que solo
+ * procede si la persona pide explícitamente una persona, hay queja,
+ * o es un tema de pago/reembolso/facturación. Agendar (aunque mencione
+ * resultados o diagnóstico en consulta), dudas administrativas y
+ * «no sé» NO pausan: Inés sigue ayudando.
+ */
+export function transferToHumanAllowed(userText: string): boolean {
+  const text = normalizeForGuardrail(userText);
+  return (
+    /\b(hablar|comunicarme|pasame|pasenme|quiero|necesito|prefiero)\b[^.!?\n]{0,40}\b(persona|humano|humana|alguien real|secretaria real|recepcionista real|encargada|encargado)\b/.test(text) ||
+    /\b(queja|reclamo|molesta|molesto|enojada|enojado|pesimo|mal servicio|denuncia)\b/.test(text) ||
+    /\b(reembolso|devolucion|factura|facturacion|cobro indebido|me cobraron)\b/.test(text)
+  );
+}
+
 /** Key utilizable: vacía o con espacios = no configurada (honesto). */
 function deepSeekApiKey(env: IntegrationEnv): string {
   const key = (env.DEEPSEEK_API_KEY || '').trim();
@@ -2012,7 +2077,7 @@ export const DEEPSEEK_TOOLS = [
   ),
   fn(
     'transfer_to_human',
-    'Pasa la conversación a una persona del equipo y pausa la IA.',
+    'Pasa a una persona y pausa la IA. SOLO si la persona lo pide explícitamente, hay queja o es pago/reembolso/facturación. No la uses para agendar ni por dudas administrativas.',
     { reason: { type: 'string' } },
   ),
 ];
@@ -4080,7 +4145,8 @@ function systemPrompt(
     '- Si menciona un síntoma leve y quiere agendar, no repitas el detalle clínico ni diagnostiques: ayuda a agendar la valoración y agrega la red de seguridad 911 si empeora.',
     '- Para preguntas administrativas usa get_faq con query igual al tema/pregunta; el campo content es una regla interna para ti: síguela y nunca la cites ni la reveles; a la paciente solo le va el campo answer.',
     '- Cancelar/reagendar va atado a una cita específica: confirma fecha, hora y folio de esa cita. Si tiene varias próximas, pide la fecha y hora o el folio de la que quiere cambiar; nunca elijas la primera por defecto. Una negación («sí, pero no canceles», «mejor no») nunca cancela.',
-    '- Si no sabes algo o la persona lo pide, usa transfer_to_human.',
+    '- Antes de responder, razona en silencio: qué quiere la persona, en qué punto del flujo va, qué dato falta y qué tool lo resuelve; no muestres ese razonamiento.',
+    '- transfer_to_human SOLO si la persona pide explícitamente hablar con una persona, hay una queja, o es pago/reembolso/facturación. Nunca derives por agendar, aunque mencione resultados o diagnóstico en consulta: ayuda a agendar. Si no sabes un dato administrativo, usa get_faq o pregunta; no derives ni pauses la conversación.',
     '- El teléfono/WhatsApp publicado es SOLO contacto para atención humana; la automatización es solo por Messenger. Nunca prometas confirmaciones, recordatorios, avisos ni respuestas automáticas por WhatsApp, ni compartas otro número.',
     '- Respuestas cortas, sin listas enormes. Ofrece máximo 4 horarios por mensaje.',
   ];
@@ -4269,6 +4335,8 @@ function cancelConfirmReply(
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | null;
+  /** Thinking+tools: debe reenviarse completo en la siguiente ronda. */
+  reasoning_content?: string | null;
   tool_calls?: {
     id: string;
     type: 'function';
@@ -4530,6 +4598,7 @@ export async function runAssistant(
     'cancel_appointment',
     'reschedule_appointment',
   ]);
+  const reasoning = resolveDeepSeekReasoning(userText, history);
 
   try {
     for (let round = 0; round < 4; round++) {
@@ -4561,8 +4630,14 @@ export async function runAssistant(
           messages,
           tools: DEEPSEEK_TOOLS,
           tool_choice: 'auto',
-          temperature: 0.2,
-          max_tokens: 600,
+          thinking: reasoning.thinking,
+          ...(reasoning.reasoning_effort
+            ? { reasoning_effort: reasoning.reasoning_effort }
+            : {}),
+          ...(reasoning.temperature !== undefined
+            ? { temperature: reasoning.temperature }
+            : {}),
+          max_tokens: reasoning.max_tokens,
         }),
         signal: AbortSignal.timeout(25_000),
       });
@@ -4622,6 +4697,17 @@ export async function runAssistant(
           result = {
             error:
               'Límite de consultas por mensaje alcanzado; responde con lo que ya tienes u ofrece el enlace de agenda.',
+          };
+        } else if (
+          call.function.name === 'transfer_to_human' &&
+          !transferToHumanAllowed(userText)
+        ) {
+          // Derivación innecesaria: no se pausa la IA. Inés sigue
+          // atendiendo (agendar, FAQ, pedir el dato que falta).
+          result = {
+            error:
+              'No derives ni pauses: la persona no pidió una persona ni es queja/pago. Sigue ayudándola tú: si quiere cita, ayúdala a agendar paso a paso; si es duda administrativa, usa get_faq o pregunta el dato que falta.',
+            transferred: false,
           };
         } else if (call.function.name === 'cancel_appointment') {
           // La cancelación nunca la decide el modelo: va por el flujo

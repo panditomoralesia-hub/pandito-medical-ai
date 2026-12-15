@@ -40,6 +40,8 @@ import {
   isDeepSeekConfigured,
   offerFallbackMessage,
   resolveDeepSeekModel,
+  resolveDeepSeekReasoning,
+  transferToHumanAllowed,
   runAssistant,
   sanitizeTextForDeepSeek,
   toolResultForAi,
@@ -140,7 +142,10 @@ interface CapturedBody {
   messages: { role: string; content: string | null }[];
   tools: { function: { name: string } }[];
   tool_choice: string;
-  temperature: number;
+  temperature?: number;
+  thinking?: { type: string };
+  reasoning_effort?: string;
+  max_tokens?: number;
 }
 
 /** DeepSeek falso: devuelve las respuestas en orden y captura lo enviado. */
@@ -272,6 +277,7 @@ describe('DeepSeek runtime: system prompt', () => {
     expect(prompt).toMatch(/transfer_to_human/);
     expect(body.tool_choice).toBe('auto');
     expect(body.temperature).toBeLessThanOrEqual(0.3);
+    expect(body.thinking).toEqual({ type: 'disabled' });
     expect(body.tools.map((t) => t.function.name)).toEqual(TOOL_NAMES);
   });
 
@@ -1212,10 +1218,47 @@ describe('Tools de la recepcionista', () => {
     const result = await runAssistant(
       env({ DB: db, DEEPSEEK_API_KEY: 'clave-falsa-de-prueba' }),
       { ...CTX, conversationId: 'conv-1' },
-      'Perdí mis resultados y quiero que me ayuden',
+      'Quiero hablar con una persona, por favor',
     );
     expect(result.transferredToHuman).toBe(true);
     expect(result.reply).toContain('una persona');
+  });
+
+  it('razonamiento adaptativo: simple sin thinking, agendar con thinking low y salida amplia', () => {
+    expect(resolveDeepSeekReasoning('Hola, ¿cuánto cuesta?')).toEqual({
+      thinking: { type: 'disabled' }, max_tokens: 600, temperature: 0.2,
+    });
+    const booking = resolveDeepSeekReasoning('Quiero agendar una cita el viernes');
+    expect(booking.thinking).toEqual({ type: 'enabled' });
+    expect(booking.reasoning_effort).toBe('low');
+    expect(booking.max_tokens).toBeGreaterThanOrEqual(2000);
+    expect(booking.temperature).toBeUndefined();
+    const hard = resolveDeepSeekReasoning('Perdí mis resultados y quiero agendar cita para el diagnóstico');
+    expect(hard.reasoning_effort).toBe('high');
+  });
+
+  it('transferencia innecesaria no pausa: resultados + agendar sigue con Inés', async () => {
+    expect(transferToHumanAllowed('Perdí mis resultados y quiero agendar cita')).toBe(false);
+    expect(transferToHumanAllowed('Quiero hablar con una persona')).toBe(true);
+    const { db, calls } = stubDb(() => ({}));
+    mockDeepSeek([
+      {
+        role: 'assistant', content: null,
+        tool_calls: [{
+          id: 'call-transfer', type: 'function',
+          function: { name: 'transfer_to_human', arguments: '{"reason":"resultados"}' },
+        }],
+      },
+      { role: 'assistant', content: 'Claro 😊 Yo le ayudo a agendar su cita. ¿Me deja su nombre completo?' },
+    ]);
+    const result = await runAssistant(
+      env({ DB: db, DEEPSEEK_API_KEY: 'clave-falsa-de-prueba' }),
+      { ...CTX, conversationId: 'conv-1' },
+      'Perdí mis resultados y quiero agendar cita con la doctora',
+    );
+    expect(result.transferredToHuman).toBeFalsy();
+    expect(result.reply).toContain('nombre completo');
+    expect(calls.some((c) => /ai_paused = 1/.test(c.sql))).toBe(false);
   });
 });
 

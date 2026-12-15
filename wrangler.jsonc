@@ -31,7 +31,8 @@
     // de registros vencidos, sin purgar nada. Cambiar a "true" es la
     // activación de la purga real y exige autorización expresa de
     // Pandito tras revisión legal (docs/RETENCION-ARCO.md).
-    "RETENTION_PURGE_ENABLED": "false"
+    "RETENTION_PURGE_ENABLED": "false",
+    "DEEPSEEK_MODEL": "deepseek-flash"
   },
   // run_worker_first: la API siempre pasa por el Worker (nunca la
   // sirve un asset estático) y también la cáscara (/, index, manifest,
