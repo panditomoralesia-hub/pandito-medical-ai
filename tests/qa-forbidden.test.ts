@@ -180,7 +180,13 @@ describe('QA servicios prohibidos', () => {
       // NAME_DOMAIN_WORDS en deepseek.ts: misma idea (palabra de dominio
       // prohibida como nombre en guardrails), solo esa línea exacta.
       || (file === 'worker/integrations/deepseek.ts'
-        && line.trim() === "'telefono', 'correo', 'celular', 'whatsapp', 'messenger', 'nombre',");
+        && line.trim() === "'telefono', 'correo', 'celular', 'whatsapp', 'messenger', 'nombre',")
+      // Dato de contacto de la paciente («teléfono de WhatsApp o
+      // móvil», decisión de Pandito 2026-12-15): se pide el número,
+      // no se atiende ni se avisa por WhatsApp. Solo esa frase exacta
+      // en deepseek.ts; patrones prohibidos siguen aplicando.
+      || (file === 'worker/integrations/deepseek.ts'
+        && line.toLowerCase().includes('teléfono de whatsapp o móvil'));
     for (const f of codeFiles) {
       readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
         // Comentarios de exclusión no son uso funcional: p. ej.

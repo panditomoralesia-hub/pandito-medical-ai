@@ -375,7 +375,7 @@ del SaaS) y `DEEPSEEK_API_KEY` cargada como secreto cifrado del Worker
 secretaria personal de la Dra. Blanca Carranza**, solo tras el candado de
 prueba controlada: atiende normal esa conversación, ofrece primero el
 chequeo de $1,200 MXN permanente y antes de confirmar pide uno por uno
-**nombre completo, teléfono y correo**, los tres obligatorios en servidor.
+**nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez** (correo solo si tiene; los demás obligatorios en servidor), y al confirmar avisa los requisitos del estudio ordenados con emojis.
 En demo/contradicción, `runAssistant` devuelve el fallback seguro como
 `test_logged` antes de cualquier `fetch`; sin clave utilizable devuelve
 `not_configured`, también sin llamar. La llamada real exige además

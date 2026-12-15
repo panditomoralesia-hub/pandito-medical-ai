@@ -175,17 +175,20 @@ function assertBookingInputBasics(input: {
 }
 
 /**
- * Correo de paciente OBLIGATORIO al reservar (decisión de Pandito):
- * siempre, también si el canal de avisos es solo Messenger. Sin correo
- * válido no nace cita ni paciente: es la identidad de la ficha y el
- * respaldo de confirmación/recordatorios si Messenger no está
- * vinculado. La lista de espera conserva su regla (correo solo si el
- * canal lo incluye; solo-teléfono sigue válido ahí).
+ * Correo de paciente: obligatorio solo si el canal de avisos lo
+ * incluye (email/both). Por Messenger Inés lo pide «si tiene»
+ * (decisión de Pandito 2026-12-15): sin correo la cita nace con
+ * avisos solo por Messenger. La reserva web sigue exigiéndolo en
+ * su validación (zod) antes de llegar aquí.
  */
 function assertPatientEmailRequired(input: {
   patient?: { email?: unknown } | null;
+  notifyChannel?: unknown;
 }): void {
-  if (!cleanEmail(input.patient?.email as string | undefined)) {
+  if (
+    input.notifyChannel !== 'messenger' &&
+    !cleanEmail(input.patient?.email as string | undefined)
+  ) {
     throw new BookingError(
       400,
       'email_required',

@@ -21,7 +21,7 @@ https://app.recepcionmedica.com (`APP_ENV=production`, `DEMO_MODE=false`,
 `MESSENGER_TEST_PSID` y **ninguna paciente real entra** hasta cerrar
 `docs/CHECKLIST-PRODUCCION.md` y que Pandito autorice quitar el candado.
 Secretaria **Inés Carranza, secretaria personal de la Dra. Blanca
-Carranza** (nombre completo, teléfono y correo obligatorios antes de
+Carranza** (nombre completo, teléfono WhatsApp/móvil, correo si tiene, RED MEDICA o particular y recurrente o primera vez antes de
 confirmar), Messenger vía **puente Zapier** solo para Ginecologia Integral
 Gto (app de Meta en revisión), **Resend activo** (dominio
 `citas.recepcionmedica.com` verificado, remitente
@@ -62,8 +62,7 @@ corrida sobre el árbol congelado (`npm test`, `npm run build`,
 Messenger opera vía **puente Zapier** solo para Ginecologia Integral Gto y
 tras el candado `MESSENGER_TEST_PSID`; la app de Meta sigue en revisión y
 el webhook directo es legado. La secretaria es **Inés Carranza,
-secretaria personal de la Dra. Blanca Carranza**: nombre completo,
-teléfono y correo obligatorios antes de confirmar. **Resend activo** y
+secretaria personal de la Dra. Blanca Carranza**: nombre completo, teléfono WhatsApp/móvil, correo si tiene, RED MEDICA o particular y recurrente o primera vez antes de confirmar, y requisitos del estudio al confirmar. **Resend activo** y
 **Google Calendar conectado** (bloquean «Dra.Blanca Carranza» y
 «GINECOLOGIA INTEGRAL»). **Freno demo:** en demo explícita o contradicción
 hay **cero salidas externas de Messenger, Resend, DeepSeek y Google**

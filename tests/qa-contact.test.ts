@@ -271,7 +271,8 @@ describe('QA contacto: correo y teléfono confirmados en seed y settings', () =>
     // nombre/teléfono/correo obligatorios para confirmar.
     expect(note).toMatch(/avisos@citas\.recepcionmedica\.com \(Resend activo\)/);
     expect(note).toMatch(/confirmación y recordatorios 24 h y 2 h por correo y Messenger/);
-    expect(note).toMatch(/Nombre completo, teléfono y correo son obligatorios/);
+    expect(note).toMatch(/RED MEDICA o particular/);
+    expect(note).toMatch(/correo electrónico si tiene/);
     expect(note).not.toMatch(/sin clave|no se promete/);
     const pending = site.pendingConfirmation as string[];
     expect(pending).not.toContain('teléfono');
@@ -315,7 +316,8 @@ describe('QA contacto: correo y teléfono confirmados en seed y settings', () =>
     expect(kb).toMatch(/sin WhatsApp Cloud API/);
     expect(kb).toMatch(/no remitente automático/);
     expect(kb).toMatch(/Resend activo: confirmación y recordatorios 24 h\/2 h por correo y Messenger/);
-    expect(kb).toMatch(/Nombre completo, teléfono y correo obligatorios/);
+    expect(kb).toMatch(/RED MEDICA o particular/);
+    expect(kb).toMatch(/No venir menstruando/);
     expect(kb).not.toMatch(/Todavía no tengo confirmado un teléfono/);
     expectOnlyAuthorizedPhones('seed KB contacto', kb);
     // Reglas del asistente (ai-settings): correo y teléfono compartibles,
@@ -641,7 +643,7 @@ describe('QA contacto: correo confirmado en docs, teléfono confirmado o pendien
     ] as const) {
       expect(doc, `${name}: producción privada con candado`).toMatch(/producción privada con candado/i);
       expect(doc, `${name}: Inés Carranza secretaria`).toMatch(/Inés Carranza, secretaria personal de la Dra\. Blanca Carranza/);
-      expect(doc, `${name}: datos obligatorios`).toMatch(/nombre completo, teléfono y correo/);
+      expect(doc, `${name}: datos obligatorios`).toMatch(/RED MEDICA/);
       expect(doc, `${name}: puente Zapier`).toMatch(/puente Zapier/);
       expect(doc, `${name}: Resend activo`).toMatch(/Resend activo/);
       expect(doc, `${name}: dominio verificado`).toMatch(/citas\.recepcionmedica\.com`?[^.]{0,40}verificado/);

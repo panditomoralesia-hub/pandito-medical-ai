@@ -1342,16 +1342,17 @@ describe('cierre booking: identidad, waitlist y disponibilidad por clínica', ()
     expect(db.batchStatements).toEqual([]);
   });
 
-  it('crear cita: correo obligatorio SIEMPRE, también canal Messenger', async () => {
-    // Decisión de Pandito: sin correo válido no se agenda, aunque los
-    // avisos vayan solo por Messenger. Frena antes de tocar la DB.
+  it('crear cita: correo obligatorio si el canal lo incluye; Messenger solo sin correo sí', async () => {
+    // Decisión de Pandito 2026-12-15: correo «si tiene». Canal
+    // email/both sin correo válido no agenda; Messenger solo sí
+    // (la web sigue exigiéndolo en su validación).
     for (const patient of [
       { fullName: 'Ana Nueva', phone: '4771112233' },
       { fullName: 'Ana Nueva', phone: '4771112233', email: '' },
       { fullName: 'Ana Nueva', phone: '4771112233', email: 'ana@' },
       { fullName: 'Ana Nueva', phone: '4771112233', email: 'ana@ejemplo' },
     ]) {
-      for (const notifyChannel of ['messenger', 'email', 'both'] as const) {
+      for (const notifyChannel of ['email', 'both'] as const) {
         const db = new FakeDb();
         await expect(
           createAppointment(

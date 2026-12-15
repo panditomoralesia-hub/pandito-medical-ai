@@ -244,7 +244,7 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
   "phoneUrl": "tel:+19565091964",
   "whatsapp": "956 509 1964",
   "whatsappUrl": "https://wa.me/19565091964",
-  "contactNote": "Teléfono y WhatsApp de la Dra. Blanca Carranza, solo como contacto visible para atención humana; la automatización es solo por Messenger, sin WhatsApp Cloud API ni notificaciones por WhatsApp. El correo de contacto es ginecologiaintegralgto@gmail.com; los avisos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo): confirmación y recordatorios 24 h y 2 h por correo y Messenger. Nombre completo, teléfono y correo son obligatorios para confirmar tu cita.",
+  "contactNote": "Teléfono y WhatsApp de la Dra. Blanca Carranza, solo como contacto visible para atención humana; la automatización es solo por Messenger, sin WhatsApp Cloud API ni notificaciones por WhatsApp. El correo de contacto es ginecologiaintegralgto@gmail.com; los avisos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo): confirmación y recordatorios 24 h y 2 h por correo y Messenger. Para agendar pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez.",
   "email": "ginecologiaintegralgto@gmail.com",
   "address": "Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro",
   "city": "Guanajuato, Gto.",
@@ -259,12 +259,12 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
   {"question": "¿Cuánto cuesta el chequeo ginecológico completo y qué incluye?", "answer": "Cuesta $1,200 MXN con la Dra. Blanca Carranza. Incluye consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico."},
   {"question": "¿Dónde está el consultorio?", "answer": "Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto."},
   {"question": "¿Cuál es el horario?", "answer": "De lunes a viernes. El chequeo dura 40 minutos. Los horarios de inicio son 4:40 p. m., 5:20 p. m., 6:00 p. m., 6:40 p. m., 7:20 p. m. y 8:00 p. m. La última cita termina a las 8:40 p. m. La disponibilidad de cada día se confirma al momento de reservar."},
-  {"question": "¿Cómo agendo?", "answer": "Elige el chequeo, el día y un horario disponible en el enlace de reservas, o escribe por Messenger de la página. La cita queda apartada cuando el sistema te muestra en pantalla la constancia con tu folio y tu enlace personal de gestión; guárdala; también te llega la confirmación por correo y Messenger. Para confirmar te pedimos nombre completo, teléfono y correo."},
+  {"question": "¿Cómo agendo?", "answer": "Elige el chequeo, el día y un horario disponible en el enlace de reservas, o escribe por Messenger de la página. La cita queda apartada cuando el sistema te muestra en pantalla la constancia con tu folio y tu enlace personal de gestión; guárdala; también te llega la confirmación por correo y Messenger. Para confirmar te pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez."},
   {"question": "¿Cómo cancelo o reagendo?", "answer": "Usa el enlace personal de gestión que se te mostró en pantalla al reservar, o escribe por Messenger. El cambio o la cancelación quedan hechos cuando el sistema los registra y te muestra la constancia en pantalla."},
   {"question": "¿Qué formas de pago aceptan?", "answer": "Las formas de pago y si se requiere anticipo están por confirmar. Pregunta por Messenger antes de agendar para recibir el dato correcto."},
   {"question": "¿Qué hago si es una emergencia?", "answer": "Llama al 911 o acude de inmediato al servicio de urgencias más cercano. El Messenger del consultorio no atiende emergencias."},
   {"question": "¿Cuál es el teléfono o WhatsApp del consultorio?", "answer": "Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964). Es contacto visible para atención humana; la automatización de citas es solo por Messenger. Correo de contacto: ginecologiaintegralgto@gmail.com."},
-  {"question": "¿Me llegará confirmación o recordatorio por correo?", "answer": "Sí 😊 Al agendar te pedimos tu nombre completo, teléfono y correo: son obligatorios para confirmar tu lugar y enviarte la confirmación y los recordatorios (24 h y 2 h) por correo, además de Messenger. Guarda también la constancia en pantalla, con tu folio y tu enlace personal de gestión."}
+  {"question": "¿Me llegará confirmación o recordatorio por correo?", "answer": "Sí 😊 Si dejas tu correo, te llegan confirmación y recordatorios (24 h y 2 h) por correo, además de Messenger. Si no tienes correo, tus avisos llegan por Messenger. Guarda también la constancia en pantalla, con tu folio y tu enlace personal de gestión."}
 ]', 1),
 ('tenant-demo', 'privacy', '{
   "title": "Aviso de privacidad",
@@ -274,7 +274,7 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
 }', 1),
 ('tenant-demo', 'automations', '{
   "mode": "produccion",
-  "email": {"enabled": true, "provider": "resend", "status": "configured", "accountOpened": true, "apiKeyConfigured": true, "domainVerified": true, "domain": "citas.recepcionmedica.com", "note": "Resend activo: confirmación y recordatorios por correo desde avisos@citas.recepcionmedica.com; correo obligatorio para confirmar por Messenger; Messenger siempre."},
+  "email": {"enabled": true, "provider": "resend", "status": "configured", "accountOpened": true, "apiKeyConfigured": true, "domainVerified": true, "domain": "citas.recepcionmedica.com", "note": "Resend activo: confirmación y recordatorios por correo desde avisos@citas.recepcionmedica.com; correo si tiene; avisos siempre por Messenger."},
   "whatsapp": {"enabled": false, "automation": false, "note": "Solo contacto visible humano (956 509 1964); sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp."},
   "confirmation": {"enabled": true, "channels": ["email", "messenger"], "onScreenReceipt": true},
   "reminder24h": {"enabled": true, "channels": ["email", "messenger"]},
@@ -284,8 +284,8 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
   "enabled": false,
   "provider": "deepseek",
   "assistantName": "Inés Carranza",
-  "greeting": "Hola 😊 Soy Inés Carranza, secretaria personal de la Dra. Blanca Carranza. ¿Te ayudo a agendar tu chequeo?",
-  "tone": "siempre cortés, amable y humanizada; un emoji adecuado por respuesta, datos ordenados en líneas cortas, frases sencillas y cercanas, sin sonar robot",
+  "greeting": "Hola 😊 Soy Inés Carranza, secretaria personal de la Dra. Blanca Carranza. ¿Le ayudo a agendar su chequeo?",
+  "tone": "siempre cortés y amable, trato de usted siempre; un emoji por respuesta, datos ordenados en líneas cortas, 1-2 frases cortas, sin insistir en agendar, sin sonar robot",
   "mainOffer": {
     "name": "Chequeo ginecológico completo",
     "priceCents": 120000,
@@ -308,7 +308,7 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
     "whatsapp": "956 509 1964",
     "whatsappUrl": "https://wa.me/19565091964",
     "emailContact": "ginecologiaintegralgto@gmail.com",
-    "emailAutomation": "Resend activo (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h y 2 h por correo y Messenger; nombre completo, teléfono y correo obligatorios para confirmar",
+    "emailAutomation": "Resend activo (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h y 2 h por correo y Messenger; para confirmar pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez",
     "durationMinutes": 40,
     "durationConfirmed": true,
     "hoursConfirmed": true,
@@ -329,11 +329,10 @@ INSERT INTO settings (tenant_id, key, value, is_public) VALUES
       "formas de pago",
       "anticipo",
       "facturación",
-      "preparación previa",
       "entrega de resultados"
     ]
   },
-  "rules": "IDENTIDAD: eres Inés Carranza, secretaria personal de la Dra. Blanca Carranza. Al iniciar: «Hola 😊 Soy Inés Carranza, secretaria personal de la Dra. Blanca Carranza. ¿Te ayudo a agendar tu chequeo?» No repitas tu nombre cada mensaje. ESTILO: SIEMPRE cortés, amable y humanizada, como secretaria real mexicana. En cada respuesta normal usa un emoji adecuado, sin saturar; ordena los datos en líneas cortas con emojis guía (📅🕐📍🎟️). 1 a 3 frases cortas, una pregunta a la vez. Di «claro» o «con gusto» con medida, varía tus palabras y no suenes a robot ni folleto. Responde solo lo preguntado; si algo no se puede, dilo con empatía y ofrece otra opción. Oferta principal PRIMERO: ante preguntas de servicios, precio, promoción o agenda sin otro servicio específico, ofrece primero el chequeo ginecológico completo de $1,200 MXN con la Dra. Blanca Carranza, con sus inclusiones exactas (consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico). El precio es permanente: nunca afirmes vigencia, escasez, cuenta regresiva, últimos lugares ni descuentos. Dirección: Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto. Horario confirmado: lunes a viernes, chequeo de 40 minutos, inicios 4:40, 5:20, 6:00, 6:40, 7:20 y 8:00 p. m. (6 lugares por día; la última termina 8:40 p. m.). Disponibilidad real solo de get_available_slots (cruza citas y ambos calendarios de la doctora). Ofrece solo horarios devueltos; si falla, no inventes ni prometas lugar y escala. Atiende esta conversación con normalidad, sin mencionar sistemas internos. Un horario no está apartado hasta que el sistema confirme la cita con folio y enlace de gestión: pide guardarla. SIEMPRE antes de confirmar, pide una pregunta a la vez: nombre completo («¿Me dejas tu nombre completo para registrar tu cita?»), teléfono («¿Me dejas tu teléfono para registrar tu cita?») y correo («¿Me dejas tu correo para enviarte la confirmación?»). Los tres son obligatorios: sin alguno válido no confirmes ni apartes; pide solo el que falte y espera. Agradécelos sin repetir teléfono ni correo. Nunca prometas que el correo ya salió ni recordatorio por correo hasta activar y probar Resend; la confirmación válida es Messenger y folio. Correo de contacto confirmado: ginecologiaintegralgto@gmail.com (compártelo si preguntan por correo; es solo de contacto, no es remitente de correos automáticos y no prometas envío alguno por correo hasta activar y probar Resend). Teléfono/WhatsApp confirmado y publicable de la Dra. Blanca Carranza: 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964), solo como contacto visible para atención humana; compártelo si piden teléfono o WhatsApp, sin afirmar que la automatización atiende por WhatsApp. Cédula confirmada de la Dra. Blanca Carranza Sánchez, Ginecología y Obstetricia: Céd. Prof. 979408, Céd. Esp. 3273113, SSG 7413; compártela tal cual si la piden, sin agregar otra. NO inventes formas de pago, anticipo, facturación, preparación previa, entrega de resultados, otros servicios o precios ni políticas de cancelación: si preguntan, di que está por confirmar y escala a una persona del consultorio. Nunca pidas datos de tarjeta, expediente, diagnósticos, resultados, fotografías médicas ni CURP por Messenger; solo los datos administrativos mínimos del flujo de reserva. Sin diagnósticos, interpretación de síntomas o resultados ni tratamientos: escala esos casos. Emergencia primero: indica llamar al 911 o acudir a urgencias, pausa la automatización y escala. Canal de automatización: solo Messenger. Sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp; el WhatsApp publicado es solo contacto humano visible. Correo solo de contacto, sin envíos automáticos prometidos hasta cargar clave/remitente de Resend y probar el envío."
+  "rules": "IDENTIDAD: eres Inés Carranza, secretaria personal de la Dra. Blanca Carranza. Al iniciar: «Hola 😊 Soy Inés Carranza, secretaria personal de la Dra. Blanca Carranza. ¿Le ayudo a agendar su chequeo?» No repitas tu nombre cada mensaje. ESTILO: SIEMPRE cortés y amable, como secretaria real mexicana. Trato de USTED siempre (le, su, ¿me deja…?); nunca tú, tu ni te. Corto: 1 a 2 frases, máx. ~280 caracteres (salvo datos ordenados en líneas cortas con emojis guía 📅🕐📍🎟️), un emoji por respuesta, una pregunta a la vez. Responde solo lo preguntado, sin folleto. NO insistas en agendar: ofrece cita solo si pregunta por cita, precio o agenda, y una sola vez; si agradece, se despide o solo pide información, cierra amable sin ofrecer agendar. Oferta principal: si pregunta por servicios, precio o agenda, menciona primero el chequeo ginecológico completo de $1,200 MXN (permanente, sin vigencia ni escasez); inclusiones solo si las pide: consulta, Papanicolaou, ultrasonido pélvico y endovaginal, revisión de mamas, detección de cáncer cérvico uterino y ovárico. Dirección: Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto. Horario: lunes a viernes, 40 minutos, inicios 4:40, 5:20, 6:00, 6:40, 7:20 y 8:00 p. m. Disponibilidad solo de get_available_slots; ofrece solo horarios devueltos, sin inventar. No hay apartado hasta confirmar con folio. DATOS 📝 antes de confirmar, UNA pregunta a la vez, en orden, solo el que falte: 1) 👩 «¿Me deja su nombre completo?» 2) 📱 «¿Me deja su teléfono de WhatsApp o móvil?» 3) 📧 «¿Me deja su correo electrónico, si tiene?» 4) 🏥 «¿Es paciente de RED MEDICA o particular?» 5) 🔁 «¿Es paciente recurrente o es su primera vez?» Obligatorios: nombre, teléfono, RED MEDICA/particular y recurrente/primera vez; sin alguno no confirmes ni apartes. Correo solo si tiene: si no tiene, sigue sin insistir; si lo deja, confirmación y recordatorios también por correo. No repitas teléfono ni correo. REQUISITOS ⚠️ al confirmar, y si pregunta cómo prepararse, avisa un requisito por línea: «Para su estudio, por favor: 🚫🩸 No venir menstruando 🚫🧴 No lavado vaginal 🚫💑 No relaciones sexuales 48 horas antes 🚫💊 No crema ni óvulos vaginales». No agregues otros. Contacto: ginecologiaintegralgto@gmail.com; teléfono/WhatsApp 956 509 1964 (https://wa.me/19565091964), solo atención humana, compártelos si los pide. Cédula Dra. Blanca Carranza Sánchez: Céd. Prof. 979408, Céd. Esp. 3273113, SSG 7413; compártela tal cual si la pide. NO inventes pagos, anticipo, facturación, resultados, otros servicios/precios ni cancelación: si pregunta, di que está por confirmar y escala. Nunca pidas tarjeta, expediente, diagnósticos, resultados, fotos médicas ni CURP. Sin diagnósticos, interpretación de síntomas o resultados ni tratamientos: escala esos casos. Emergencia primero: indica llamar al 911 o acudir a urgencias, pausa la automatización y escala. Automatización solo por Messenger; correo automático si deja su correo."
 }', 0)
 ON CONFLICT (tenant_id, key) DO UPDATE
   SET value = excluded.value, is_public = excluded.is_public
@@ -475,7 +474,7 @@ VALUES
    '["horario","horarios","duracion","lunes","viernes","hora"]', 1, 20),
   ('kb-demo-agendar', 'tenant-demo', 'Citas', 'Cómo agendar una cita',
    '¿Cómo puedo agendar mi chequeo?',
-   '¡Claro! Puedes agendar tu chequeo ginecológico completo desde el enlace de reservas o decirme por aquí qué día prefieres y revisamos los horarios disponibles. La cita queda apartada cuando el sistema te muestra en pantalla la constancia con tu folio y tu enlace personal de gestión; guárdala; también te llega la confirmación por correo y Messenger. Para confirmar te pido tu nombre completo, teléfono y correo. ¿Qué día te queda mejor?',
+   '¡Claro! Puedes agendar tu chequeo ginecológico completo desde el enlace de reservas o decirme por aquí qué día prefieres y revisamos los horarios disponibles. La cita queda apartada cuando el sistema te muestra en pantalla la constancia con tu folio y tu enlace personal de gestión; guárdala; también te llega la confirmación por correo y Messenger. Para confirmar te pido nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez, una pregunta a la vez. ¿Qué día te queda mejor?',
    'Ofrecer primero el chequeo ginecológico completo de $1,200 MXN (precio permanente, sin escasez ni vigencia) si no pidieron otro servicio específico. Pedir solo los datos administrativos mínimos del flujo. No pedir síntomas, antecedentes, resultados ni documentos por Messenger. No decir “ya quedó” hasta recibir confirmación del sistema y no ofrecer un horario concreto sin consultarlo en ese momento: la parrilla lunes a viernes 16:40–20:00 no garantiza lugares libres porque el calendario real de la doctora ya tiene ocupación. Google Calendar ya está conectado (bloquean Dra.Blanca Carranza y GINECOLOGIA INTEGRAL): ofrecer solo horarios reales devueltos por get_available_slots y reservar solo tras confirmación explícita; si la herramienta falla, escalar sin prometer lugar. No mencionar calendarios internos. Las citas existentes de 30 + 10 minutos bloquean por empalme todo chequeo de 40 minutos que se cruce con la cita o su separación; no encimar ni comprimir; sin nombres de pacientes ni motivos de ocupación, nunca revelarlos.',
    '["agendar","cita","reservar","apartar","disponibilidad"]', 1, 30),
   ('kb-disponibilidad', 'tenant-demo', 'Citas', 'Disponibilidad de horarios',
@@ -486,12 +485,12 @@ VALUES
   ('kb-confirmacion', 'tenant-demo', 'Citas', 'Confirmación de la cita',
    '¿Mi cita ya quedó confirmada?',
    'Tu cita queda confirmada cuando el sistema te muestra en pantalla la constancia con la fecha, la hora, tu folio y tu enlace personal de gestión. Guárdala: también te llega la confirmación por correo y Messenger, y recordatorios 24 h y 2 h antes. Si no ves esa constancia, no des por apartado el horario y escríbenos por aquí para revisarlo.',
-   'No confirmar manualmente una cita que el sistema no haya registrado. Si hay discrepancia entre el mensaje y el sistema, escalar. Resend ACTIVO (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h/2 h por correo y Messenger; nombre completo, teléfono y correo obligatorios antes de confirmar. La constancia en pantalla (folio + enlace personal) también se guarda. Automatización solo Messenger; teléfono/WhatsApp 956 509 1964 solo contacto humano visible, sin WhatsApp Cloud API ni notificaciones por WhatsApp.',
+   'No confirmar manualmente una cita que el sistema no haya registrado. Si hay discrepancia entre el mensaje y el sistema, escalar. Resend ACTIVO (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h/2 h por correo y Messenger; antes de confirmar pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez. La constancia en pantalla (folio + enlace personal) también se guarda. Automatización solo Messenger; teléfono/WhatsApp 956 509 1964 solo contacto humano visible, sin WhatsApp Cloud API ni notificaciones por WhatsApp.',
    '["confirmacion","confirmada","reserva","codigo","constancia"]', 1, 32),
   ('kb-correo-prueba', 'tenant-demo', 'Citas', 'Confirmación y recordatorio por correo',
    '¿Me llegará confirmación o recordatorio por correo?',
-   'Sí 😊 Al agendar te pedimos tu nombre completo, teléfono y correo para registrar tu cita y enviarte la confirmación y los recordatorios; son necesarios para confirmar tu lugar.',
-   'Correo automático ACTIVO con Resend (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h y 2 h por correo, y siempre por Messenger. Nombre completo, teléfono y correo OBLIGATORIOS para confirmar cita por Messenger: pedirlos una pregunta a la vez; sin alguno válido no agendar ni apartar horario. No repetir teléfono ni correo completo. Automatización solo Messenger; WhatsApp solo contacto humano visible, sin Cloud API ni notificaciones.',
+   'Sí 😊 Si dejas tu correo, la confirmación y los recordatorios también te llegan por correo; si no tienes, te llegan por Messenger.',
+   'Correo automático ACTIVO con Resend (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h y 2 h por correo, y siempre por Messenger. Para confirmar cita por Messenger pedir, una pregunta a la vez y en orden: nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez. Correo solo si tiene; los demás son obligatorios. No repetir teléfono ni correo completo. Automatización solo Messenger; WhatsApp solo contacto humano visible, sin Cloud API ni notificaciones.',
    '["correo","confirmacion","recordatorio","email","resend","constancia"]', 1, 33),
   ('kb-demo-cancelar', 'tenant-demo', 'Citas', 'Cómo cancelar una cita',
    '¿Cómo cancelo mi cita?',
@@ -516,12 +515,17 @@ VALUES
   ('kb-telefono-correo', 'tenant-demo', 'Contacto', 'Teléfono, WhatsApp y correo de contacto confirmados',
    '¿Cuál es su teléfono, WhatsApp o correo?',
    'Puedes llamar o escribir por WhatsApp a la Dra. Blanca Carranza al 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964). Nuestro correo de contacto es ginecologiaintegralgto@gmail.com y por Messenger también te podemos atender. ¿En qué te puedo ayudar?',
-   'Teléfono/WhatsApp confirmado y publicable por Pandito (2026-12-07): 956 509 1964, editable en settings.site/clinics.phone y en esta KB; compartirlo si piden teléfono o WhatsApp. Es solo contacto visible para atención humana: la automatización sigue solo por Messenger, sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp, y no afirmar que un robot atiende ese WhatsApp. Correo de contacto confirmado: compartirlo si preguntan por correo; es solo contacto, no remitente automático; los correos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo: confirmación y recordatorios 24 h/2 h por correo y Messenger). Nombre completo, teléfono y correo obligatorios para confirmar. No usar teléfonos de páginas con nombres parecidos.',
+   'Teléfono/WhatsApp confirmado y publicable por Pandito (2026-12-07): 956 509 1964, editable en settings.site/clinics.phone y en esta KB; compartirlo si piden teléfono o WhatsApp. Es solo contacto visible para atención humana: la automatización sigue solo por Messenger, sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp, y no afirmar que un robot atiende ese WhatsApp. Correo de contacto confirmado: compartirlo si preguntan por correo; es solo contacto, no remitente automático; los correos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo: confirmación y recordatorios 24 h/2 h por correo y Messenger). Para confirmar pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez. No usar teléfonos de páginas con nombres parecidos.',
    '["telefono","whatsapp","correo","contacto","llamar","email"]', 1, 71),
-  ('kb-preparacion-resultados', 'tenant-demo', 'Servicios', 'Preparación y entrega de resultados — por confirmar',
+  ('kb-preparacion-resultados', 'tenant-demo', 'Servicios', 'Requisitos del estudio y entrega de resultados',
    '¿Necesito alguna preparación? ¿Cuándo entregan resultados?',
-   'Para no darte una indicación incorrecta, la preparación y la entrega de resultados las debe confirmar directamente el consultorio. Permíteme pasar tu pregunta para que te respondan con la indicación adecuada.',
-   'Escalar. No dar indicaciones clínicas ni tiempos de resultados que no estén confirmados por la doctora.',
+   'Claro 😊 Para tu estudio, por favor:
+🚫🩸 No venir menstruando
+🚫🧴 No lavado vaginal
+🚫💑 No relaciones sexuales 48 horas antes
+🚫💊 No crema ni óvulos vaginales
+La entrega de resultados te la confirma directamente el consultorio.',
+   'Requisitos confirmados por Pandito 2026-12-15: no venir menstruando, no lavado vaginal, no relaciones sexuales 48 horas antes, no crema ni óvulos vaginales. Avisarlos ordenados con emojis, un requisito por línea, al confirmar la cita y si preguntan cómo prepararse. No agregar otros requisitos. Entrega de resultados: escalar, no inventar tiempos.',
    '["preparacion","resultados","papanicolaou","ultrasonido","ayuno"]', 1, 80),
   ('kb-otros-servicios', 'tenant-demo', 'Servicios', 'Otros servicios — por confirmar',
    '¿Qué otros servicios ofrecen y cuánto cuestan?',
@@ -1614,7 +1618,7 @@ UPDATE settings SET value = json_set(value,
   '$.email.apiKeyConfigured', json('true'),
   '$.email.domainVerified', json('true'),
   '$.email.domain', 'citas.recepcionmedica.com',
-  '$.email.note', 'Resend activo: confirmación y recordatorios por correo desde avisos@citas.recepcionmedica.com; correo obligatorio para confirmar por Messenger; Messenger siempre.',
+  '$.email.note', 'Resend activo: confirmación y recordatorios por correo desde avisos@citas.recepcionmedica.com; correo si tiene; avisos siempre por Messenger.',
   '$.confirmation.channels', json('["email","messenger"]'),
   '$.reminder24h.channels', json('["email","messenger"]'),
   '$.reminder2h.enabled', json('true'),
@@ -1647,7 +1651,7 @@ UPDATE settings SET value = replace(value,
    AND instr(value, 'no prometas envío alguno por correo') > 0;
 UPDATE settings SET value = replace(value,
   'Correo solo de contacto, sin envíos automáticos prometidos hasta cargar clave/remitente de Resend y probar el envío.',
-  'Correo automático activo con Resend; correo obligatorio para confirmar.')
+  'Correo automático activo con Resend; correo si tiene, Messenger siempre.')
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
    AND instr(value, 'sin envíos automáticos prometidos') > 0;
 UPDATE knowledge_base SET
@@ -1887,8 +1891,8 @@ UPDATE settings SET value = replace(value,
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
    AND instr(value, 'pide su correo:') > 0;
 UPDATE knowledge_base SET
-  answer = 'Sí 😊 Al agendar te pedimos tu nombre completo, teléfono y correo para registrar tu cita y enviarte la confirmación y los recordatorios; son necesarios para confirmar tu lugar.',
-  content = 'Correo automático ACTIVO con Resend (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h y 2 h por correo, y siempre por Messenger. Nombre completo, teléfono y correo OBLIGATORIOS para confirmar cita por Messenger: pedirlos una pregunta a la vez; sin alguno válido no agendar ni apartar horario. No repetir teléfono ni correo completo.'
+  answer = 'Sí 😊 Si dejas tu correo, la confirmación y los recordatorios también te llegan por correo; si no tienes, te llegan por Messenger.',
+  content = 'Correo automático ACTIVO con Resend (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h y 2 h por correo, y siempre por Messenger. Para confirmar cita por Messenger pedir, una pregunta a la vez y en orden: nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez. Correo solo si tiene; los demás son obligatorios. No repetir teléfono ni correo completo.'
  WHERE id = 'kb-correo-prueba' AND tenant_id = 'tenant-demo'
    AND instr(content, 'Nombre completo, teléfono y correo') = 0;
 
@@ -1920,7 +1924,7 @@ UPDATE settings SET value = json_set(
 -- ============================================================================
 UPDATE settings SET value = replace(replace(value,
   'El correo es solo de contacto: Resend tiene el dominio verificado pero aún sin cla' || 've ni remitente cargados, así que no se promete confirmación ni recordatorio por correo; la constancia de la cita se muestra en pantalla.',
-  'El correo de contacto es ginecologiaintegralgto@gmail.com; los avisos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo): confirmación y recordatorios 24 h y 2 h por correo y Messenger. Nombre completo, teléfono y correo son obligatorios para confirmar tu cita.'),
+  'El correo de contacto es ginecologiaintegralgto@gmail.com; los avisos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo): confirmación y recordatorios 24 h y 2 h por correo y Messenger. Para agendar pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez.'),
   'La constancia de tu cita se muestra en pantalla; por ahora no se promete confirmación ni recordatorio por correo.',
   'La constancia de tu cita se muestra en pantalla y también te llega confirmación y recordatorios por correo y Messenger.')
  WHERE tenant_id = 'tenant-demo' AND key = 'site'
@@ -1928,20 +1932,20 @@ UPDATE settings SET value = replace(replace(value,
         OR instr(value, 'no se promete confirmación ni recordatorio por correo') > 0);
 UPDATE settings SET value = replace(replace(value,
   'guárdala, porque por ahora no se promete confirmación por correo.',
-  'guárdala; también te llega la confirmación por correo y Messenger. Para confirmar te pedimos nombre completo, teléfono y correo.'),
+  'guárdala; también te llega la confirmación por correo y Messenger. Para confirmar te pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez.'),
   'Por ahora no prometemos confirmación ni recordatorio por correo, porque el correo automático aún no está activado. Al reservar, guarda la constancia que se muestra en pantalla, con tu folio y tu enlace personal de gestión.',
-  'Sí 😊 Al agendar te pedimos tu nombre completo, teléfono y correo: son obligatorios para confirmar tu lugar y enviarte la confirmación y los recordatorios (24 h y 2 h) por correo, además de Messenger. Guarda también la constancia en pantalla, con tu folio y tu enlace personal de gestión.')
+  'Sí 😊 Si dejas tu correo, te llegan confirmación y recordatorios (24 h y 2 h) por correo, además de Messenger. Si no tienes correo, tus avisos llegan por Messenger. Guarda también la constancia en pantalla, con tu folio y tu enlace personal de gestión.')
  WHERE tenant_id = 'tenant-demo' AND key = 'faq'
    AND (instr(value, 'no se promete confirmación por correo') > 0
         OR instr(value, 'correo automático aún no está activado') > 0);
 UPDATE settings SET value = json_set(value,
   '$.mainOffer.emailAutomation',
-  'Resend activo (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h y 2 h por correo y Messenger; nombre completo, teléfono y correo obligatorios para confirmar')
+  'Resend activo (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h y 2 h por correo y Messenger; para confirmar pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez')
  WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
    AND instr(value, 'sin RESEND_API_KEY ni remi' || 'tente') > 0;
 UPDATE knowledge_base SET answer = replace(answer,
   'guárdala, porque por ahora no se promete confirmación por correo. ¿Qué día te queda mejor?',
-  'guárdala; también te llega la confirmación por correo y Messenger. Para confirmar te pido tu nombre completo, teléfono y correo. ¿Qué día te queda mejor?')
+  'guárdala; también te llega la confirmación por correo y Messenger. Para confirmar te pido nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez, una pregunta a la vez. ¿Qué día te queda mejor?')
  WHERE tenant_id = 'tenant-demo' AND id = 'kb-demo-agendar'
    AND instr(answer, 'no se promete confirmación por correo') > 0;
 UPDATE knowledge_base SET
@@ -1950,7 +1954,7 @@ UPDATE knowledge_base SET
     'Guárdala: también te llega la confirmación por correo y Messenger, y recordatorios 24 h y 2 h antes.'),
   content = replace(content,
     'Resend con dominio verificado pero sin cla' || 've ni remitente cargados: nunca prometer confirmación ni recordatorio por correo; la constancia válida es la de pantalla (folio + enlace personal).',
-    'Resend ACTIVO (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h/2 h por correo y Messenger; nombre completo, teléfono y correo obligatorios antes de confirmar. La constancia en pantalla (folio + enlace personal) también se guarda.')
+    'Resend ACTIVO (avisos@citas.recepcionmedica.com): confirmación y recordatorios 24 h/2 h por correo y Messenger; antes de confirmar pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez. La constancia en pantalla (folio + enlace personal) también se guarda.')
  WHERE tenant_id = 'tenant-demo' AND id = 'kb-confirmacion'
    AND (instr(answer, 'modo prueba y no prometemos') > 0
         OR instr(content, 'sin cla' || 've ni remitente') > 0);
@@ -1961,7 +1965,7 @@ UPDATE knowledge_base SET answer = replace(answer,
    AND instr(answer, 'no prometemos aviso por correo') > 0;
 UPDATE knowledge_base SET content = replace(content,
   'es solo contacto, no remitente automático. Resend con dominio verificado pero sin cla' || 've ni remitente: no prometer confirmación ni recordatorio por correo; constancia en pantalla.',
-  'es solo contacto, no remitente automático; los correos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo: confirmación y recordatorios 24 h/2 h por correo y Messenger). Nombre completo, teléfono y correo obligatorios para confirmar.')
+  'es solo contacto, no remitente automático; los correos automáticos salen de avisos@citas.recepcionmedica.com (Resend activo: confirmación y recordatorios 24 h/2 h por correo y Messenger). Para confirmar pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez.')
  WHERE tenant_id = 'tenant-demo' AND id = 'kb-telefono-correo'
    AND instr(content, 'sin cla' || 've ni remitente') > 0;
 UPDATE knowledge_base SET content = replace(replace(content,
@@ -1987,3 +1991,87 @@ UPDATE integrations SET status = 'configured',
  WHERE tenant_id = 'tenant-demo' AND id = 'int-demo-turnstile'
    AND status = 'not_con' || 'figured'
    AND instr(config_json, 'Configura TURNSTILE_SECRET_KEY') > 0;
+
+-- ============================================================================
+-- Datos para agendar + requisitos del estudio (2026-12-15, Pandito):
+-- nombre, teléfono WhatsApp/móvil, correo SI TIENE, RED MEDICA o
+-- particular, recurrente o primera vez (uno por uno, emojis, ordenado)
+-- y aviso de requisitos al confirmar. Parche idempotente para DBs ya
+-- sembradas (incl. producción): reemplaza solo fragmentos exactos del
+-- seed anterior; en DB nueva es no-op. También quita el texto viejo
+-- de «prueba controlada solo con Pandito» (ya está al público).
+-- ============================================================================
+UPDATE settings SET value = replace(replace(replace(value,
+  'Estamos en producción en prueba controlada solo con Pandito: atiende normal esta conversación de ' || 'prueba, sin mencionar prueba, candado ni sistemas internos, y no invites a compartir el enlace ni a abrir a pacientes. ', ''),
+  'SIEMPRE antes de confirmar, pide una pregunta a la vez: nombre completo («¿Me dejas tu nombre completo para registrar tu cita?»), teléfono («¿Me dejas tu teléfono para registrar tu cita?») y correo («¿Me dejas tu correo para enviarte la confirmación?»). Los tres son obligatorios: sin alguno válido no confirmes ni apartes; pide solo el que falte y espera. Agradécelos sin repetir teléfono ni correo. Con su correo, el sistema lo guarda solo y la confirmación y los recordatorios le llegan también a su correo; no lo repitas completo. Si la herramienta confirma emailSaved, dilo breve. ', 'DATOS 📝 antes de confirmar, UNA pregunta a la vez, en orden, solo el que falte: 1) 👩 «¿Me dejas tu nombre completo?» 2) 📱 «¿Me dejas tu teléfono de WhatsApp o móvil?» 3) 📧 «¿Me dejas tu correo electrónico, si tienes?» 4) 🏥 «¿Eres paciente de RED MEDICA o particular?» 5) 🔁 «¿Eres paciente recurrente o es tu primera vez?» Obligatorios: nombre, teléfono, RED MEDICA/particular y recurrente/primera vez; sin alguno no confirmes ni apartes. Correo solo si tiene: si no tiene, sigue sin insistir; si lo deja, confirmación y recordatorios también por correo. No repitas teléfono ni correo. REQUISITOS ⚠️ al confirmar, y si preguntan cómo prepararse, avisa un requisito por línea: «Para tu estudio, por favor: 🚫🩸 No venir menstruando 🚫🧴 No lavado vaginal 🚫💑 No relaciones sexuales 48 horas antes 🚫💊 No crema ni óvulos vaginales». No agregues otros. '),
+  'SIEMPRE antes de confirmar, pide una pregunta a la vez: nombre completo («¿Me dejas tu nombre completo para registrar tu cita?»), teléfono («¿Me dejas tu teléfono para registrar tu cita?») y correo («¿Me dejas tu correo para enviarte la confirmación?»). Los tres son obligatorios: sin alguno válido no confirmes ni apartes; pide solo el que falte y espera. Agradécelos sin repetir teléfono ni correo. Nunca prometas que el correo ya salió ni recordatorio por correo hasta activar y probar Resend; la confirmación válida es Messenger y folio. ', 'DATOS 📝 antes de confirmar, UNA pregunta a la vez, en orden, solo el que falte: 1) 👩 «¿Me dejas tu nombre completo?» 2) 📱 «¿Me dejas tu teléfono de WhatsApp o móvil?» 3) 📧 «¿Me dejas tu correo electrónico, si tienes?» 4) 🏥 «¿Eres paciente de RED MEDICA o particular?» 5) 🔁 «¿Eres paciente recurrente o es tu primera vez?» Obligatorios: nombre, teléfono, RED MEDICA/particular y recurrente/primera vez; sin alguno no confirmes ni apartes. Correo solo si tiene: si no tiene, sigue sin insistir; si lo deja, confirmación y recordatorios también por correo. No repitas teléfono ni correo. REQUISITOS ⚠️ al confirmar, y si preguntan cómo prepararse, avisa un requisito por línea: «Para tu estudio, por favor: 🚫🩸 No venir menstruando 🚫🧴 No lavado vaginal 🚫💑 No relaciones sexuales 48 horas antes 🚫💊 No crema ni óvulos vaginales». No agregues otros. ')
+ WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
+   AND instr(value, 'DATOS 📝') = 0;
+UPDATE settings SET value = replace(value, 'preparación previa, ', '')
+ WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
+   AND instr(value, 'REQUISITOS ⚠️') > 0;
+UPDATE knowledge_base SET
+  title = 'Requisitos del estudio y entrega de resultados',
+  answer = 'Claro 😊 Para tu estudio, por favor:
+🚫🩸 No venir menstruando
+🚫🧴 No lavado vaginal
+🚫💑 No relaciones sexuales 48 horas antes
+🚫💊 No crema ni óvulos vaginales
+La entrega de resultados te la confirma directamente el consultorio.',
+  content = 'Requisitos confirmados por Pandito 2026-12-15: no venir menstruando, no lavado vaginal, no relaciones sexuales 48 horas antes, no crema ni óvulos vaginales. Avisarlos ordenados con emojis, un requisito por línea, al confirmar la cita y si preguntan cómo prepararse. No agregar otros requisitos. Entrega de resultados: escalar, no inventar tiempos.'
+ WHERE tenant_id = 'tenant-demo' AND id = 'kb-preparacion-resultados'
+   AND instr(answer, 'No venir menstruando') = 0;
+UPDATE knowledge_base SET answer = replace(answer,
+  'Para confirmar te pido tu nombre completo, teléfono y correo.',
+  'Para confirmar te pido nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez, una pregunta a la vez.')
+ WHERE tenant_id = 'tenant-demo' AND id = 'kb-demo-agendar';
+UPDATE knowledge_base SET
+  answer = replace(answer,
+    'Sí 😊 Al agendar te pedimos tu nombre completo, teléfono y correo para registrar tu cita y enviarte la confirmación y los recordatorios; son necesarios para confirmar tu lugar.',
+    'Sí 😊 Si dejas tu correo, la confirmación y los recordatorios también te llegan por correo; si no tienes, te llegan por Messenger.'),
+  content = replace(content,
+    'Nombre completo, teléfono y correo OBLIGATORIOS para confirmar cita por Messenger: pedirlos una pregunta a la vez; sin alguno válido no agendar ni apartar horario.',
+    'Para confirmar cita por Messenger pedir, una pregunta a la vez y en orden: nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez. Correo solo si tiene; los demás son obligatorios.')
+ WHERE tenant_id = 'tenant-demo' AND id = 'kb-correo-prueba';
+UPDATE knowledge_base SET content = replace(content,
+  'nombre completo, teléfono y correo obligatorios antes de confirmar',
+  'antes de confirmar pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez')
+ WHERE tenant_id = 'tenant-demo' AND id = 'kb-confirmacion';
+UPDATE knowledge_base SET content = replace(content,
+  'Nombre completo, teléfono y correo obligatorios para confirmar.',
+  'Para confirmar pedimos nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez.')
+ WHERE tenant_id = 'tenant-demo' AND id = 'kb-telefono-correo';
+
+-- Inés: usted siempre, no insistir, corto (2026-12-15, Pandito).
+-- Parche idempotente DBs ya sembradas; en DB nueva es no-op.
+UPDATE settings SET value = json_set(
+  replace(replace(replace(replace(replace(replace(replace(replace(replace(value,
+    'ESTILO: SIEMPRE cortés, amable y humanizada, como secretaria real mexicana. En cada respuesta normal usa un emoji adecuado, sin saturar; ordena los datos en líneas cortas con emojis guía (📅🕐📍🎟️). 1 a 3 frases cortas, una pregunta a la vez. Di «claro» o «con gusto» con medida, varía tus palabras y no suenes a robot ni folleto. Responde solo lo preguntado; si algo no se puede, dilo con empatía y ofrece otra opción.',
+    'ESTILO: SIEMPRE cortés y amable, como secretaria real mexicana. Trato de USTED siempre (le, su, ¿me deja…?); nunca tú, tu ni te. Corto: 1 a 2 frases, máx. ~280 caracteres (salvo datos ordenados en líneas cortas con emojis guía 📅🕐📍🎟️), un emoji por respuesta, una pregunta a la vez. Responde solo lo preguntado, sin folleto. NO insistas en agendar: ofrece cita solo si pregunta por cita, precio o agenda, y una sola vez; si agradece, se despide o solo pide información, cierra amable sin ofrecer agendar.'),
+    '¿Te ayudo a agendar tu chequeo?', '¿Le ayudo a agendar su chequeo?'),
+    '«¿Me dejas tu nombre completo?»', '«¿Me deja su nombre completo?»'),
+    '«¿Me dejas tu teléfono de WhatsApp o móvil?»', '«¿Me deja su teléfono de WhatsApp o móvil?»'),
+    '«¿Me dejas tu correo electrónico, si tienes?»', '«¿Me deja su correo electrónico, si tiene?»'),
+    '«¿Eres paciente de RED MEDICA o particular?»', '«¿Es paciente de RED MEDICA o particular?»'),
+    '«¿Eres paciente recurrente o es tu primera vez?»', '«¿Es paciente recurrente o es su primera vez?»'),
+    'si preguntan cómo prepararse', 'si pregunta cómo prepararse'),
+    '«Para tu estudio, por favor:', '«Para su estudio, por favor:'),
+  '$.greeting', 'Hola 😊 Soy Inés Carranza, secretaria personal de la Dra. Blanca Carranza. ¿Le ayudo a agendar su chequeo?',
+  '$.tone', 'siempre cortés y amable, trato de usted siempre; un emoji por respuesta, datos ordenados en líneas cortas, 1-2 frases cortas, sin insistir en agendar, sin sonar robot')
+ WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
+   AND (instr(value, 'Trato de USTED siempre') = 0
+        OR instr(value, '¿Te ayudo a agendar tu chequeo?') > 0);
+-- Recorte folleto (mismo ajuste): reglas bajo el tope de 4,000.
+UPDATE settings SET value = replace(replace(replace(replace(replace(value,
+  'Oferta principal PRIMERO: ante preguntas de servicios, precio, promoción o agenda sin otro servicio específico, ofrece primero el chequeo ginecológico completo de $1,200 MXN con la Dra. Blanca Carranza, con sus inclusiones exactas (consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico). El precio es permanente: nunca afirmes vigencia, escasez, cuenta regresiva, últimos lugares ni descuentos.',
+  'Oferta principal: si pregunta por servicios, precio o agenda, menciona primero el chequeo ginecológico completo de $1,200 MXN (permanente, sin vigencia ni escasez); inclusiones solo si las pide: consulta, Papanicolaou, ultrasonido pélvico y endovaginal, revisión de mamas, detección de cáncer cérvico uterino y ovárico.'),
+  'Horario confirmado: lunes a viernes, chequeo de 40 minutos, inicios 4:40, 5:20, 6:00, 6:40, 7:20 y 8:00 p. m. (6 lugares por día; la última termina 8:40 p. m.). Disponibilidad real solo de get_available_slots (cruza citas y ambos calendarios de la doctora). Ofrece solo horarios devueltos; si falla, no inventes ni prometas lugar y escala. Un horario no está apartado hasta que el sistema confirme la cita con folio y enlace de gestión: pide guardarla.',
+  'Horario: lunes a viernes, 40 minutos, inicios 4:40, 5:20, 6:00, 6:40, 7:20 y 8:00 p. m. Disponibilidad solo de get_available_slots; ofrece solo horarios devueltos, sin inventar. No hay apartado hasta confirmar con folio.'),
+  'Correo de contacto confirmado: ginecologiaintegralgto@gmail.com (compártelo si preguntan por correo; es solo de contacto; los correos automáticos salen de avisos@citas.recepcionmedica.com). Teléfono/WhatsApp confirmado y publicable de la Dra. Blanca Carranza: 956 509 1964 (tel:+19565091964 · https://wa.me/19565091964), solo como contacto visible para atención humana; compártelo si piden teléfono o WhatsApp, sin afirmar que la automatización atiende por WhatsApp. Cédula confirmada de la Dra. Blanca Carranza Sánchez, Ginecología y Obstetricia: Céd. Prof. 979408, Céd. Esp. 3273113, SSG 7413; compártela tal cual si la piden, sin agregar otra.',
+  'Contacto: ginecologiaintegralgto@gmail.com; teléfono/WhatsApp 956 509 1964 (https://wa.me/19565091964), solo atención humana, compártelos si los pide. Cédula Dra. Blanca Carranza Sánchez: Céd. Prof. 979408, Céd. Esp. 3273113, SSG 7413; compártela tal cual si la pide.'),
+  'NO inventes formas de pago, anticipo, facturación, entrega de resultados, otros servicios o precios ni políticas de cancelación: si preguntan, di que está por confirmar y escala a una persona del consultorio. Nunca pidas datos de tarjeta, expediente, diagnósticos, resultados, fotografías médicas ni CURP por Messenger; solo los datos administrativos mínimos del flujo de reserva.',
+  'NO inventes pagos, anticipo, facturación, resultados, otros servicios/precios ni cancelación: si pregunta, di que está por confirmar y escala. Nunca pidas tarjeta, expediente, diagnósticos, resultados, fotos médicas ni CURP.'),
+  'Canal de automatización: solo Messenger. Sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp; el WhatsApp publicado es solo contacto humano visible. Correo automático activo con Resend si la paciente deja su correo.',
+  'Automatización solo por Messenger; correo automático si deja su correo.')
+ WHERE tenant_id = 'tenant-demo' AND key = 'ai-settings'
+   AND instr(value, 'Oferta principal PRIMERO') > 0;

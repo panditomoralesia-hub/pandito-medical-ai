@@ -3,8 +3,9 @@
  * la secretaria pide correo siempre; el modelo nunca lo ve, el
  * backend lo extrae del mensaje entrante, lo guarda en la ficha,
  * la cita nace 'both' y nacen jobs email+messenger de
- * confirmación/recordatorios. Correo OBLIGATORIO: sin correo
- * válido no se agenda nada.
+ * confirmación/recordatorios. Correo «si tiene»: sin correo la
+ * cita nace solo Messenger. RED MEDICA/particular y recurrente/
+ * primera vez obligatorios, guardados en la nota de la cita.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,9 +13,13 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   executeTool,
+  extractCoverageFromText,
+  extractEmailDeclinedFromText,
   extractEmailFromText,
   extractFullNameFromText,
   extractPhoneFromText,
+  extractVisitTypeFromText,
+  validateAssistantReply,
 } from '../worker/integrations/deepseek';
 import type { IntegrationEnv } from '../worker/integrations/types';
 
@@ -123,7 +128,10 @@ function futureSlotIso(): string {
   return d.toISOString();
 }
 
-function setupConversation(db: RealD1, inbound: string[]) {
+function setupConversation(db: RealD1, inbound: string[], intake = true) {
+  // Datos de agendar que Inés pide uno por uno; por defecto la
+  // paciente ya contestó RED MEDICA/particular y recurrente/primera.
+  if (intake) inbound = [...inbound, 'particular', 'primera vez'];
   db.raw.prepare(
     `INSERT INTO conversations (id, tenant_id, channel, external_id, status)
      VALUES ('conv-1', 'tenant-demo', 'messenger', ?, 'open')`,
@@ -225,7 +233,7 @@ describe('correo de Messenger guardado en la cita', () => {
     expect(emailJobs.some((j) => j.status === 'sent')).toBe(true);
   });
 
-  it('sin correo en el chat: NO agenda, pide correo obligatorio', async () => {
+  it('sin correo («no tengo»): agenda solo Messenger, sin jobs de correo', async () => {
     const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
       new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
@@ -236,20 +244,72 @@ describe('correo de Messenger guardado en la cita', () => {
       '477 123 4567',
       'no tengo correo, gracias',
     ]);
-    const before = db.one(
-      `SELECT COUNT(*) AS n FROM appointments WHERE tenant_id='tenant-demo'`,
-    );
     const result = await book(db);
-    expect(result.created).toBe(false);
-    expect(result.emailRequired).toBe(true);
-    expect(String(result.error)).toMatch(/obligatorio/i);
-    expect(String(result.error)).toMatch(/correo/i);
-    const after = db.one(
-      `SELECT COUNT(*) AS n FROM appointments WHERE tenant_id='tenant-demo'`,
+    expect(result.created).toBe(true);
+    expect(result.emailSaved).toBe(false);
+    expect(String(result.note)).toMatch(/No venir menstruando/);
+    expect(String(result.note)).toMatch(/48 horas/);
+    const appt = db.one(
+      `SELECT a.notify_channel, a.notes, p.email FROM appointments a
+         JOIN patients p ON p.id = a.patient_id WHERE a.code = ?`,
+      result.code,
     );
-    expect(after?.n).toBe(before?.n);
+    expect(appt?.notify_channel).toBe('messenger');
+    expect(appt?.email).toBeNull();
+    expect(String(appt?.notes)).toMatch(/Particular/);
+    expect(String(appt?.notes)).toMatch(/Primera vez/);
+    const emailJobs = db.query(
+      `SELECT id FROM notification_jobs WHERE channel='email'
+         AND appointment_id = (SELECT id FROM appointments WHERE code = ?)`,
+      result.code,
+    );
+    expect(emailJobs).toHaveLength(0);
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('api.resend.com')))
       .toBe(false);
+  });
+
+  it('sin preguntar correo ni datos RED MEDICA/recurrente: pide uno por uno', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
+    const base = [
+      'Hola quiero agendar',
+      'Oscar Javier Morales Carranza',
+      '477 123 4567',
+    ];
+    const db1 = new RealD1();
+    setupConversation(db1, base, false);
+    const askEmail = await book(db1);
+    expect(askEmail.created).toBe(false);
+    expect(askEmail.emailOptional).toBe(true);
+    expect(String(askEmail.error)).toMatch(/si tienes/);
+
+    const db2 = new RealD1();
+    setupConversation(db2, [...base, 'no tengo correo'], false);
+    const askCoverage = await book(db2);
+    expect(askCoverage.created).toBe(false);
+    expect(askCoverage.coverageRequired).toBe(true);
+    expect(String(askCoverage.error)).toMatch(/RED MEDICA o particular/);
+
+    const db3 = new RealD1();
+    setupConversation(db3, [...base, 'no tengo correo', 'soy de RED MEDICA'], false);
+    const askVisit = await book(db3);
+    expect(askVisit.created).toBe(false);
+    expect(askVisit.visitTypeRequired).toBe(true);
+    expect(String(askVisit.error)).toMatch(/recurrente o es tu primera vez/);
+  });
+
+  it('extractores RED MEDICA/particular, recurrente/primera y sin correo', () => {
+    expect(extractCoverageFromText('soy de red médica')).toBe('RED MEDICA');
+    expect(extractCoverageFromText('particular')).toBe('Particular');
+    expect(extractCoverageFromText('en particular quiero el chequeo')).toBeNull();
+    expect(extractVisitTypeFromText('es mi primera vez')).toBe('Primera vez');
+    expect(extractVisitTypeFromText('ya soy paciente, recurrente')).toBe('Recurrente');
+    expect(extractVisitTypeFromText('no es mi primera vez')).toBe('Recurrente');
+    expect(extractEmailDeclinedFromText('no tengo correo')).toBe(true);
+    expect(extractEmailDeclinedFromText('mi correo es a@b.com')).toBe(false);
+    // El aviso de requisitos pasa el validador de salida.
+    const aviso =
+      '✅ ¡Listo! Tu cita quedó reservada 😊\nPara tu estudio, por favor:\n🚫🩸 No venir menstruando\n🚫🧴 No lavado vaginal\n🚫💑 No relaciones sexuales 48 horas antes\n🚫💊 No crema ni óvulos vaginales';
+    expect(validateAssistantReply(aviso, null, { appointmentActionConfirmed: true })).toEqual([]);
   });
 
   it('correo inválido en el chat: tampoco agenda', async () => {
@@ -263,7 +323,7 @@ describe('correo de Messenger guardado en la cita', () => {
     ]);
     const result = await book(db);
     expect(result.created).toBe(false);
-    expect(result.emailRequired).toBe(true);
+    expect(result.emailOptional).toBe(true);
   });
   it('extractores: nombre completo y teléfono en servidor', () => {
     expect(extractFullNameFromText('Oscar Javier Morales Carranza'))

@@ -14,8 +14,7 @@ Español MX en UI y mensajes. Sin expedientes ni diagnósticos.
   repo): **no se quita sin autorización expresa de Pandito** y ninguna
   paciente real entra hasta cerrar `docs/CHECKLIST-PRODUCCION.md`.
 - Secretaria: **Inés Carranza, secretaria personal de la Dra. Blanca
-  Carranza**; antes de confirmar pide uno por uno **nombre completo,
-  teléfono y correo**, los tres obligatorios en servidor.
+  Carranza**; antes de confirmar pide uno por uno **nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular y si es recurrente o primera vez** (correo solo si tiene; los demás obligatorios en servidor), y al confirmar avisa los **requisitos del estudio** ordenados con emojis (no venir menstruando, no lavado vaginal, no relaciones sexuales 48 horas antes, no crema ni óvulos vaginales).
 - Messenger opera vía **puente Zapier** verificado en privado solo para
   Ginecologia Integral Gto (page_id `1121622451045438`); Zapier es solo
   transporte, el motor es propio. La app de Meta «Recepcion Medica» sigue
