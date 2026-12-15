@@ -272,7 +272,7 @@ describe('QA contacto: correo y teléfono confirmados en seed y settings', () =>
     expect(note).toMatch(/avisos@citas\.recepcionmedica\.com \(Resend activo\)/);
     expect(note).toMatch(/confirmación y recordatorios 24 h y 2 h por correo y Messenger/);
     expect(note).toMatch(/RED MEDICA o particular/);
-    expect(note).toMatch(/correo electrónico si tiene/);
+    expect(note).toMatch(/correo electrónico obligatorio/);
     expect(note).not.toMatch(/sin clave|no se promete/);
     const pending = site.pendingConfirmation as string[];
     expect(pending).not.toContain('teléfono');
