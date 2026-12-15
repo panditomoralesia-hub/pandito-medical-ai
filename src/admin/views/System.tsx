@@ -693,7 +693,8 @@ function TemplatesTab({ toast }: { toast: Toast }) {
 interface GoogleDoctorStatus {
   doctorId: string; doctorName: string; isActive: boolean; connected: boolean;
   status: 'not_configured' | 'disconnected' | 'connected' | 'error';
-  calendarId: string; lastSyncAt: string | null; busySlots: number; canOperate: boolean;
+  calendarId: string; busyCalendarIds?: string[]; writeCalendarId?: string;
+  lastSyncAt: string | null; busySlots: number; canOperate: boolean;
 }
 interface GoogleStatus {
   configured: boolean; missing: string[]; redirectUriValid: boolean;
@@ -726,6 +727,7 @@ const GOOGLE_DOCTOR_BADGE: Record<GoogleDoctorStatus['status'], { tone: 'green' 
 const GOOGLE_SCOPE_LABEL: Record<string, string> = {
   'https://www.googleapis.com/auth/calendar.events': 'ver y editar los eventos de su calendario',
   'https://www.googleapis.com/auth/calendar.freebusy': 'ver sus horarios ocupados',
+  'https://www.googleapis.com/auth/calendar.calendarlist.readonly': 'ver la lista de sus calendarios para elegir cuáles bloquean',
 };
 // Solo NOMBRES de variable (MAYÚSCULAS_CON_GUION_BAJO): si el servidor
 // mandara otra cosa en `missing`, no se ecoa en pantalla (podría ser un
@@ -733,9 +735,101 @@ const GOOGLE_SCOPE_LABEL: Record<string, string> = {
 const missingVarNames = (missing: string[] | undefined): string[] =>
   [...new Set((missing ?? []).filter((name) => /^[A-Z][A-Z0-9_]{2,63}$/.test(name)))];
 
+
+interface GoogleCalendarItem { id: string; summary: string; primary: boolean; accessRole: string }
+function GoogleCalendarSelector({ doctor, toast, onChanged }: {
+  doctor: GoogleDoctorStatus; toast: Toast; onChanged: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [calendars, setCalendars] = useState<GoogleCalendarItem[]>([]);
+  const [busyIds, setBusyIds] = useState<string[]>(doctor.busyCalendarIds ?? ['primary']);
+  const [writeId, setWriteId] = useState(doctor.writeCalendarId ?? 'primary');
+  const [error, setError] = useState('');
+  async function load() {
+    setOpen(true); setLoading(true); setError('');
+    try {
+      const r = await apiGet<{ calendars: GoogleCalendarItem[]; selection: { busyCalendarIds: string[]; writeCalendarId: string } }>(
+        `${googlePath('calendars')}?doctorId=${encodeURIComponent(doctor.doctorId)}`);
+      setCalendars(r.calendars);
+      // 'primary' es alias del calendario principal, cuyo id real en la
+      // lista es el correo: normalizar al cargar o marcar otro calendario
+      // desmarcaba el principal (se quitaba el alias sin poner su id).
+      const primaryId = r.calendars.find((cal) => cal.primary)?.id;
+      const resolve = (id: string) => (id === 'primary' && primaryId ? primaryId : id);
+      setBusyIds([...new Set(r.selection.busyCalendarIds.map(resolve))]);
+      setWriteId(resolve(r.selection.writeCalendarId));
+    } catch (e) { setError(errMsg(e)); }
+    finally { setLoading(false); }
+  }
+  async function save() {
+    setSaving(true);
+    try {
+      const r = await apiPost<{ detail: string }>(googlePath('calendars'), {
+        doctorId: doctor.doctorId, busyCalendarIds: busyIds, writeCalendarId: writeId,
+      });
+      toast(r.detail); onChanged();
+    } catch (e) { toast(errMsg(e), false); }
+    finally { setSaving(false); }
+  }
+  if (!open) {
+    return (
+      <Button size="sm" variant="outline" onClick={() => void load()}>
+        <CalendarDays className="size-4" /> Elegir calendarios
+      </Button>
+    );
+  }
+  return (
+    <div className="a-surface mt-3 w-full rounded-2xl p-4">
+      <p className="text-sm font-bold">Calendarios que bloquean horarios</p>
+      <p className="a-muted mt-1 text-sm">
+        Marca todos donde la doctora tenga citas reales (por ejemplo el principal y
+        GINECOLOGIA INTEGRAL). Abajo elige en cuál se copian las citas de la plataforma.
+      </p>
+      {loading && <p className="a-muted mt-3 text-sm">Consultando calendarios en Google…</p>}
+      {error && <Alert tone="error"><span className="font-semibold">No se pudieron listar.</span> {error}</Alert>}
+      {!loading && !error && (
+        <>
+          <ul className="mt-3 space-y-2">
+            {calendars.map((cal) => (
+              <li key={cal.id} className="flex flex-wrap items-center gap-3 text-sm">
+                <label className="flex items-center gap-2">
+                  <input type="checkbox"
+                    checked={busyIds.includes(cal.id)}
+                    onChange={(e) => setBusyIds(e.target.checked
+                      ? [...new Set([...busyIds, cal.id])]
+                      : busyIds.filter((id) => id !== cal.id))} />
+                  <span className="font-semibold">{cal.summary}</span>
+                  {cal.primary && <Badge tone="gray">Principal</Badge>}
+                </label>
+                <label className="a-muted flex items-center gap-1.5">
+                  <input type="radio" name={`write-${doctor.doctorId}`}
+                    checked={writeId === cal.id}
+                    disabled={!['owner', 'writer'].includes(cal.accessRole)}
+                    onChange={() => setWriteId(cal.id)} />
+                  Copiar citas aquí
+                </label>
+              </li>
+            ))}
+          </ul>
+          {calendars.length === 0 && <p className="a-muted mt-3 text-sm">Google no devolvió calendarios.</p>}
+          <div className="mt-3 flex gap-2">
+            <Button size="sm" loading={saving} disabled={busyIds.length === 0} onClick={() => void save()}>
+              <Save className="size-4" /> Guardar calendarios
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>Cerrar</Button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function GoogleCalendarCard({ toast, onChanged }: { toast: Toast; onChanged: () => void }) {
   const { data, error, loading, reload } = useLoad(() => apiGet<GoogleStatus>(googlePath('status')));
   const [busy, setBusy] = useState('');
+  const [confirmingConnect, setConfirmingConnect] = useState('');
   const [results, setResults] = useState<Record<string, { detail: string; ok: boolean; label?: string }>>({});
   const anyConnected = (data?.doctors ?? []).some((d) => d.connected);
   const anySynced = (data?.doctors ?? []).some((d) => d.connected && d.lastSyncAt);
@@ -756,11 +850,12 @@ function GoogleCalendarCard({ toast, onChanged }: { toast: Toast; onChanged: () 
           : { tone: 'gray' as const, label: 'Opcional · desconectado' };
 
   async function connect(doctor: GoogleDoctorStatus) {
-    const ok = confirm(
-      `Se abrirá Google para que ${doctor.doctorName} autorice el acceso con SU propia cuenta de Google.\n\n` +
-      'Debe hacerlo ella misma (o estar presente): nadie debe escribir su contraseña en esta plataforma. ' +
-      'El permiso es solo para su calendario: copiarle las citas del consultorio y bloquear los horarios que ya tenga ocupados en Google.');
-    if (!ok) return;
+    // Confirmación dentro de la tarjeta, no window.confirm(): algunos
+    // navegadores/automatizaciones descartan el diálogo nativo y el click
+    // parecía no hacer nada, sin error visible.
+    setConfirmingConnect(doctor.doctorId);
+  }
+  async function connectConfirmed(doctor: GoogleDoctorStatus) {
     setBusy(`connect-${doctor.doctorId}`);
     try {
       const r = await apiPost<{ authUrl?: string }>(googlePath('connect'), { doctorId: doctor.doctorId });
@@ -775,6 +870,9 @@ function GoogleCalendarCard({ toast, onChanged }: { toast: Toast; onChanged: () 
     } catch (e) {
       toast(errMsg(e), false);
       if (e instanceof ApiError && e.code === 'google_not_configured') await reload();
+    } finally {
+      // Si la navegación no ocurre (URL inválida o bloqueada), el botón
+      // debe quedar usable para reintentar.
       setBusy('');
     }
   }
@@ -847,10 +945,11 @@ function GoogleCalendarCard({ toast, onChanged }: { toast: Toast; onChanged: () 
       </div>
       <p className="a-muted mt-3 text-sm leading-relaxed">
         La agenda vive en esta plataforma y es la fuente de verdad: funciona igual sin Google.
-        Si la doctora conecta <b>su</b> cuenta, el espejo copia sus citas a su calendario principal
-        y los eventos que ya tenga en Google bloquean esos horarios aquí, para no encimar citas.
-        Solo se mira ese calendario principal: si su agenda real vive en un calendario secundario
-        o compartido, ese ocupado no bloqueará aquí hasta verificarlo.
+        Si la doctora conecta <b>su</b> cuenta, el espejo copia sus citas al calendario destino
+        que elijas y los eventos de todos los calendarios de bloqueo elegidos bloquean esos
+        horarios aquí, para no encimar citas. Sin elegir nada se usa su calendario principal;
+        si su agenda real vive en un secundario (por ejemplo GINECOLOGIA INTEGRAL), márcalo
+        en «Elegir calendarios» tras conectar.
       </p>
       <p className="a-muted mt-2 flex items-start gap-1.5 text-sm leading-relaxed">
         <ShieldCheck className="a-accent mt-0.5 size-4 shrink-0" />
@@ -938,7 +1037,7 @@ function GoogleCalendarCard({ toast, onChanged }: { toast: Toast; onChanged: () 
                         Los {doctor.busySlots} bloqueo{doctor.busySlots === 1 ? '' : 's'} ya guardado{doctor.busySlots === 1 ? '' : 's'} en
                         la plataforma sigue{doctor.busySlots === 1 ? '' : 'n'} ocupando horario hasta desconectar.</>
                     : doctor.connected
-                      ? <>Calendario principal de su cuenta · {doctor.busySlots} bloqueo{doctor.busySlots === 1 ? '' : 's'} de Google activo{doctor.busySlots === 1 ? '' : 's'}
+                      ? <>Calendarios elegidos de su cuenta · {doctor.busySlots} bloqueo{doctor.busySlots === 1 ? '' : 's'} de Google activo{doctor.busySlots === 1 ? '' : 's'}
                           {' · '}{doctor.lastSyncAt ? `Última sincronización: ${fmtWhen(doctor.lastSyncAt)}` : 'Sin sincronizar todavía'}</>
                     : doctor.status === 'error'
                       ? 'La conexión guardada ya no sirve (permiso revocado o clave cambiada). Hay que reconectar con la cuenta de la doctora; mientras tanto no se copia ni se bloquea nada desde Google.'
@@ -948,6 +1047,24 @@ function GoogleCalendarCard({ toast, onChanged }: { toast: Toast; onChanged: () 
                   <p className="a-accent-bg mt-3 rounded-xl px-3 py-2 text-sm">
                     <b>{result.label ?? (result.ok ? 'Listo: ' : 'Sin éxito: ')}</b>{result.detail}
                   </p>
+                )}
+                {confirmingConnect === doctor.doctorId && !doctor.connected && data.configured && doctor.isActive && (
+                  <div className="a-accent-bg mt-3 rounded-xl px-3 py-3 text-sm" role="alert">
+                    <p>
+                      Se abrirá Google para que {doctor.doctorName} autorice el acceso con <b>su propia cuenta</b>.
+                      Debe hacerlo ella misma (o estar presente): nadie debe escribir su contraseña en esta plataforma.
+                      El permiso es solo para su calendario.
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <Button size="sm" loading={busy === `connect-${doctor.doctorId}`}
+                        onClick={() => void connectConfirmed(doctor)}>
+                        <Link2 className="size-4" /> Continuar a Google
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setConfirmingConnect('')}>
+                        Cancelar
+                      </Button>
+                    </div>
+                  </div>
                 )}
                 {!doctor.canOperate
                   ? <p className="a-muted mt-3 text-sm">Tu rol no puede operar la conexión de esta doctora.</p>
@@ -959,7 +1076,11 @@ function GoogleCalendarCard({ toast, onChanged }: { toast: Toast; onChanged: () 
                           <RefreshCw className="size-4" /> Sincronizar ahora
                         </Button>
                       )}
-                      {!doctor.connected && data.configured && doctor.isActive && (
+                      {doctor.connected && data.configured && (
+                        <GoogleCalendarSelector doctor={doctor} toast={toast}
+                          onChanged={() => { void reload(); onChanged(); }} />
+                      )}
+                      {!doctor.connected && data.configured && doctor.isActive && confirmingConnect !== doctor.doctorId && (
                         <Button size="sm" loading={busy === `connect-${doctor.doctorId}`}
                           onClick={() => void connect(doctor)}>
                           <Link2 className="size-4" />
