@@ -15,7 +15,7 @@
 import { describe, it, expect } from 'vitest';
 import { readdirSync, readFileSync, statSync, existsSync } from 'node:fs';
 import { join, relative, extname } from 'node:path';
-import { automationAllowsNotification } from '../worker/integrations/deepseek';
+import { automationAllowsNotification, extractFullNameFromText } from '../worker/integrations/deepseek';
 
 const ROOT = process.cwd();
 function walk(dir: string, out: string[] = []): string[] {
@@ -168,7 +168,19 @@ describe('QA servicios prohibidos', () => {
       // para RECHAZAR que el modelo afirme «te mandé por WhatsApp»; no es
       // canal ni envío. Solo ese fragmento exacto del regex en ese archivo.
       || (file === 'worker/integrations/deepseek.ts'
-        && line.includes('(correo|mensaje|confirmacion|recordatorio|whatsapp)'));
+        && line.includes('(correo|mensaje|confirmacion|recordatorio|whatsapp)'))
+      // NAME_BANNED en deepseek.ts: 'whatsapp' como palabra PROHIBIDA al
+      // extraer el nombre de la paciente (que «quiero agendar por
+      // whatsapp» no se lea como nombre), no como canal. Solo esa línea
+      // exacta del Set en ese archivo; su semántica se exige abajo
+      // ejecutando extractFullNameFromText, y los patrones prohibidos de
+      // arriba se siguen aplicando a la línea.
+      || (file === 'worker/integrations/deepseek.ts'
+        && line.trim() === "'completo', 'completa', 'correo', 'telefono', 'celular', 'whatsapp',")
+      // NAME_DOMAIN_WORDS en deepseek.ts: misma idea (palabra de dominio
+      // prohibida como nombre en guardrails), solo esa línea exacta.
+      || (file === 'worker/integrations/deepseek.ts'
+        && line.trim() === "'telefono', 'correo', 'celular', 'whatsapp', 'messenger', 'nombre',");
     for (const f of codeFiles) {
       readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
         // Comentarios de exclusión no son uso funcional: p. ej.
@@ -207,6 +219,11 @@ describe('QA servicios prohibidos', () => {
         'whatsapp',
       ),
     ).toBe(false);
+    // NAME_BANNED es rechazo de verdad: 'whatsapp' jamás pasa como nombre
+    // de paciente, y un nombre real sigue extrayéndose (la exención de
+    // arriba no apagó el extractor).
+    expect(extractFullNameFromText('me llamo Whatsapp Perez')).toBeNull();
+    expect(extractFullNameFromText('me llamo Ana Perez')).toBe('Ana Perez');
   });
 
   it('sin Calendly / ManyChat / GoHighLevel / Make / n8n funcionales (Zapier solo puente Messenger)', () => {

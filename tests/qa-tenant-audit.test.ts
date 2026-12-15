@@ -307,9 +307,11 @@ async function makeWorld(envOver: Record<string, string | undefined> = {}) {
       `ext-${t}`, `tenant-${t}`, `doctor-${t}`, apptStart, apptEnd, `EXTERNAL-ID-SECRETO-${T}`,
     );
     db.insert(
-      `INSERT INTO google_calendar_connections (id, tenant_id, doctor_id, calendar_id, encrypted_tokens, status)
-       VALUES (?, ?, ?, 'primary', ?, 'connected')`,
-      `gconn-${t}`, `tenant-${t}`, `doctor-${t}`, `TOKENS-GOOGLE-SECRETO-${T}`,
+      // last_sync_at fresco: con conexión Google y busy nunca sincronizado
+      // la disponibilidad bloquea fail-closed (frescura >30 min).
+      `INSERT INTO google_calendar_connections (id, tenant_id, doctor_id, calendar_id, encrypted_tokens, status, last_sync_at)
+       VALUES (?, ?, ?, 'primary', ?, 'connected', ?)`,
+      `gconn-${t}`, `tenant-${t}`, `doctor-${t}`, `TOKENS-GOOGLE-SECRETO-${T}`, nowIso,
     );
   }
   // Paciente con nombre fórmula (inyección CSV) solo en A.
@@ -476,7 +478,7 @@ function classifyAdmin(mw: string): string {
 }
 
 describe('QA tenant-audit: clasificación de autorización de cada ruta', () => {
-  it('las 44 rutas admin del contrato están clasificadas por rol (ni una de más ni de menos)', () => {
+  it('las 45 rutas admin del contrato están clasificadas por rol (ni una de más ni de menos)', () => {
     const expected: Record<string, string> = {
       'GET /dashboard': 'anyAuth', 'GET /meta': 'anyAuth',
       'GET /appointments': 'anyAuth', 'POST /appointments': 'anyAuth',
@@ -491,6 +493,7 @@ describe('QA tenant-audit: clasificación de autorización de cada ruta', () => 
       'POST /blocked-slots': "requireRole('clinic_admin','doctor')",
       'DELETE /blocked-slots/:id': "requireRole('clinic_admin','doctor')",
       'GET /payments': 'adminOnly',
+    'GET /retention/dry-run': 'adminOnly',
       'POST /payments': "requireRole('clinic_admin','receptionist')",
       'GET /finance/summary': 'adminOnly',
       'GET /settings/:key': 'adminOnly', 'PUT /settings/:key': 'adminOnly',
@@ -520,7 +523,7 @@ describe('QA tenant-audit: clasificación de autorización de cada ruta', () => 
       .toBeLessThan(adminSrc.indexOf("adminRouter.get('/dashboard'"));
   });
 
-  it('google (7), pública (7) y auth (5) coinciden con el contrato', () => {
+  it('google (7), pública (7) y auth (10) coinciden con el contrato', () => {
     const google = routeRegs('worker/routes/google.ts', 'googleRouter')
       .map((r) => `${r.method} ${r.path} ${/requireAuth, tenantScope/.test(r.mw) ? 'auth+tenant' : 'propio'}`);
     expect(google.sort()).toEqual([
@@ -536,9 +539,25 @@ describe('QA tenant-audit: clasificación de autorización de cada ruta', () => 
       'POST /appointments', 'POST /manage/:token/cancel',
       'POST /manage/:token/reschedule', 'POST /waitlist',
     ].sort());
+    // Auth (10): login/logout públicos con rate limit, setup único
+    // inerte sin secreto, y cuenta propia/picker tras requireAuth
+    // (change-password, sessions, revoke-others, DELETE sessions/:id
+    // y tenants —este último además solo superadmin en el handler—).
     const auth = routeRegs('worker/routes/auth.ts', 'authRouter')
-      .map((r) => `${r.method} ${r.path}`).sort();
-    expect(auth).toEqual(['GET /me', 'GET /setup-admin', 'POST /login', 'POST /logout', 'POST /setup-admin'].sort());
+      .map((r) => `${r.method} ${r.path} ${/^requireAuth,/.test(r.mw) ? 'requireAuth' : 'propio'}`)
+      .sort();
+    expect(auth).toEqual([
+      'DELETE /sessions/:id requireAuth',
+      'GET /me requireAuth',
+      'GET /sessions requireAuth',
+      'GET /setup-admin propio',
+      'GET /tenants requireAuth',
+      'POST /change-password requireAuth',
+      'POST /login propio',
+      'POST /logout propio',
+      'POST /sessions/revoke-others requireAuth',
+      'POST /setup-admin propio',
+    ].sort());
   });
 });
 

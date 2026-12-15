@@ -630,6 +630,124 @@ describe('cancelar cita admin', () => {
 });
 
 /* ------------------------------------------------------------------ */
+/* Carreras CAS: cancelar/reagendar atómicos, avisos idempotentes      */
+/* ------------------------------------------------------------------ */
+
+describe('carreras admin: CAS/batch sin liberar slots ni duplicar avisos', () => {
+  it('doble cancelación concurrente: una gana, un solo aviso, slots liberados una vez', async () => {
+    const w = await makeWorld();
+    const id = w.seedAppointment({ jobs: 'full' });
+    const [r1, r2] = await Promise.all([
+      w.req(`/api/admin/appointments/${id}/cancel`, { user: 'user-admin-a', method: 'POST', body: {} }),
+      w.req(`/api/admin/appointments/${id}/cancel`, { user: 'user-admin-a', method: 'POST', body: {} }),
+    ]);
+    expect([r1.status, r2.status].sort()).toEqual([200, 409]);
+    const loser = r1.status === 409 ? r1 : r2;
+    expect(['already_cancelled', 'appointment_changed']).toContain((await jsonOf(loser)).code);
+    expect(w.appt(id)!.status).toBe('cancelled');
+    expect(w.slotsOf(id)).toHaveLength(0);
+    const fresh = w.jobsOf(id).filter((j) => !String(j.idempotency_key).startsWith('seed-'));
+    expect(fresh).toHaveLength(1); // la perdedora no duplicó el aviso…
+    expect(fresh[0].template_key).toBe('appointment_cancelled');
+    expectProcessedDemo(fresh[0]); // …ni lo canceló: salió a procesarse
+    expect(w.pendingJobs(id)).toHaveLength(0);
+    const history = w.db.query(
+      "SELECT * FROM appointment_status_history WHERE appointment_id = ? AND to_status = 'cancelled'", id,
+    );
+    expect(history).toHaveLength(1);
+  });
+
+  it('cancelar vs reagendar concurrente: gana una y el estado queda consistente', async () => {
+    const w = await makeWorld();
+    const oldStart = slot(MON, '16:40');
+    const newStart = slot(addDays(MON, 1), '16:40');
+    const id = w.seedAppointment({ startsAt: oldStart, jobs: 'full' });
+    const [cancelRes, patchRes] = await Promise.all([
+      w.req(`/api/admin/appointments/${id}/cancel`, { user: 'user-admin-a', method: 'POST', body: {} }),
+      w.req(`/api/admin/appointments/${id}`, {
+        user: 'user-admin-a', method: 'PATCH', body: { startAt: newStart },
+      }),
+    ]);
+    // Exactamente una gana; la perdedora es 409 (CAS) o 422 si alcanzó
+    // a leer la cita ya cancelada (terminal_time_locked).
+    expect([cancelRes.status, patchRes.status].filter((s) => s === 200)).toHaveLength(1);
+    expect([409, 422]).toContain(cancelRes.status === 200 ? patchRes.status : cancelRes.status);
+    const fresh = w.jobsOf(id).filter((j) => !String(j.idempotency_key).startsWith('seed-'));
+    if (cancelRes.status === 200) {
+      // Ganó cancelar: no resucitan slots ni avisos de reagendado.
+      expect(w.appt(id)!.status).toBe('cancelled');
+      expect(w.appt(id)!.starts_at).toBe(oldStart);
+      expect(w.slotsOf(id)).toHaveLength(0);
+      expect(fresh.map((j) => j.template_key)).toEqual(['appointment_cancelled']);
+      expect(w.pendingJobs(id)).toHaveLength(0);
+    } else {
+      // Ganó reagendar: la cancelación perdedora no liberó el horario
+      // nuevo ni canceló los recordatorios de la ganadora.
+      expect(w.appt(id)!.status).toBe('confirmed');
+      expect(w.appt(id)!.starts_at).toBe(newStart);
+      const cells = w.slotsOf(id);
+      expect(cells).toHaveLength(8);
+      expect(cells[0].slot_start).toBe(newStart);
+      expect(fresh.filter((j) => j.template_key === 'appointment_cancelled')).toHaveLength(0);
+      expect(fresh.filter((j) => j.template_key === 'appointment_rescheduled')).toHaveLength(1);
+      expect(w.pendingJobs(id).map((j) => j.template_key)).toEqual([
+        'appointment_reminder', 'appointment_reminder',
+      ]);
+    }
+  });
+
+  it('reagendar a horario ocupado falla sin liberar slots ni cancelar avisos', async () => {
+    const w = await makeWorld();
+    const start = slot(MON, '16:40');
+    const id = w.seedAppointment({ startsAt: start, jobs: 'full' });
+    w.seedAppointment({ startsAt: slot(MON, '17:20') });
+    const res = await w.req(`/api/admin/appointments/${id}`, {
+      user: 'user-admin-a', method: 'PATCH', body: { startAt: slot(MON, '17:20') },
+    });
+    expect(res.status).toBe(409);
+    expect(w.appt(id)!.starts_at).toBe(start);
+    expect(w.appt(id)!.status).toBe('confirmed');
+    const cells = w.slotsOf(id);
+    expect(cells).toHaveLength(8);
+    expect(cells[0].slot_start).toBe(start);
+    // Avisos sembrados intactos y ningún aviso nuevo de la fallida.
+    expect(w.pendingJobs(id)).toHaveLength(3);
+    expect(w.jobsOf(id).filter((j) => !String(j.idempotency_key).startsWith('seed-'))).toHaveLength(0);
+  });
+
+  it('dos reagendados concurrentes al mismo destino: la perdedora conserva horario, slots y avisos', async () => {
+    const w = await makeWorld();
+    const startA = slot(MON, '16:40');
+    const startB = slot(addDays(MON, 1), '16:40');
+    const target = slot(MON, '18:00');
+    const idA = w.seedAppointment({ startsAt: startA, jobs: 'full' });
+    const idB = w.seedAppointment({ startsAt: startB, jobs: 'full' });
+    const [rA, rB] = await Promise.all([
+      w.req(`/api/admin/appointments/${idA}`, {
+        user: 'user-admin-a', method: 'PATCH', body: { startAt: target },
+      }),
+      w.req(`/api/admin/appointments/${idB}`, {
+        user: 'user-admin-a', method: 'PATCH', body: { startAt: target },
+      }),
+    ]);
+    expect([rA.status, rB.status].sort()).toEqual([200, 409]);
+    const loserId = rA.status === 409 ? idA : idB;
+    const loserStart = rA.status === 409 ? startA : startB;
+    const winnerId = rA.status === 200 ? idA : idB;
+    expect(w.appt(winnerId)!.starts_at).toBe(target);
+    expect(w.slotsOf(winnerId)[0].slot_start).toBe(target);
+    // Perdedora intacta: batch revertido / CAS, sin liberar su horario.
+    expect(w.appt(loserId)!.starts_at).toBe(loserStart);
+    expect(w.appt(loserId)!.status).toBe('confirmed');
+    const cells = w.slotsOf(loserId);
+    expect(cells).toHaveLength(8);
+    expect(cells[0].slot_start).toBe(loserStart);
+    expect(w.pendingJobs(loserId)).toHaveLength(3);
+    expect(w.jobsOf(loserId).filter((j) => !String(j.idempotency_key).startsWith('seed-'))).toHaveLength(0);
+  });
+});
+
+/* ------------------------------------------------------------------ */
 /* Reagendar                                                           */
 /* ------------------------------------------------------------------ */
 
@@ -1500,6 +1618,67 @@ describe('conversaciones: reply honesto y closed no se reabre', () => {
         globalThis.fetch = originalFetch;
       }
       expect(fetches, JSON.stringify(envOver)).toBe(0);
+    }
+  });
+
+  it('reply manual por Zapier: accepted_by_zapier y metadata completa para reintento', async () => {
+    const w = await makeWorld({
+      APP_ENV: 'production',
+      DEMO_MODE: 'false',
+      META_PAGE_ID: '1121622451045438',
+      ZAPIER_BRIDGE_SECRET: 'secreto-puente-zapier-de-prueba-123456',
+      ZAPIER_OUTBOUND_WEBHOOK_URL: 'https://hooks.zapier.com/hooks/catch/123456/abcdef/',
+    });
+    const convId = seedConversation(w);
+    const originalFetch = globalThis.fetch;
+    let failHook = false;
+    globalThis.fetch = (async () =>
+      new Response('{}', { status: failHook ? 500 : 200 })) as typeof fetch;
+    try {
+      const res = await w.req(`/api/admin/conversations/${convId}/reply`, {
+        user: 'user-admin-a', method: 'POST', body: { body: 'Respuesta manual' },
+      });
+      expect(res.status).toBe(201);
+      const data = await jsonOf(res);
+      expect(data.delivery).toBe('accepted_by_zapier');
+      expect(String(data.detail)).toContain('accepted_by_zapier');
+      let row = w.db.one(
+        `SELECT status, metadata_json FROM messages
+          WHERE conversation_id = ? AND direction = 'outbound' ORDER BY created_at DESC LIMIT 1`,
+        convId,
+      )!;
+      expect(row.status).toBe('sent');
+      let metadata = JSON.parse(String(row.metadata_json)) as Record<string, unknown>;
+      expect(metadata.delivery).toBe('accepted_by_zapier');
+      expect(metadata.transport).toBe('zapier');
+      expect(metadata.send_status).toBe('sent');
+      expect(metadata.zapier_attempts).toBe(1);
+      expect(metadata.page_id).toBe('1121622451045438');
+      expect(typeof metadata.inbound_at).toBe('string');
+
+      // Si el Catch Hook falla, la fila queda recogible por el cron:
+      // transport zapier + send_status failed + attempts/inbound_at.
+      failHook = true;
+      const res2 = await w.req(`/api/admin/conversations/${convId}/reply`, {
+        user: 'user-admin-a', method: 'POST', body: { body: 'Otra respuesta' },
+      });
+      const data2 = await jsonOf(res2);
+      expect(data2.sent).toBe(false);
+      expect(data2.delivery).toBe('failed');
+      expect(String(data2.detail)).toContain('reintento automático');
+      row = w.db.one(
+        `SELECT status, metadata_json FROM messages
+          WHERE conversation_id = ? AND direction = 'outbound' ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+        convId,
+      )!;
+      expect(row.status).toBe('failed');
+      metadata = JSON.parse(String(row.metadata_json)) as Record<string, unknown>;
+      expect(metadata.transport).toBe('zapier');
+      expect(metadata.send_status).toBe('failed');
+      expect(metadata.zapier_attempts).toBe(1);
+      expect(typeof metadata.inbound_at).toBe('string');
+    } finally {
+      globalThis.fetch = originalFetch;
     }
   });
 

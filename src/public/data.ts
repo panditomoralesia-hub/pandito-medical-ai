@@ -29,13 +29,19 @@ export interface NormSite {
   // undefined = el backend no lo dijo: el aviso demo se muestra (solo se
   // oculta con un false explícito, espejo de Google conectado).
   availabilityDemo: boolean | undefined;
+  // tenant.isDemo del API (is_demo en D1): undefined = el backend no lo
+  // dijo y el banner DEMO se queda (fail-closed); solo un false
+  // explícito lo retira. No confundir con availabilityDemo, que habla
+  // del espejo de Google, no de si el tenant es demo.
+  isDemo: boolean | undefined;
 }
 
 // Teléfono/WhatsApp público autorizado por Pandito (2026-12-07) para la
 // Dra. Blanca Carranza. Es SOLO contacto visible: la automatización sigue
 // por Messenger/correo, sin canal de notificaciones por WhatsApp. Editable
 // vía settings.site.phone / settings.site.whatsapp. El fallback confirmado
-// solo entra en tenant demo cuando settings.site está ausente (o la API
+// solo entra en el tenant de la Dra. Blanca (isBlancaTenant: id
+// tenant-demo o slug demo/ginecologia) cuando settings.site está ausente (o la API
 // cayó y se usa FALLBACK_SITE): si settings viene presente —aunque sea {}
 // o traiga el campo ''/null/espacios/inválido— ese tombstone se respeta y
 // el contacto queda vacío («por confirmar» / enlaces ocultos), sin
@@ -83,8 +89,9 @@ export function safeHttpsUrl(raw: unknown): string {
  * Foto real de la Dra. Blanca Carranza (recibida 2026-12-07, rostro intacto,
  * fondo suavizado, sin EXIF). Activos same-origin en public/images/; si el
  * <img> falla, la UI cae a las iniciales. Precedencia: settings.site.
- * doctorPhotoUrl válido > doctors[].photoUrl válido > fallback demo SOLO
- * sin settings/API y en tenant demo (o FALLBACK_SITE). Si settings trae
+ * doctorPhotoUrl válido > doctors[].photoUrl válido > fallback SOLO
+ * sin settings/API y en el tenant de la Dra. Blanca (isBlancaTenant:
+ * slug demo o ginecologia, o FALLBACK_SITE). Si settings trae
  * doctorPhotoUrl explícitamente vacío/null (el editor quitó la foto), se
  * muestran iniciales: no reaparece el demo ni la foto de doctors[], y en
  * otro tenant nunca se muestra esta foto ajena.
@@ -304,7 +311,13 @@ const fallbackFaqForContact = (phone: string, whatsapp: string): FaqItem[] =>
     }
     return f;
   });
-const FALLBACK_PRIVACY = 'Esta es una demostración de la plataforma, no el aviso de privacidad definitivo del consultorio. Antes de operar con pacientes reales debe publicarse aquí el aviso completo: qué datos se recaban, para qué se usan, cuánto tiempo se conservan, si se comparten con terceros y cómo ejercer tus derechos de acceso, rectificación, cancelación y oposición.';
+const FALLBACK_PRIVACY = [
+  'Esta es una demostración de la plataforma, no el aviso de privacidad definitivo del consultorio. El aviso completo (borrador pendiente de revisión legal) está en la página de Privacidad enlazada al pie de esta página, junto con los Términos y la página para eliminar tus datos.',
+  'En resumen: tus datos de contacto y de cita se usan solo para gestionar tu cita y enviarte avisos por el canal que elijas. Intervienen, según la integración activa, Cloudflare (alojamiento y base de datos), Meta (Messenger), Zapier (puente de transporte de Messenger), Resend (correo), DeepSeek (asistente automatizada) y Google Calendar (espejo opcional de agenda, que puede copiar tu nombre, contacto y servicio al calendario de la profesional). No es expediente clínico: no envíes diagnósticos ni estudios por formularios o mensajes.',
+  'Si escribes por Messenger a Ginecología Integral Gto puede atenderte «Inés», una asistente automatizada (no es una persona ni personal médico); puedes pedir hablar con una persona en cualquier momento.',
+  'Plazos previstos en el borrador: contacto y citas se revisan para borrado o anonimización a los 24 meses de tu última cita; conversaciones y avisos, a los 12 meses; lista de espera, hasta atenderla, cancelarla o 6 meses.',
+  'Derechos ARCO (acceso, rectificación, cancelación y oposición) de Ginecología Integral Gto: ginecologiaintegralgto@gmail.com.',
+].join('\n\n');
 
 /** Horarios crudos (camelCase/snake_case) -> 7 días normalizados.
  *  Sin filas utilizables devuelve los 7 días cerrados; quien llama decide
@@ -331,6 +344,22 @@ export function normalizeBusinessHours(raw: BusinessHour[] | null | undefined): 
   });
 }
 
+/**
+ * Identidad del consultorio de la Dra. Blanca, slug-agnóstica: es el
+ * mismo tenant antes y después de la conversión a tenant real
+ * (docs/TENANT-REAL.md: el id interno `tenant-demo` se conserva y solo
+ * cambia el slug `demo` -> `ginecologia`, con is_demo 1 -> 0). Su foto
+ * real, su contacto confirmado y su FAQ de respaldo se reconocen por
+ * esa identidad —id interno o cualquiera de sus dos slugs—, nunca por
+ * isDemo: con is_demo=0 la foto sigue siendo suya y no se borra, y en
+ * cualquier otro tenant sigue siendo foto/contacto ajenos.
+ */
+export function isBlancaTenant(tenant: { id?: unknown; slug?: unknown } | null | undefined): boolean {
+  const id = str(tenant?.id);
+  const slug = str(tenant?.slug).toLowerCase();
+  return id === 'tenant-demo' || slug === 'demo' || slug === 'ginecologia';
+}
+
 export function normalizeSite(raw: PublicSite | null): NormSite {
   // settings.site ausente (null/undefined: sin fila o API caída) no es lo
   // mismo que settings presente vacío/inválido ({}, '', null en un campo,
@@ -344,7 +373,10 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
   const hasSettings = siteIsObject && Object.keys(site).length > 0;
   const tenantSlug = str(raw?.tenant?.slug) || 'demo';
   const settingsAbsent = siteInput === undefined || siteInput === null;
-  const confirmedContactFallback = tenantSlug === 'demo' && settingsAbsent;
+  // Sin tenant en el payload (API caída, normalizeSite(null)) rige el
+  // default histórico demo de arriba: es el fallback del consultorio.
+  const esBlanca = isBlancaTenant(raw?.tenant) || !raw?.tenant;
+  const confirmedContactFallback = esBlanca && settingsAbsent;
   // Contacto público por campo, sin cruce teléfono<->WhatsApp (un phone a
   // secas no implica WhatsApp ni al revés, igual que en el servidor): cada
   // enlace sale solo de su campo declarado en settings.site o, si esa
@@ -352,7 +384,7 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
   // está presente en settings —''/null/espacios/inválida— manda ella: la
   // raíz y los alias viejos no resucitan el contacto quitado, igual que
   // con la foto. El confirmado solo entra si settings está ausente en
-  // tenant demo (y, para teléfono/WhatsApp, la raíz tampoco declara
+  // el tenant de la Dra. Blanca (y, para teléfono/WhatsApp, la raíz tampoco declara
   // contacto: si la API ya declaró un número, no se mezcla el demo).
   const siteRecord = site as Record<string, unknown>;
   const rawRecord = (raw ?? {}) as Record<string, unknown>;
@@ -390,12 +422,12 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
     site.mapUrl = site.map_url;
   const faqRaw = parse<unknown[]>(raw?.settings?.faq);
   // FALLBACK_FAQ trae datos del consultorio demo (dirección de la Dra.
-  // Blanca): solo en tenant demo, y su teléfono/WhatsApp se adapta al
+  // Blanca): solo en su tenant (demo o ginecologia), y su teléfono/WhatsApp se adapta al
   // contacto normalizado para no resucitar un tombstone. Otro tenant sin
   // FAQ propia queda vacío y la UI dice "por confirmar", sin datos ajenos.
   const faq: FaqItem[] = (Array.isArray(faqRaw) && faqRaw.length
     ? faqRaw.map((f) => { const o = (f ?? {}) as Record<string, unknown>; return { question: str(o.question, o.q, o.pregunta), answer: str(o.answer, o.a, o.respuesta) }; }).filter(f => f.question && f.answer)
-    : tenantSlug === 'demo' ? fallbackFaqForContact(contactPhone, contactWhatsapp) : []).map(f => /vigencia/i.test(f.question)
+    : esBlanca ? fallbackFaqForContact(contactPhone, contactWhatsapp) : []).map(f => /vigencia/i.test(f.question)
       // Precio permanente (Pandito 2026-12-07): sin vigencia, cuenta regresiva ni escasez.
       ? { question: '¿El precio de $1,200 es permanente?', answer: 'Sí. El chequeo ginecológico completo cuesta $1,200 MXN de forma permanente, sin fecha de término.' }
       // Pregunta y respuesta son prosa visible: sin URLs crudas (los
@@ -427,7 +459,7 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
     id: String(c.id), name: cleanText(c.name) || 'Consultorio', address: cleanText(c.address), city: cleanText(c.city),
     phone: str(c.phone), email: str(c.email), mapUrl: safeHttpsUrl(str(c.mapUrl, c.map_url)),
   }));
-  // El activo demo de la Dra. Blanca es foto ajena en otro tenant, venga
+  // La foto real de la Dra. Blanca es foto ajena en otro tenant, venga
   // como ruta, con query/hash o como URL absoluta a ese mismo archivo.
   const isDemoPhoto = (url: string): boolean => {
     if (!url) return false;
@@ -442,7 +474,7 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
       id: String(d.id), name: cleanText(d.fullName, d.full_name, d.name) || 'Doctora',
       title: cleanText(d.title, d.specialty), bio: cleanText(d.bio),
       education: cleanList(d.education ?? d.credentials), clinicId: str(d.clinicId, d.clinic_id),
-      photoUrl: tenantSlug !== 'demo' && isDemoPhoto(photo) ? '' : photo,
+      photoUrl: !esBlanca && isDemoPhoto(photo) ? '' : photo,
     };
   });
   const hours: NormHour[] = normalizeBusinessHours(raw?.businessHours);
@@ -471,10 +503,10 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
   // el activo demo por un valor explícito que no pasó la validación.
   let doctorPhotoUrl = photoKeyPresent ? safePhotoUrl(photoSetting)
     : d0?.photoUrl
-      || (!hasSettings && tenantSlug === 'demo' ? DEMO_DOCTOR_PHOTO.webp : '');
-  // Foto ajena: el activo demo de la Dra. Blanca nunca sale en otro tenant,
+      || (!hasSettings && esBlanca ? DEMO_DOCTOR_PHOTO.webp : '');
+  // Foto ajena: la foto de la Dra. Blanca nunca sale en otro tenant,
   // venga de settings, de doctors[] o del fallback.
-  if (tenantSlug !== 'demo' && isDemoPhoto(doctorPhotoUrl)) doctorPhotoUrl = '';
+  if (!esBlanca && isDemoPhoto(doctorPhotoUrl)) doctorPhotoUrl = '';
   // Dirección visible sin URLs crudas; la ciudad no se repite si ya viene
   // dentro de la dirección declarada.
   const siteAddress = cleanText(site.address); const siteCity = cleanText(site.city);
@@ -484,7 +516,7 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
   return {
     tenantSlug,
     clinicName: cleanText(site.clinicName, site.name, raw?.tenant?.name, c0?.name)
-      || (tenantSlug === 'demo' ? 'Ginecología Integral Gto' : 'Consultorio'),
+      || (esBlanca ? 'Ginecología Integral Gto' : 'Consultorio'),
     // Defaults sin promesas no confirmadas (ni experiencia, ni trato, ni
     // filas/llamadas): solo nombran la sección y lo que la página muestra.
     tagline: cleanText(site.tagline) || 'Información del consultorio',
@@ -522,13 +554,20 @@ export function normalizeSite(raw: PublicSite | null): NormSite {
     availabilityDemo: typeof raw?.availabilityDemo === 'boolean' ? raw.availabilityDemo
       : typeof raw?.googleMirrorConnected === 'boolean' ? !raw.googleMirrorConnected
       : undefined,
+    // isDemo camelCase del API; is_demo/1/0 defensivo para payloads
+    // legacy. Cualquier otra cosa = no lo dijo (banner visible).
+    isDemo: (() => {
+      const v = (raw?.tenant as Record<string, unknown> | undefined)?.isDemo
+        ?? (raw?.tenant as Record<string, unknown> | undefined)?.is_demo;
+      return v === true || v === 1 ? true : v === false || v === 0 ? false : undefined;
+    })(),
   };
 }
 
 // Sin API: se exhiben los datos públicos reales del consultorio (flyer 2026-12-07),
 // pero la reserva queda desactivada (apiDown): ningún id de aquí se usa para agendar.
 export const FALLBACK_SITE: PublicSite = {
-  tenant: { id: 'tenant-demo', slug: 'demo', name: 'Ginecología Integral Gto' },
+  tenant: { id: 'tenant-demo', slug: 'demo', name: 'Ginecología Integral Gto', isDemo: true },
   settings: {
     site: {
       clinicName: 'Ginecología Integral Gto',

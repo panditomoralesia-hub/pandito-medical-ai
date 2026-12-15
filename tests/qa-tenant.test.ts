@@ -720,7 +720,7 @@ describe('QA tenant: demo guard en producción', () => {
   it('login bloquea cuentas demo con APP_ENV=production o DEMO_MODE=false, sin enumerar', () => {
     // Guard unificado en worker/auth/demo-guard.ts: auth lo importa y lo
     // aplica al login, sin copia local que pueda divergir.
-    expect(AUTH).toMatch(/import \{ isDemoAccessBlocked \} from '..\/auth\/demo-guard'/);
+    expect(AUTH).toMatch(/import \{ isDemoAccessBlocked(?:, \w+)? \} from '..\/auth\/demo-guard'/);
     expect(AUTH).toMatch(/const demoBlocked = isDemoAccessBlocked\(c\.env, input\.email\)/);
     expect(AUTH).not.toMatch(/function isDemoLoginBlocked/);
     expect(DEMO_GUARD).toMatch(/DEMO_EMAIL_SUFFIX = '@demo\.panditomedical\.ai'/);

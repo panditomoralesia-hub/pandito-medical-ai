@@ -26,6 +26,11 @@ const google = vi.hoisted(() => {
 vi.mock('../worker/integrations/google-calendar', () => ({
   syncAppointment: google.syncAppointment,
   syncBusySlots: google.syncBusySlots,
+  getGoogleBusyFreshness: vi.fn(async () => ({
+    applicable: false, fresh: false, blocksAvailability: false,
+    busySyncedAt: null, ageMs: null, maxAgeMs: 1_800_000,
+    connectionError: false, reason: 'not_connected',
+  })),
 }));
 
 const cron = vi.hoisted(() => ({
@@ -212,24 +217,43 @@ class FakeDb {
     return [];
   }
 
+  /** Guarda CAS de batch: EXISTS (SELECT 1 FROM appointments WHERE …)
+   *  con binds al final; se evalúa contra la fila actual (IS = igualdad
+   *  null-safe), igual que SQLite. Sin guarda en el SQL => true. */
+  private guardSatisfied(s: string, b: any[]): boolean {
+    const m = s.match(/EXISTS \(SELECT 1 FROM appointments WHERE (.+)\)$/);
+    if (!m) return true;
+    const conds = m[1].split(' AND ').map((x) => x.trim());
+    const guardBinds = b.slice(b.length - conds.filter((x) => x.includes('?')).length);
+    let bi = 0;
+    const checks = conds.map((cond) => {
+      const [col, raw] = cond.split(/ IS |=/).map((x) => x.trim());
+      const expected = raw === '?' ? guardBinds[bi++] : raw.replace(/^'|'$/g, '');
+      return { col, expected: expected ?? null };
+    });
+    return this.appointments.some((a) =>
+      checks.every(({ col, expected }) => (a[col] ?? null) === expected));
+  }
+
   run(sql: string, b: any[]): number {
     const s = sql.replace(/\s+/g, ' ').trim();
-    const insert = s.match(/^INSERT (OR IGNORE )?INTO (\w+) \(([^)]+)\) VALUES/);
+    const insert = s.match(/^INSERT (OR IGNORE )?INTO (\w+) \(([^)]+)\) (VALUES|SELECT)/);
     if (insert) {
-      const [, orIgnore, table, colsRaw] = insert;
+      const [, orIgnore, table, colsRaw, form] = insert;
+      if (!this.guardSatisfied(s, b)) return 0; // perdió la carrera CAS
       const cols = colsRaw.split(',').map((x) => x.trim());
       const row: Row = {};
-      cols.forEach((col, i) => { row[col] = b[i] ?? null; });
-      // Literales en VALUES (p. ej. 'pending', 'notifications') no consumen
-      // bind: realinear si hay menos binds que columnas.
-      if (b.length < cols.length) {
-        const values = s.slice(s.indexOf('VALUES')).match(/\(([^)]+)\)/)?.[1].split(',').map((x) => x.trim()) ?? [];
-        let bi = 0;
-        cols.forEach((col, i) => {
-          const v = values[i] ?? '?';
-          row[col] = v === '?' ? (b[bi++] ?? null) : v.replace(/^'|'$/g, '');
-        });
-      }
+      // Literales (p. ej. 'pending') no consumen bind; la forma SELECT
+      // guardada trae los binds de la guarda después de los valores.
+      const valuesRaw = form === 'VALUES'
+        ? s.slice(s.indexOf('VALUES')).match(/\(([^)]+)\)/)?.[1] ?? ''
+        : s.slice(s.indexOf(' SELECT ') + 8, s.indexOf(' WHERE EXISTS'));
+      const values = valuesRaw.split(',').map((x) => x.trim());
+      let bi = 0;
+      cols.forEach((col, i) => {
+        const v = values[i] ?? '?';
+        row[col] = v === '?' ? (b[bi++] ?? null) : v.replace(/^'|'$/g, '');
+      });
       const target: Record<string, Row[]> = {
         patients: this.patients, appointments: this.appointments,
         notification_jobs: this.jobs, consents: this.consents, appointment_slots: this.slots, services: this.services,
@@ -242,6 +266,7 @@ class FakeDb {
       return 1;
     }
     if (s.startsWith('UPDATE notification_jobs')) {
+      if (!this.guardSatisfied(s, b)) return 0;
       const [, tenant, appointmentId] = b;
       let changes = 0;
       for (const j of this.jobs) {
@@ -256,6 +281,16 @@ class FakeDb {
       const tenant = b[b.length - 2]; const id = b[b.length - 1];
       const a = this.appointments.find((x) => x.tenant_id === tenant && x.id === id);
       if (!a) return 0;
+      // CAS: WHERE status IS ? AND starts_at IS ? AND updated_at IS ?
+      // (binds tras los del SET, antes de tenant/id). Si la fila ya
+      // cambió, 0 cambios como en SQLite.
+      if (s.includes('status IS ?')) {
+        const setBinds = (setPart.match(/\?/g) ?? []).length;
+        const [expStatus, expStarts, expUpdated] = b.slice(setBinds, setBinds + 3);
+        if ((a.status ?? null) !== (expStatus ?? null)
+          || (a.starts_at ?? null) !== (expStarts ?? null)
+          || (a.updated_at ?? null) !== (expUpdated ?? null)) return 0;
+      }
       let bi = 0;
       for (const assign of setPart.split(',').map((x) => x.trim())) {
         const [col, raw] = assign.split('=').map((x) => x.trim());
@@ -276,6 +311,7 @@ class FakeDb {
       return 1;
     }
     if (s.startsWith('DELETE FROM appointment_slots')) {
+      if (!this.guardSatisfied(s, b)) return 0;
       const before = this.slots.length;
       this.slots = this.slots.filter((x) => !(x.tenant_id === b[0] && x.appointment_id === b[1]));
       return before - this.slots.length;

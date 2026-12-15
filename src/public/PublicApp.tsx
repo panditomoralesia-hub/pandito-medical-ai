@@ -3,7 +3,7 @@ import {
   Baby, CalendarCheck2, Check, ChevronDown, Clock, Flower2, GraduationCap, HeartHandshake, Leaf, Mail, MapPin,
   Menu, MessageCircle, Phone, ShieldCheck, Sparkles, Star, Stethoscope, Users, X,
 } from 'lucide-react';
-import { publicApi, fmtMoney } from '../lib/api';
+import { publicApi, fmtMoney, resolvePublicTenantSlug } from '../lib/api';
 import { Button, Card, Badge, Modal, Spinner, Alert, cx } from '../components/ui';
 import { normalizeSite, FALLBACK_SITE, DAY_NAMES, fmtHour, phoneHref, whatsappHref, DEMO_DOCTOR_PHOTO, type NormSite } from './data';
 import BookingFlow from './BookingFlow';
@@ -141,7 +141,7 @@ function SitePage() {
   const [colors, setColors] = useState<SiteColors>(FALLBACK_COLORS);
   const [apiDown, setApiDown] = useState(false);
   const [booking, setBooking] = useState<{ open: boolean; serviceId?: string; direct?: boolean }>({ open: false });
-  // Enlace directo (Messenger): /?reservar=1&tenant=demo&serviceId=... abre la reserva al cargar.
+  // Enlace directo (Messenger): /?reservar=1&tenant=<slug>&serviceId=... abre la reserva al cargar.
   const deepLink = useMemo(() => {
     const q = new URLSearchParams(location.search);
     const r = (q.get('reservar') ?? '').toLowerCase();
@@ -155,7 +155,11 @@ function SitePage() {
 
   useEffect(() => {
     let alive = true;
-    const tenant = new URLSearchParams(location.search).get('tenant') || 'demo';
+    // Slug-agnóstico: en <slug>.recepcionmedica.com manda el hostname
+    // (tras la conversión, ginecologia sin depender del default demo);
+    // en workers.dev/localhost manda ?tenant= o el default demo, y el
+    // servidor cae al único tenant activo si demo ya no existe.
+    const tenant = resolvePublicTenantSlug(location.hostname, location.search);
     publicApi.site(tenant)
       .then(r => { if (alive) { setSite(normalizeSite(r)); setColors(colorsFromSite(r?.settings?.site)); } })
       .catch(() => { if (alive) {
@@ -193,7 +197,10 @@ function SitePage() {
   }, [site]);
 
   const colorVars = siteColorVars(colors);
-  if (!site) return <div className="min-h-dvh bg-[#fffaf7]" style={colorVars}><DemoBanner />
+  // Carga sin banner DEMO: aún no se conoce tenant.isDemo y un tenant
+  // real no debe parpadear como demo. Al cargar, showDemo manda
+  // (fail-closed: solo isDemo=false explícito lo retira).
+  if (!site) return <div className="min-h-dvh bg-[#fffaf7]" style={colorVars}>
     <main id="contenido" tabIndex={-1}><Spinner label="Cargando consultorio…" className="pt-32" /></main></div>;
 
   const doctor = site.doctors[0];
@@ -234,11 +241,18 @@ function SitePage() {
       ? `Lunes a viernes · primera cita ${daySlots[0]} · última ${daySlots[daySlots.length - 1]}`
       : `Primera cita ${daySlots[0]} · última ${daySlots[daySlots.length - 1]}`;
   const includeCards = includes.length ? includes : site.specialties;
+  // Banner/etiquetas DEMO: solo se retiran con tenant.isDemo=false
+  // explícito del API (is_demo=0). Ausente o true = demo visible
+  // (fail-closed); nunca se inventa un tenant real desde el slug.
+  const showDemo = site.isDemo !== false;
+  // «Inés» es el nombre de la asistente de este consultorio; en otro
+  // tenant no se le atribuye ese nombre.
+  const esGinecologiaIntegral = /ginecolog[ií]a integral/i.test(site.clinicName);
 
   // Sin skip-link propio: el shell (App.tsx) ya monta el único
   // "Saltar al contenido" hacia #contenido; duplicarlo confunde al teclado.
   return <div className="min-h-dvh overflow-x-clip bg-[#fffaf7] text-ink antialiased" style={colorVars}>
-    <DemoBanner clinicName={site.clinicName} />
+    {showDemo && <DemoBanner clinicName={site.clinicName} />}
     <style>{`
       @keyframes floaty{0%,100%{transform:translateY(0) rotate(0deg)}50%{transform:translateY(-12px) rotate(4deg)}}
       @keyframes spinSlow{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
@@ -404,7 +418,7 @@ function SitePage() {
         {[
           ['1', 'Elige tu horario', scheduleLine || 'Consulta los horarios disponibles en línea.'],
           ['2', 'Deja tus datos', 'Nombre y contacto, sin crear cuenta.'],
-          ['3', 'Recibe tu código de cita', 'Al confirmar lo ves en pantalla, con tu enlace seguro para cancelar o reagendar. En esta demo los avisos por correo o Messenger están en prueba y aún no se envían.'],
+          ['3', 'Recibe tu código de cita', `Al confirmar lo ves en pantalla, con tu enlace seguro para cancelar o reagendar.${site.availabilityDemo !== false ? ' Mientras la disponibilidad sea de ejemplo, los avisos por correo o Messenger están en prueba y aún no se envían.' : ''}`],
         ].map(([n, t, d]) => <div key={n} className="flex gap-4">
           <span aria-hidden className="grid size-12 shrink-0 place-items-center rounded-t-full rounded-b-2xl border border-[#e7d3ae] bg-gradient-to-br from-white to-[#f7efe3] font-serif text-[22px] font-semibold italic text-[var(--site-primary-strong)] shadow-sm">{n}</span>
           <span><span className="block font-serif text-[22px] font-semibold leading-snug">{t}</span>
@@ -617,7 +631,8 @@ function SitePage() {
               {site.email && <a href={`mailto:${site.email}`}
                 className="site-cta-btn inline-flex min-h-[52px] max-w-full items-center justify-center gap-2 break-all rounded-full border border-white/60 px-5 text-sm font-semibold transition hover:bg-white/10 sm:px-7 sm:text-base"><Mail className="size-5 shrink-0" /> {site.email}</a>}
             </div>
-            <p className="mx-auto mt-6 max-w-xl text-sm leading-relaxed text-white">{site.phone || site.whatsapp ? 'El teléfono y WhatsApp son contacto directo con el consultorio; la' : 'La'} confirmación y los recordatorios de tu cita llegan por correo o Messenger — en esta demo esa automatización está en prueba y aún no envía mensajes reales.</p>
+            <p className="mx-auto mt-6 max-w-xl text-sm leading-relaxed text-white">{site.phone || site.whatsapp ? 'El teléfono y WhatsApp son contacto directo con el consultorio; la' : 'La'} confirmación y los recordatorios de tu cita llegan por correo o Messenger{site.availabilityDemo !== false ? ' — mientras la disponibilidad sea de ejemplo, esa automatización está en prueba y aún no envía mensajes reales' : ''}.</p>
+            {site.messengerUrl && esGinecologiaIntegral && <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-white">Si escribes por Messenger puede atenderte <strong>«Inés», nuestra asistente automatizada</strong>: no es una persona ni personal médico, solo ayuda con información y citas. Puedes pedir hablar con una persona en cualquier momento. No compartas diagnósticos ni estudios por el chat.</p>}
           </div>
         </div>
       </div>
@@ -630,7 +645,7 @@ function SitePage() {
         <div>
           <p className="flex items-center gap-2 font-serif text-[22px] font-semibold"><Flower2 className="size-6 shrink-0 text-[var(--site-primary-strong)]" /> {site.clinicName}</p>
           <p className="mt-3 text-sm leading-relaxed text-ink/80">{site.tagline}. Atención ginecológica integral con agenda en línea.</p>
-          <Badge tone="gold" className="mt-4">DEMO — plataforma en demostración</Badge>
+          {showDemo && <Badge tone="gold" className="mt-4">DEMO — plataforma en demostración</Badge>}
         </div>
         <nav aria-label="Pie de página">
           <p className="font-serif text-[20px] font-semibold">Explora</p>
@@ -649,12 +664,15 @@ function SitePage() {
             {site.email && <li><a className="flex min-h-11 min-w-0 items-center gap-2 break-all site-link" href={`mailto:${site.email}`}><Mail className="size-4 shrink-0 text-[var(--site-primary-strong)]" />{site.email}</a></li>}
             {site.messengerUrl && <li><a className="flex min-h-11 items-center gap-2 site-link" href={site.messengerUrl} target="_blank" rel="noreferrer"><MessageCircle className="size-4 shrink-0 text-[var(--site-primary-strong)]" />Messenger</a></li>}
             <li><button className="flex min-h-11 cursor-pointer items-center font-semibold text-[var(--site-primary-strong)] hover:underline" onClick={() => setPrivacyOpen(true)}>{site.privacyTitle}</button></li>
+            <li><a className="flex min-h-11 items-center site-link hover:underline" href="/privacidad">Aviso de privacidad</a></li>
+            <li><a className="flex min-h-11 items-center site-link hover:underline" href="/terminos">Términos del servicio</a></li>
+            <li><a className="flex min-h-11 items-center site-link hover:underline" href="/eliminar-datos">Eliminar mis datos (ARCO)</a></li>
             <li><a className="flex min-h-11 items-center site-link hover:underline" href="/admin">Acceso del consultorio</a></li>
           </ul>
         </div>
       </div>
       <p className="mx-auto mt-10 max-w-6xl px-4 text-center text-xs leading-relaxed text-ink/75 sm:px-6">
-        © {new Date().getFullYear()} {site.clinicName} · Demostración de PANDITO MEDICAL AI; aún no opera con pacientes reales. No sustituye una consulta médica.
+        © {new Date().getFullYear()} {site.clinicName} · {showDemo ? 'Demostración de PANDITO MEDICAL AI; aún no opera con pacientes reales. ' : ''}No sustituye una consulta médica ni atiende urgencias (911).
       </p>
     </footer>
 
@@ -679,6 +697,11 @@ function SitePage() {
     <Modal open={privacyOpen} onClose={() => setPrivacyOpen(false)} title={site.privacyTitle} wide>
       <div className="space-y-4 leading-relaxed text-ink/85">
         {site.privacyBody.split(/\n{2,}/).map((p, i) => <p key={i}><RichText text={p} /></p>)}
+        <p className="flex flex-wrap gap-x-4 gap-y-1">
+          <a className="inline-flex min-h-11 items-center font-semibold text-[var(--site-primary-strong)] underline" href="/privacidad">Aviso de privacidad completo</a>
+          <a className="inline-flex min-h-11 items-center font-semibold text-[var(--site-primary-strong)] underline" href="/terminos">Términos</a>
+          <a className="inline-flex min-h-11 items-center font-semibold text-[var(--site-primary-strong)] underline" href="/eliminar-datos">Eliminar mis datos</a>
+        </p>
       </div>
       <Button className="site-cta-btn mt-6 w-full" onClick={() => setPrivacyOpen(false)}>Entendido</Button>
     </Modal>

@@ -15,6 +15,11 @@ const googleMirror = vi.hoisted(() => ({
 vi.mock('../worker/integrations/google-calendar', () => ({
   syncAppointment: googleMirror.syncAppointment,
   syncBusySlots: googleMirror.syncBusySlots,
+  getGoogleBusyFreshness: vi.fn(async () => ({
+    applicable: false, fresh: false, blocksAvailability: false,
+    busySyncedAt: null, ageMs: null, maxAgeMs: 1_800_000,
+    connectionError: false, reason: 'not_connected',
+  })),
 }));
 import {
   GRID_SLOT_MINUTES,
@@ -1335,6 +1340,44 @@ describe('cierre booking: identidad, waitlist y disponibilidad por clínica', ()
       ),
     ).rejects.toMatchObject({ status: 400, code: 'email_required' });
     expect(db.batchStatements).toEqual([]);
+  });
+
+  it('crear cita: correo obligatorio SIEMPRE, también canal Messenger', async () => {
+    // Decisión de Pandito: sin correo válido no se agenda, aunque los
+    // avisos vayan solo por Messenger. Frena antes de tocar la DB.
+    for (const patient of [
+      { fullName: 'Ana Nueva', phone: '4771112233' },
+      { fullName: 'Ana Nueva', phone: '4771112233', email: '' },
+      { fullName: 'Ana Nueva', phone: '4771112233', email: 'ana@' },
+      { fullName: 'Ana Nueva', phone: '4771112233', email: 'ana@ejemplo' },
+    ]) {
+      for (const notifyChannel of ['messenger', 'email', 'both'] as const) {
+        const db = new FakeDb();
+        await expect(
+          createAppointment(
+            db.asD1(),
+            {
+              tenantSlug: 'demo',
+              serviceId: 'service-1',
+              clinicId: 'clinic-1',
+              doctorId: 'doctor-1',
+              startAt: '2027-01-04T22:40:00.000Z',
+              patient,
+              notifyChannel,
+              consent: true,
+            },
+            { now: NOW },
+          ),
+        ).rejects.toMatchObject({
+          status: 400,
+          code: 'email_required',
+          message:
+            'Escribe un correo válido: es obligatorio para registrar tu cita, aunque elijas avisos por Messenger.',
+        });
+        expect(db.allBatches).toEqual([]);
+        expect(db.runs).toEqual([]);
+      }
+    }
   });
 
   it('getAvailability con doctorId exige compatibilidad de clínica (o clinic_id NULL)', async () => {

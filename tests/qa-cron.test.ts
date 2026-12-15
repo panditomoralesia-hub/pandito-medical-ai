@@ -1,5 +1,5 @@
 /**
- * QA cron cada 15 min — auditoría de cierre de worker/integrations/cron.ts.
+ * QA cron cada 5 min — auditoría de cierre de worker/integrations/cron.ts.
  * Sin red real (fetch mockeado), sin D1 real (fake por forma de SQL),
  * sin secretos reales (valores falsos obvios) y sin datos de pacientes
  * (correo/PSID de ejemplo). Verifica:
@@ -109,7 +109,7 @@ function makeDb(cfg: FakeCfg = {}) {
             }
             return null; // plantilla default
           }
-          if (sql.includes('SELECT a.status')) {
+          if (sql.includes('AS tenant_slug')) {
             return {
               status: 'confirmed',
               starts_at: STARTS(),
@@ -229,9 +229,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('cron */15: cableado', () => {
-  it('wrangler programa */15 y scheduled despacha processNotificationJobs en waitUntil', () => {
-    expect(read('wrangler.jsonc')).toContain('"*/15 * * * *"');
+describe('cron */5: cableado', () => {
+  it('wrangler programa */5 y scheduled despacha processNotificationJobs en waitUntil', () => {
+    expect(read('wrangler.jsonc')).toContain('"*/5 * * * *"');
     const index = read('worker/index.ts');
     expect(index).toContain("from './integrations/cron'");
     expect(index).toMatch(/scheduled[\s\S]*ctx\.waitUntil\([\s\S]*processNotificationJobs\(env\)/);
@@ -316,7 +316,7 @@ describe('cron: claim, reintentos y aislamiento por job', () => {
     expect(String(fetchMock.mock.calls[0][0])).toBe('https://api.resend.com/emails');
   });
 
-  it('fallo transitorio: reintento con backoff ~5 min y el resto del lote sigue', async () => {
+  it('fallo transitorio: reintento con backoff rápido ~1 min y el resto del lote sigue', async () => {
     let n = 0;
     const fetchMock = mockFetch(async () => {
       n++;
@@ -337,8 +337,8 @@ describe('cron: claim, reintentos y aislamiento por job', () => {
     expect(retry).toBeDefined();
     expect(retry?.[1]).toBe(1);
     const retryAt = new Date(String(retry?.[2])).getTime();
-    expect(retryAt).toBeGreaterThan(before + 4 * 60_000);
-    expect(retryAt).toBeLessThan(before + 6 * 60_000);
+    expect(retryAt).toBeGreaterThan(before);
+    expect(retryAt).toBeLessThan(before + 2 * 60_000);
     expectLogsClean(lines);
   });
 

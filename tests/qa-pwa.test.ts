@@ -40,6 +40,7 @@ import { describe, it, expect } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
 
 const ROOT = process.cwd();
 const read = (p: string) => readFileSync(join(ROOT, p), 'utf8');
@@ -509,7 +510,11 @@ describe('QA PWA: honestidad de canales en las 4 superficies', () => {
     // otra mención a gmail/google/messenger/deepseek/resend cae.
     const indexSinCorreoExacto = indexHtml
       .replace(`"email": "${EMAIL}"`, '')
-      .replace(`Correo: <a href="mailto:${EMAIL}">${EMAIL}</a>`, '');
+      .replace(`Correo: <a href="mailto:${EMAIL}">${EMAIL}</a>`, '')
+      // Disclosure exacta de Inés + ARCO en el <noscript> (única mención
+      // permitida a Messenger/correo fuera del contacto): es aviso de
+      // asistente automatizada, no promesa de canal activo.
+      .replace('Si escribes por Messenger puede atenderte «Inés», una asistente automatizada (no es una persona ni personal médico); puedes pedir hablar con una persona. Derechos ARCO: ' + EMAIL + '.', '');
     expect(indexSinCorreoExacto).not.toMatch(/messenger|deepseek|resend|google|gmail/i);
   });
 
@@ -973,5 +978,121 @@ describe('QA PWA: service worker (comportamiento)', () => {
     await r2.event.response;
     await r2.settle();
     expect(ok.allKeys().map((k) => new URL(k).pathname)).toContain('/offline.html');
+  });
+});
+
+describe('QA PWA: cabeceras de seguridad en public/_headers', () => {
+  const headers = read('public/_headers');
+  const csp = headers.match(/Content-Security-Policy: (.+)/)?.[1] ?? '';
+  const sha256 = (body: string) =>
+    `'sha256-${createHash('sha256').update(body).digest('base64')}'`;
+
+  it('CSP: Turnstile y fonts permitidos, scripts inline por hash, sin unsafe-inline en script-src', () => {
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain('script-src');
+    expect(csp).toContain('https://challenges.cloudflare.com');
+    expect(csp).toContain('frame-src https://challenges.cloudflare.com');
+    expect(csp).toContain('connect-src');
+    expect(csp).toContain('https://fonts.googleapis.com');
+    expect(csp).toContain('https://fonts.gstatic.com');
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    const scriptSrc = csp.split(';').find((d) => d.trim().startsWith('script-src')) ?? '';
+    expect(scriptSrc).not.toContain("'unsafe-inline'");
+    expect(scriptSrc).not.toContain("'unsafe-eval'");
+    // Hash de cada script inline ejecutable de index.html y offline.html:
+    // si alguien edita un inline sin recalcular, este test cae.
+    const inlineBodies = [
+      ...indexHtml.matchAll(/<script data-(?:admin-theme-init|install-guide)>([\s\S]*?)<\/script>/g),
+      ...offlineHtml.matchAll(/<script>([\s\S]*?)<\/script>/g),
+    ].map((m) => m[1]);
+    expect(inlineBodies).toHaveLength(3);
+    for (const body of inlineBodies) expect(csp).toContain(sha256(body));
+  });
+
+  it('frame/referrer/HSTS/nosniff/permissions y caché previa intacta', () => {
+    expect(headers).toContain('X-Frame-Options: DENY');
+    expect(headers).toContain('Referrer-Policy: no-referrer');
+    expect(headers).toContain('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+    expect(headers.match(/Strict-Transport-Security: .+/)?.[0]).not.toContain('preload');
+    expect(headers).toContain('X-Content-Type-Options: nosniff');
+    expect(headers).toContain('Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()');
+    // La regla de seguridad no pisa la caché: /manage sigue no-store y
+    // los assets con hash siguen inmutables.
+    expect(headers).toMatch(/\/manage\/\*\n\s+Cache-Control: no-store/);
+    expect(headers).toMatch(/\/assets\/\*\n\s+Cache-Control: public, max-age=31536000, immutable/);
+  });
+
+  it('index.html: meta referrer y enlaces legales/ARCO/Inés en noscript', () => {
+    expect(indexHtml).toContain('<meta name="referrer" content="no-referrer" />');
+    expect(noscriptHtml).toContain('href="/privacidad"');
+    expect(noscriptHtml).toContain('href="/terminos"');
+    expect(noscriptHtml).toContain('href="/eliminar-datos"');
+    expect(noscriptHtml).toContain('«Inés», una asistente automatizada');
+    expect(noscriptHtml).toContain(EMAIL);
+  });
+});
+
+describe('QA PWA: cáscara dinámica por tenant real (fail-closed demo)', () => {
+  it('tenant real indexable: sin Demo visible ni noindex; demo/desconocido intacto', async () => {
+    const { transformPublicShell } = await import('../worker/lib/public-shell');
+    const real = transformPublicShell(indexHtml, 'index', { realTenant: true, indexable: true });
+    expect(real).toMatch(/<title>Ginecología Integral Gto · Dra\. Blanca Carranza<\/title>/);
+    expect(real).not.toContain('content="noindex,nofollow"');
+    expect(real).not.toContain('Gineco Gto demo');
+    expect(real).not.toContain('disponibilidad de ejemplo, no real');
+    expect(real).not.toContain('Instala la demo');
+    expect(real).not.toContain('Ginecología Integral Gto (demo)');
+    // Tenant real pero superficie no indexable (manage/workers.dev):
+    // texto Demo fuera, noindex se queda.
+    const privada = transformPublicShell(indexHtml, 'index', { realTenant: true, indexable: false });
+    expect(privada).toContain('content="noindex,nofollow"');
+    expect(privada).not.toContain('Gineco Gto demo');
+    // Demo/desconocido: cáscara estática intacta, Demo + noindex.
+    expect(transformPublicShell(indexHtml, 'index', { realTenant: false, indexable: true }))
+      .toBe(indexHtml);
+  });
+
+  it('manifest y offline de tenant real sin Demo; offline conserva noindex', async () => {
+    const { transformPublicShell } = await import('../worker/lib/public-shell');
+    const m = JSON.parse(transformPublicShell(manifestRaw, 'manifest', {
+      realTenant: true, indexable: false,
+    }));
+    expect(m.name).toBe('Ginecología Integral Gto');
+    expect(m.short_name).toBe('Gineco Gto');
+    expect(m.description).not.toMatch(/demo/i);
+    expect(m.shortcuts[0].name).not.toMatch(/demo/i);
+    expect(m.shortcuts[0].description).not.toMatch(/demo|ejemplo/i);
+    expect(transformPublicShell(manifestRaw, 'manifest', { realTenant: false, indexable: false }))
+      .toBe(manifestRaw);
+
+    const off = transformPublicShell(offlineHtml, 'offline', {
+      realTenant: true, indexable: false,
+    });
+    expect(off).toMatch(/<title>Sin conexión — Ginecología Integral Gto<\/title>/);
+    expect(off).not.toContain('Demo de Ginecología Integral Gto');
+    expect(off).toContain('content="noindex,nofollow"');
+  });
+
+  it('CSP del Worker espejo de _headers y hash de guía recalculable', async () => {
+    const { buildShellCsp, installGuideScript, transformPublicShell, INSTALL_GUIDE_HASH } =
+      await import('../worker/lib/public-shell');
+    const headers = read('public/_headers');
+    const csp = headers.match(/Content-Security-Policy: (.+)/)?.[1] ?? '';
+    expect(buildShellCsp(INSTALL_GUIDE_HASH)).toBe(csp);
+    const real = transformPublicShell(indexHtml, 'index', { realTenant: true, indexable: true });
+    const script = installGuideScript(real);
+    expect(script).toBeTruthy();
+    const hash = `sha256-${createHash('sha256').update(script!).digest('base64')}`;
+    expect(hash).not.toBe(INSTALL_GUIDE_HASH);
+    expect(buildShellCsp(hash)).toContain(`'${hash}'`);
+  });
+
+  it('wrangler manda la cáscara por el Worker (run_worker_first)', () => {
+    const wrangler = read('wrangler.jsonc');
+    for (const path of ['"/api/*"', '"/"', '"/index.html"', '"/manifest.webmanifest"',
+      '"/offline.html"', '"/manage/*"', '"/admin/*"']) {
+      expect(wrangler, `run_worker_first sin ${path}`).toContain(path);
+    }
   });
 });

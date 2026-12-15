@@ -114,7 +114,9 @@ class FakeD1 {
       // Copia como en D1 real: quien leyó un snapshot no ve mutaciones
       // posteriores de la fila (carreras refresh/reconexión).
       const row = this.connections.get(`${args[0]}:${args[1]}`);
-      return row ? { ...row } : null;
+      return row
+        ? { ...row, has_tokens: row.encrypted_tokens ? 1 : 0 }
+        : null;
     }
     if (sql.includes('FROM doctors')) {
       return (
@@ -122,6 +124,23 @@ class FakeD1 {
       );
     }
     if (sql.includes('FROM settings')) return null;
+    if (sql.includes('COUNT(*)') && sql.includes('FROM appointments')) {
+      // Espejos pendientes de getGoogleCalendarHealth: binds tenant,
+      // doctor, desde, estados activos..., hasPrevious.
+      const [tenantId, doctorId, from, ...rest] = args;
+      const hasPrevious = rest[rest.length - 1] === 1;
+      const statuses = rest.slice(0, -1).map(String);
+      const n = this.appointments.filter(
+        (a) =>
+          a.tenant_id === tenantId &&
+          a.doctor_id === doctorId &&
+          String(a.starts_at) >= String(from) &&
+          ((statuses.includes(String(a.status)) &&
+            (a.google_event_id == null || hasPrevious)) ||
+            (a.status === 'cancelled' && a.google_event_id != null)),
+      ).length;
+      return { n };
+    }
     if (sql.includes('FROM appointments')) {
       return this.appointments.find((a) => a.id === args[0]) ?? null;
     }
@@ -155,6 +174,28 @@ class FakeD1 {
             ).length,
           };
         });
+    }
+    if (sql.includes('SELECT id, status, google_event_id FROM appointments')) {
+      // Reconciliación/outbox del adaptador: binds tenant, doctor, desde,
+      // estados activos..., hasPrevious.
+      const [tenantId, doctorId, from, ...rest] = args;
+      const hasPrevious = rest[rest.length - 1] === 1;
+      const statuses = rest.slice(0, -1).map(String);
+      return this.appointments
+        .filter(
+          (a) =>
+            a.tenant_id === tenantId &&
+            a.doctor_id === doctorId &&
+            String(a.starts_at) >= String(from) &&
+            ((statuses.includes(String(a.status)) &&
+              (a.google_event_id == null || hasPrevious)) ||
+              (a.status === 'cancelled' && a.google_event_id != null)),
+        )
+        .map((a) => ({
+          id: a.id,
+          status: a.status,
+          google_event_id: a.google_event_id ?? null,
+        }));
     }
     if (sql.includes('SELECT id FROM appointments')) {
       const [tenantId, doctorId, from, ...statuses] = args.map(String);
@@ -244,6 +285,12 @@ class FakeD1 {
         return 1;
       }
       return 0;
+    } else if (sql.includes('UPDATE google_calendar_connections') && sql.includes('last_sync_at = NULL')) {
+      // Invalidación de frescura (connect/selección): binds now, tenant,
+      // doctor[, snapshot]. last_sync_at queda NULL (busy_synced_at).
+      const [, tenant_id, doctor_id] = args;
+      const conn = this.connections.get(`${tenant_id}:${doctor_id}`);
+      if (conn && conn.status === 'connected') conn.last_sync_at = null;
     } else if (sql.includes('UPDATE google_calendar_connections') && sql.includes('last_sync_at')) {
       const [now, , tenant_id, doctor_id] = args;
       const conn = this.connections.get(`${tenant_id}:${doctor_id}`);
@@ -651,6 +698,7 @@ describe('GET /api/admin/google/status', () => {
       encrypted_tokens: 'v1.corrupto.corrupto',
       last_sync_at: null,
     });
+    w.seedFutureAppointment('doctor-1');
     w.db.busy.push(
       { tenant_id: 'tenant-a', doctor_id: 'doctor-1', external_id: 'x1', source: 'google_calendar' },
       { tenant_id: 'tenant-a', doctor_id: 'doctor-1', external_id: 'x2', source: 'google_calendar' },
@@ -670,6 +718,43 @@ describe('GET /api/admin/google/status', () => {
       busySlots: 2,
       lastSyncAt: '2026-12-07T12:00:00.000Z',
       canOperate: true,
+    });
+    // Health (getGoogleCalendarHealth) expuesto sin tokens: busy
+    // stale de 2026-12-07 bloquea disponibilidad, OAuth sin issuedAt
+    // no recomienda reconectar y hay 1 espejo pendiente.
+    expect(byId['doctor-1'].health.busy).toMatchObject({
+      applicable: true,
+      fresh: false,
+      blocksAvailability: true,
+      busySyncedAt: '2026-12-07T12:00:00.000Z',
+      reason: 'stale',
+    });
+    expect(byId['doctor-1'].health.oauth).toMatchObject({
+      connected: true,
+      oauthAlert: 'refresh_token_age_unknown',
+      reconnectRecommended: false,
+    });
+    expect(byId['doctor-1'].health.pendingMirrors).toBe(1);
+    expect(byId['doctor-1'].health.previousWriteCalendarIds).toEqual([]);
+    expect(Object.keys(byId['doctor-1'].health.oauth).sort()).toEqual([
+      'accessTokenExpiresAt',
+      'accessTokenExpiresSoon',
+      'connected',
+      'oauthAlert',
+      'reconnectRecommended',
+      'refreshTokenAgeDays',
+      'refreshTokenIssuedAt',
+      'status',
+    ]);
+    // Sin conexión: health honesto, no bloquea.
+    expect(byId['doctor-inactiva'].health.busy).toMatchObject({
+      applicable: false,
+      blocksAvailability: false,
+      reason: 'not_connected',
+    });
+    expect(byId['doctor-inactiva'].health.oauth).toMatchObject({
+      connected: false,
+      oauthAlert: 'not_connected',
     });
     // Tokens indescifrables (clave rotada/corrupción) => error, reconectar.
     expect(byId['doctor-2']).toMatchObject({ connected: false, status: 'error' });

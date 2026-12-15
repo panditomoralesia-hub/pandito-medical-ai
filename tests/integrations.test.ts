@@ -48,6 +48,8 @@ import {
 import {
   bookingUrl,
   isDemo,
+  manageUrl,
+  tenantPublicOrigin,
   type IntegrationEnv,
 } from '../worker/integrations/types';
 import { webhooksRouter } from '../worker/routes/webhooks';
@@ -429,6 +431,27 @@ describe('Messenger: firma X-Hub-Signature-256', () => {
     expect(url).not.toContain('/reservar');
     expect(bookingUrl(env(), 'demo')).toBe('/?reservar=1&tenant=demo');
   });
+
+  it('bookingUrl/manageUrl con APP_BASE_URL en app. salen en el subdominio del tenant', () => {
+    const prod = env({ APP_BASE_URL: 'https://app.recepcionmedica.com' });
+    // Panel sigue en app.; la pública del tenant real va a su subdominio.
+    expect(bookingUrl(prod, 'ginecologia', { serviceId: 'svc-1' })).toBe(
+      'https://ginecologia.recepcionmedica.com/?reservar=1&tenant=ginecologia&serviceId=svc-1',
+    );
+    expect(manageUrl(prod, 'ginecologia', 'tok123')).toBe(
+      'https://ginecologia.recepcionmedica.com/manage/tok123',
+    );
+    expect(tenantPublicOrigin(prod, 'otra-clinica')).toBe(
+      'https://otra-clinica.recepcionmedica.com',
+    );
+    // Slug reservado/demo: no se inventa subdominio.
+    expect(bookingUrl(prod, 'demo')).toBe(
+      'https://app.recepcionmedica.com/?reservar=1&tenant=demo',
+    );
+    // Base fuera del dominio de marca: se conserva tal cual.
+    expect(bookingUrl(env({ APP_BASE_URL: 'https://clinica.example' }), 'ginecologia'))
+      .toBe('https://clinica.example/?reservar=1&tenant=ginecologia');
+  });
 });
 
 describe('Resend: adaptador de prueba', () => {
@@ -650,10 +673,10 @@ describe('Dedupe e idempotencia', () => {
   });
 
   it('backoff y máximo de reintentos', () => {
-    expect(backoffMinutes(1)).toBe(5);
-    expect(backoffMinutes(2)).toBe(30);
-    expect(backoffMinutes(3)).toBe(120);
-    expect(backoffMinutes(99)).toBe(120);
+    expect(backoffMinutes(1)).toBe(1);
+    expect(backoffMinutes(2)).toBe(5);
+    expect(backoffMinutes(3)).toBe(15);
+    expect(backoffMinutes(99)).toBe(15);
     expect(shouldRetry(2)).toBe(true);
     expect(shouldRetry(3)).toBe(false);
   });

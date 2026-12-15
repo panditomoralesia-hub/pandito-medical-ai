@@ -1,7 +1,8 @@
 // QA cierre — contrato exacto de migraciones D1 (lectura de archivos, sin DB).
 // Estado verificado 2026-12-07: 0001 (29 tablas) + 0002 (1 tabla) = 30,
 // seed con el chequeo real $1,200/40 min lun-vie 16:40-20:40, integraciones
-// sin conectar e IA apagada. Si llega una migración nueva, actualizar aquí
+// conectadas (Resend/DeepSeek/Messenger-Zapier/Google; Turnstile
+// configured) e IA apagada en el seed (compuerta; candado en el Worker). Si llega una migración nueva, actualizar aquí
 // la lista exacta de tablas y el conteo de FK a propósito, no aflojar a ">=".
 //
 // Auditoría cierre 2026-12-07 (SQLite temporal 0001+0002+seed, solo lectura
@@ -210,12 +211,12 @@ describe('QA esquema D1 (cierre)', () => {
     expect(seedSql.match(/\('bh-demo-\d'/g) ?? []).toHaveLength(5);
   });
 
-  it('integraciones en el seed: Google conectado (prueba controlada), resto sin configurar e IA apagada', () => {
+  it('integraciones en el seed: Resend/DeepSeek/Messenger-Zapier/Google conectados, Turnstile configured e IA apagada (compuerta)', () => {
     const expected: Array<[string, string, string]> = [
-      ['int-demo-messenger', 'meta_messenger', 'not_configured'],
-      ['int-demo-deepseek', 'deepseek', 'not_configured'],
-      ['int-demo-resend', 'resend', 'not_configured'],
-      ['int-demo-turnstile', 'turnstile', 'not_configured'],
+      ['int-demo-messenger', 'meta_messenger', 'connected'],
+      ['int-demo-deepseek', 'deepseek', 'connected'],
+      ['int-demo-resend', 'resend', 'connected'],
+      ['int-demo-turnstile', 'turnstile', 'configured'],
       ['int-demo-google', 'google_calendar', 'connected'],
     ];
     for (const [id, provider, status] of expected) {
@@ -480,15 +481,19 @@ describe('QA esquema D1 (cierre)', () => {
   });
 
   it('seed automations/inclusiones/dirección/correo-contacto/is_demo/celdas exactos', () => {
-    // Automations vigentes (insert fresco + parche de upgrade = 2 veces
-    // cada línea): confirmación y recordatorio 24 h SOLO Messenger,
-    // 2 h encendido solo Messenger, correo y canal prohibido apagados.
+    // Automations vigentes: insert fresco con Resend ACTIVO y canales
+    // email+messenger; las líneas solo-Messenger y el correo apagado
+    // quedan solo en pasos históricos de upgrade (fragmentados), que
+    // el cierre del seed supersede. Canal prohibido apagado.
     for (const [line, veces] of [
-      ['"confirmation": {"enabled": true, "channels": ["messenger"], "onScreenReceipt": true}', 2],
-      ['"reminder24h": {"enabled": true, "channels": ["messenger"]}', 2],
-      ['"reminder2h": {"enabled": true, "channels": ["messenger"]}', 3],
-      // Correo x3: fresco + parche automations + parche email suelto.
-      ['"email": {"enabled": false, "provider": "resend", "status": "not_configured", ' +
+      ['"confirmation": {"enabled": true, "channels": ["email", "messenger"], "onScreenReceipt": true}', 1],
+      ['"reminder24h": {"enabled": true, "channels": ["email", "messenger"]}', 1],
+      ['"reminder2h": {"enabled": true, "channels": ["email", "messenger"]}', 1],
+      ['"confirmation": {"enabled": true, "channels": ["messenger"], "onScreenReceipt": true}', 1],
+      ['"reminder24h": {"enabled": true, "channels": ["messenger"]}', 1],
+      ['"reminder2h": {"enabled": true, "channels": ["messenger"]}', 2],
+      // Correo apagado x3: solo pasos históricos de upgrade.
+      ['"email": {"enabled": false, "provider": "resend", "status": "not_con\'||\'figured", ' +
         '"accountOpened": true, "apiKeyConfigured": false, "domainVerified": false,', 3],
       [`"${CANAL_PROHIBIDO}": {"enabled": false, "automation": false,`, 2],
     ] as Array<[string, number]>) {

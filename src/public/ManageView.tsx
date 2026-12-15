@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ArrowLeft, CalendarDays, CalendarX2, Check, CheckCircle2, Clock3, Flower2, MapPin, MessageCircle, Phone, RefreshCw, ShieldCheck, Stethoscope, UserRound } from 'lucide-react';
-import { publicApi, errMsg, fmtDateTime, fmtMoney, fmtTime, STATUS_LABEL, type ManageResult, type Slot } from '../lib/api';
+import { publicApi, errMsg, fmtDateTime, fmtMoney, fmtTime, resolvePublicTenantSlug, STATUS_LABEL, type ManageResult, type Slot } from '../lib/api';
 import { Button, Card, Alert, Badge, Spinner, EmptyState, Modal, cx } from '../components/ui';
 import { nextDays } from './BookingFlow';
-import { normalizeBusinessHours, normalizeSite, normalizePhone, phoneHref, whatsappHref, FALLBACK_SITE, DAY_NAMES, fmtHour, type NormHour } from './data';
+import { isBlancaTenant, normalizeBusinessHours, normalizeSite, normalizePhone, phoneHref, whatsappHref, FALLBACK_SITE, DAY_NAMES, fmtHour, type NormHour } from './data';
 
 // Fallback confirmado (flyer 2026-12-07) para cuando manage no trae
 // businessHours utilizables, o el contacto está ausente/API caída en
@@ -136,10 +136,24 @@ export default function ManageView({ token }: { token: string }) {
   // entra si el contacto está AUSENTE (payload sin settings/site, p. ej.
   // backend anterior) o la API cayó (error sin data; durante la carga no
   // se adelanta, para no mostrarlo y quitarlo si era tombstone), y solo
-  // en tenant demo: manda el slug de la cita o el ?tenant= del enlace si
-  // se puede saber; sin ninguno (enlace manage pelón) se asume demo,
-  // como hasta ahora. En otro tenant nunca se publica contacto ajeno.
-  const demoTenant = !tenantSlug || tenantSlug === 'demo';
+  // en el tenant de la Dra. Blanca (identidad slug-agnóstica: id
+  // tenant-demo o slug demo/ginecologia): manda la cita o el ?tenant=
+  // del enlace si se puede saber; sin ninguno (enlace manage pelón) se
+  // asume ese tenant, como hasta ahora. En otro tenant nunca se
+  // publica contacto ajeno.
+  const demoTenant = !tenantSlug
+    || isBlancaTenant({ id: data?.tenant?.id, slug: tenantSlug });
+  // Banner DEMO: el payload de manage trae tenant.isDemo (is_demo de la
+  // cita); solo un false explícito lo retira y sin el dato se queda
+  // visible (fail-closed), nunca se infiere del slug. Durante la carga
+  // inicial no se muestra: aún no se conoce isDemo y un tenant real no
+  // debe parpadear como demo. Con error y sin datos sí se muestra
+  // (desconocido = demo, fail-closed).
+  const tenantIsDemo = (data?.tenant as Record<string, unknown> | undefined)?.isDemo
+    ?? (data?.tenant as Record<string, unknown> | undefined)?.is_demo;
+  const showDemoBanner = data
+    ? !(tenantIsDemo === false || tenantIsDemo === 0)
+    : !!error;
   const rawData = (data ?? {}) as unknown as Record<string, unknown>;
   // Contenedor presente vs ausente: undefined/null = ausente; cualquier
   // otro valor (objeto, JSON string, ''/inválido) = presente, y si no es
@@ -235,7 +249,7 @@ export default function ManageView({ token }: { token: string }) {
       const serviceId = String(appt.serviceId ?? (data?.service as { id?: string } | null)?.id ?? '');
       const clinicId = String(appt.clinicId ?? (data?.clinic as { id?: string } | null)?.id ?? '');
       const doctorId = String(appt.doctorId ?? (data?.doctor as { id?: string } | null)?.id ?? '');
-      const r = await publicApi.availability({ tenant: data?.tenant?.slug ?? 'demo', serviceId, clinicId, doctorId, date });
+      const r = await publicApi.availability({ tenant: data?.tenant?.slug || resolvePublicTenantSlug(location.hostname, location.search), serviceId, clinicId, doctorId, date });
       if (seq !== slotsSeq.current) return;
       if (typeof r.availabilityDemo === 'boolean') setAvailabilityDemo(r.availabilityDemo);
       else if (typeof r.googleMirrorConnected === 'boolean') setAvailabilityDemo(!r.googleMirrorConnected);
@@ -278,9 +292,9 @@ export default function ManageView({ token }: { token: string }) {
         la selección día/hora no puede depender del gradiente, que ahí
         desaparece: contorno Highlight sobre el aria-pressed activo. */}
     <style>{`@media (prefers-reduced-motion: reduce){*,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important}}@media (forced-colors: active){.manage-view [aria-pressed="true"]{outline:3px solid Highlight;outline-offset:-3px}}`}</style>
-    <div className="bg-ink px-4 py-2.5 text-center text-[13px] font-semibold leading-snug tracking-wide text-white">
+    {showDemoBanner && <div className="bg-ink px-4 py-2.5 text-center text-[13px] font-semibold leading-snug tracking-wide text-white">
       DEMO{data?.tenant?.name ? ` · ${data.tenant.name}` : ''} — plataforma en demostración, aún no opera con pacientes reales
-    </div>
+    </div>}
     {/* Safe-areas laterales (landscape con notch) sin perder el px base;
         a 320px quedan 288px útiles y nada debe desbordar en horizontal. */}
     <main id="contenido" tabIndex={-1} aria-busy={loading || undefined}
@@ -302,7 +316,7 @@ export default function ManageView({ token }: { token: string }) {
             {contactWhatsapp && <a className="inline-flex min-h-11 items-center gap-1.5 px-1 font-semibold text-[var(--site-primary-strong,#8a4b58)] underline decoration-current/40 underline-offset-4 hover:decoration-current" href={whatsappHref(contactWhatsapp)} target="_blank" rel="noreferrer" aria-label={`WhatsApp del consultorio: ${contactWhatsapp}`}><MessageCircle className="size-4 shrink-0" aria-hidden /> WhatsApp {contactWhatsapp}</a>}
           </p>
           {/* ink/75: el ink/60 anterior daba ~4.1:1 en texto chico (<AA). */}
-          <p className="mx-auto max-w-md text-xs leading-relaxed text-ink/75">Teléfono y WhatsApp: solo contacto directo. Los avisos de tu cita llegan por correo o Messenger; en esta demo esa automatización está en prueba y aún no envía mensajes reales.</p>
+          <p className="mx-auto max-w-md text-xs leading-relaxed text-ink/75">Teléfono y WhatsApp: solo contacto directo. Los avisos de tu cita llegan por correo o Messenger{showDemoBanner ? '; en esta demo esa automatización está en prueba y aún no envía mensajes reales' : ''}.</p>
         </>}
       </div>
 
@@ -459,6 +473,11 @@ export default function ManageView({ token }: { token: string }) {
               </div>
             </Card>}
           </div>}
+      <nav aria-label="Legal" className="mt-10 flex flex-wrap justify-center gap-x-5 gap-y-1 text-sm text-ink/75">
+        <a className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4" href="/privacidad">Aviso de privacidad</a>
+        <a className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4" href="/terminos">Términos</a>
+        <a className="inline-flex min-h-11 items-center font-semibold underline underline-offset-4" href="/eliminar-datos">Eliminar mis datos</a>
+      </nav>
     </main>
 
     <Modal open={confirmCancel} onClose={() => { if (!busy) setConfirmCancel(false); }} title="¿Cancelar tu cita?">

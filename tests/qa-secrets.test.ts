@@ -66,6 +66,16 @@ const ASSIGNED_SECRET_RE =
 const ENV_SECRET_RE =
   /^[ \t]*(DEEPSEEK_API_KEY|META_PAGE_ACCESS_TOKEN|META_APP_SECRET|META_VERIFY_TOKEN|RESEND_API_KEY|TURNSTILE_SECRET_KEY|SESSION_SECRET|GOOGLE_CLIENT_SECRET|TOKEN_ENCRYPTION_KEY|WHATSAPP_ACCESS_TOKEN|WHATSAPP_APP_SECRET|WHATSAPP_VERIFY_TOKEN|WHATSAPP_TOKEN)[ \t]*=[ \t]*([^\s#'"]{8,})/gm;
 const FAKE_FIXTURE_RE = /fake|falso|falsa|demo|test|prueba|example|ejemplo|placeholder|changeme|dummy|sample/i;
+// Único literal con FORMATO real exento, y solo en su archivo: el fixture
+// de Resend de messenger-email-booking se declara falso en el propio valor
+// ('..._de_prueba_no_real') pero calza el patrón re_ de arriba. La exención
+// es por literal exacto + archivo exacto, no por subcadena ni por carpeta:
+// cualquier otro re_/sk-/EAA/... en ese mismo archivo (o ese literal en
+// otro archivo) sigue fallando. Si el fixture cambia de valor, actualizar
+// aquí a propósito o el test vuelve a fallar (fail-closed).
+const FAKE_LITERAL_EXEMPTIONS: Array<{ file: string; literal: string }> = [
+  { file: 'tests/messenger-email-booking.test.ts', literal: 're_clave_de_prueba_no_real' },
+];
 // Un fixture falso es corto y se declara falso; un valor largo que solo
 // contiene "test" como subcadena no se exime. Interpolación ${...} no es
 // un literal. Los formatos reales de arriba se cazan igual, sin exención.
@@ -76,7 +86,10 @@ describe('QA secretos', () => {
   it('ningún archivo del repo contiene credenciales reales', () => {
     const hits: string[] = [];
     for (const f of files) {
-      const text = readFileSync(f, 'utf8');
+      let text = readFileSync(f, 'utf8');
+      for (const ex of FAKE_LITERAL_EXEMPTIONS) {
+        if (relative(ROOT, f) === ex.file) text = text.split(ex.literal).join('');
+      }
       for (const { name, re } of PATTERNS) {
         if (re.test(text)) hits.push(`${relative(ROOT, f)} → ${name}`);
       }

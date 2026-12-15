@@ -626,6 +626,11 @@ describe('auditoría pública: GET /manage/:token con businessHours, site, flags
   it('agrega horarios, site{address,city,email,phone,whatsapp}, flags booleanos, sin hash ni notas', async () => {
     const db = new PublicFakeDb();
     db.firstHandler = (sql) => {
+      // GET /manage/:token pasa por el rate limit D1 manage-read:
+      // RETURNING válido = permitido (sin fila sería fail-closed 429).
+      if (sql.includes('rate_limits')) {
+        return { count: 1, window_start: new Date().toISOString() };
+      }
       if (sql.includes('manage_token_hash')) {
         // Fila adversaria: aunque trajera hash/notas, la ruta mapea
         // campo a campo y nada de eso sale.

@@ -134,7 +134,7 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
   const turnstileMisconfigured = site.turnstileRequired && !site.turnstileSiteKey;
   const resetTurnstile = () => { setTurnstileToken(''); setTurnstileResetKey(k => k + 1); };
   const turnstileWidget = site.turnstileSiteKey ? <div className="space-y-2">
-    <TurnstileWidget siteKey={site.turnstileSiteKey} resetKey={turnstileResetKey}
+    <TurnstileWidget siteKey={site.turnstileSiteKey} action={waitlistMode ? 'waitlist' : 'booking'} resetKey={turnstileResetKey}
       onToken={t => { setTurnstileToken(t); if (t) setTurnstileWidgetError(false); }}
       onError={() => setTurnstileWidgetError(true)} />
     {turnstileWidgetError && site.turnstileRequired && <div className="space-y-2">
@@ -201,8 +201,15 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
     const e: Record<string, string> = {};
     if (fullName.trim().length < 3) e.fullName = 'Escribe tu nombre completo.';
     if (phone.replace(/\D/g, '').length < 10) e.phone = 'Escribe un teléfono válido de 10 dígitos.';
-    if (channel !== 'messenger' && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())) e.email = 'Escribe un correo válido para registrar tu preferencia de avisos.';
-    else if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())) e.email = 'Ese correo no se ve válido; corrígelo o déjalo vacío.';
+    // Reserva: correo obligatorio siempre, también con avisos por
+    // Messenger (mismo criterio que servidor/motor). Lista de espera:
+    // obligatorio solo si el canal incluye correo.
+    const emailRequired = !waitlistMode || channel !== 'messenger';
+    if (emailRequired && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())) {
+      e.email = waitlistMode
+        ? 'Escribe un correo válido para poder avisarte por correo.'
+        : 'Escribe un correo válido: es obligatorio para registrar tu cita, aunque elijas avisos por Messenger.';
+    } else if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())) e.email = 'Ese correo no se ve válido; corrígelo o déjalo vacío.';
     if (!consent) e.consent = 'Necesitamos tu consentimiento para gestionar tu cita.';
     setErrors(e);
     if (focusFirst && Object.keys(e).length) {
@@ -555,9 +562,11 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
           <Input id="bk-phone" name="phone" type="tel" autoComplete="tel" inputMode="tel" aria-required="true" enterKeyHint="next" placeholder="462 000 0000" value={phone} onChange={e => setPhone(e.target.value)}
             aria-invalid={!!errors.phone} aria-describedby={errors.phone ? 'bk-phone-error' : undefined} />
           <div id="bk-phone-error"><FieldError>{errors.phone}</FieldError></div></div>
-        <div><Label htmlFor="bk-email">Correo electrónico{channel === 'messenger' ? ' (opcional)' : ' *'}</Label>
-          <Input id="bk-email" name="email" type="email" autoComplete="email" inputMode="email" aria-required={channel !== 'messenger'} enterKeyHint="next" placeholder="tu@correo.com" value={email} onChange={e => setEmail(e.target.value)}
-            aria-invalid={!!errors.email} aria-describedby={errors.email ? 'bk-email-error' : undefined} />
+        <div><Label htmlFor="bk-email">Correo electrónico{waitlistMode && channel === 'messenger' ? ' (opcional)' : ' *'}</Label>
+          <Input id="bk-email" name="email" type="email" autoComplete="email" inputMode="email" required={!waitlistMode || channel !== 'messenger'} aria-required={!waitlistMode || channel !== 'messenger'} enterKeyHint="next" placeholder="tu@correo.com" value={email} onChange={e => setEmail(e.target.value)}
+            aria-invalid={!!errors.email} aria-describedby={errors.email ? 'bk-email-error bk-email-note' : 'bk-email-note'} />
+          {!waitlistMode && <p id="bk-email-note" className="mt-1.5 text-sm leading-relaxed text-ink/65">Es obligatorio para registrar tu cita, aunque prefieras avisos por Messenger.</p>}
+          {waitlistMode && <p id="bk-email-note" className="mt-1.5 text-sm leading-relaxed text-ink/65">{channel === 'messenger' ? 'Opcional si prefieres Messenger; déjalo solo si quieres que también te contacten por correo.' : 'Necesario para avisarte por correo si se libera un lugar.'}</p>}
           <div id="bk-email-error"><FieldError>{errors.email}</FieldError></div></div>
       </div>
       <fieldset aria-describedby="bk-channel-note">
@@ -588,6 +597,7 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
           ? 'Acepto que mis datos se usen solo para guardar mi registro en la lista de espera y que el consultorio pueda contactarme por el canal elegido si se libera un lugar. *'
           : 'Acepto que mis datos se usen solo para gestionar mi cita y registrar mi preferencia de avisos por el canal elegido. *'}</span>
       </label>
+      <p className="text-sm leading-relaxed text-ink/65">Consulta el <a className="inline-flex min-h-11 items-center font-semibold text-[var(--site-primary-strong,#a55e6a)] underline" href="/privacidad" target="_blank" rel="noreferrer">aviso de privacidad</a> y cómo <a className="inline-flex min-h-11 items-center font-semibold text-[var(--site-primary-strong,#a55e6a)] underline" href="/eliminar-datos" target="_blank" rel="noreferrer">eliminar tus datos</a>. No escribas diagnósticos ni estudios en esta reserva.</p>
       <div id="bk-consent-error"><FieldError>{errors.consent}</FieldError></div>
       {waitlistMode && turnstileWidget}
       {submitError && <Alert>{submitError}</Alert>}

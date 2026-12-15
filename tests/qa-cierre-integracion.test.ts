@@ -197,11 +197,13 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
 
   it('hay rutas y llamadas que cruzar (sin falsos verdes por vacío)', () => {
     // Contrato cerrado 2026-12-07, +1 puente Zapier, +2 multi-calendario
-    // y +2 setup admin 2026-12-14: 67 rutas método+path exactas
-    // (44 admin + 5 auth + 7 google + 7 public + 3 webhooks + health).
+    // y +2 setup admin 2026-12-14, +1 readiness y +5 cuenta propia/
+    // picker auth y retención dry-run 2026-12-15: 74 rutas método+path exactas
+    // (45 admin + 10 auth + 7 google + 7 public + 3 webhooks +
+    // health/ready). Mismo set que tests/qa-api-contract.test.ts.
     // Una ruta nueva o borrada debe actualizar este conteo a propósito,
     // no colarse con un umbral flojo.
-    expect(backend.size).toBe(67);
+    expect(backend.size).toBe(74);
     expect(front.length).toBeGreaterThan(40);
   });
 
@@ -215,6 +217,9 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
   it('toda ruta worker tiene consumidor en src/ (salvo excepciones documentadas)', () => {
     const used = new Set(front.map((c) => `${c.method} ${c.path}`));
     const allowed = new Set([
+      // Readiness ops: lo llama el monitor, no la SPA (health sí lo
+      // consume el front para la bandera demo).
+      'GET /api/ready',
       // Webhook Messenger: lo llama Meta, no la SPA.
       'GET /api/webhooks/messenger',
       'POST /api/webhooks/messenger',
@@ -232,6 +237,10 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
       // cubierto en qa-agenda-admin; si la UI deja de abrir hilos, la
       // aserción de abajo lo delata en vez de taparlo esta excepción.
       'POST /api/admin/conversations/:p/mark-read',
+      // Retención/ARCO: dry-run operativo de conteos para el
+      // operador (docs/RETENCION-ARCO.md), sin UI en la SPA y
+      // sin forma de activar la purga desde la petición.
+      'GET /api/admin/retention/dry-run',
     ]);
     // Una excepción que ya no existe en el worker es lista podrida:
     // taparía una ruta futura con el mismo nombre sin consumidor.
@@ -664,15 +673,21 @@ describe('QA cierre: DeepSeek/Resend/Google/correo/mark-read/teléfono/foto', ()
   const system = () => read('src/admin/views/System.tsx');
   const seed = () => read('migrations/seed-demo.sql');
 
-  it('wrangler sin claves: vars exactas demo y META_PAGE_ID correcto', () => {
+  it('wrangler sin claves: vars exactas de producción privada y META_PAGE_ID correcto', () => {
     const wrangler = read('wrangler.jsonc');
     const vars = wrangler.match(/"vars":\s*\{([^}]*)\}/)?.[1] ?? '';
     const keys = [...vars.matchAll(/"([A-Z_]+)":/g)].map((m) => m[1]).sort();
     // Ninguna clave de DeepSeek/Resend/Google/Meta/Turnstile en el repo:
     // van como Worker Secrets por flujo seguro, nunca en vars.
-    expect(keys).toEqual(['APP_BASE_URL', 'APP_ENV', 'DEMO_MODE', 'META_PAGE_ID', 'TIMEZONE']);
-    expect(vars).toContain('"APP_ENV": "demo"');
-    expect(vars).toContain('"DEMO_MODE": "true"');
+    expect(keys).toEqual(['APP_BASE_URL', 'APP_ENV', 'DEMO_MODE', 'META_PAGE_ID', 'RETENTION_PURGE_ENABLED', 'TIMEZONE']);
+    // Producción privada con candado (2026-12-15): vars de producción,
+    // no demo. El candado MESSENGER_TEST_PSID es secreto del Worker y
+    // jamás va en vars/repo (keys exactas de arriba lo fijan).
+    expect(vars).toContain('"APP_ENV": "production"');
+    expect(vars).toContain('"DEMO_MODE": "false"');
+    expect(vars).toContain('"APP_BASE_URL": "https://app.recepcionmedica.com"');
+    // Purga de retención apagada (dry-run): activarla exige autorización.
+    expect(vars).toContain('"RETENTION_PURGE_ENABLED": "false"');
     expect(vars).toContain(`"META_PAGE_ID": "${PAGE_ID}"`);
   });
 
@@ -705,11 +720,14 @@ describe('QA cierre: DeepSeek/Resend/Google/correo/mark-read/teléfono/foto', ()
     expect(admin).toContain("'Sin RESEND_API_KEY cargada ni dominio propio verificado.");
     expect(admin).toMatch(/los correos quedan en cola de prueba sin envío real/);
     expect(admin).not.toContain("status: 'connected'");
-    // Seed: Resend not_configured, dominio verificado pero sin clave.
+    // Seed: Resend y DeepSeek conectados (clave cargada en el Worker),
+    // Messenger vía Zapier (encargado de transporte), Google conectado.
     const s = seed();
-    expect(s).toMatch(/'int-demo-deepseek', 'tenant-demo', 'deepseek', 'not_configured'/);
-    expect(s).toMatch(/'int-demo-resend', 'tenant-demo', 'resend', 'not_configured'/);
-    expect(s).toContain('"apiKeyConfigured": false');
+    expect(s).toMatch(/'int-demo-deepseek', 'tenant-demo', 'deepseek', 'connected'/);
+    expect(s).toMatch(/'int-demo-resend', 'tenant-demo', 'resend', 'connected'/);
+    expect(s).toMatch(/'int-demo-messenger', 'tenant-demo', 'meta_messenger', 'connected'/);
+    expect(s).toContain('"zapierRole": "encargado de transporte Messenger');
+    expect(s).toContain('"apiKeyConfigured": true');
     expect(s).toContain('"domainVerified": true');
   });
 
@@ -763,7 +781,10 @@ describe('QA cierre: DeepSeek/Resend/Google/correo/mark-read/teléfono/foto', ()
     expect(s).toContain('"googleMirrorConnected": true');
     expect(s).toContain('"availabilityDemo": false');
     expect(s).toContain('Google Calendar de la doctora ya está conectado');
-    expect(s).toContain('prueba controlada solo con Pandito');
+    // Reglas de Inés sin texto de prueba (el candado vive en el Worker,
+    // no en el prompt): la frase solo queda en comentarios del seed.
+    expect(s).not.toContain('conversación de prueba');
+    expect(s).toContain('Atiende esta conversación con normalidad');
     expect(s, 'El seed no crea conexión Google real').not.toMatch(/INSERT(?: OR IGNORE)? INTO google_calendar_connections/);
     expect(system()).toMatch(/Google Calendar \(espejo opcional\)/);
     expect(system()).toMatch(/está desconectado: la plataforma es la fuente de verdad/);
@@ -1014,11 +1035,12 @@ describe('QA cierre: automations, despacho inmediato y demo fail-closed', () => 
       expect(allow({ confirmation: { enabled: false } }, 'cancelled', 'email')).toBe(true);
       expect(allow({ confirmation: { enabled: false } }, 'rescheduled', 'messenger')).toBe(true);
     }
-    // Seed: confirmación/recordatorio solo Messenger, correo y
-    // WhatsApp apagados sin automatización (solo contacto visible).
+    // Seed fresco: confirmación/recordatorios email+Messenger con
+    // Resend activo; WhatsApp apagado sin automatización (solo
+    // contacto visible).
     const s = read('migrations/seed-demo.sql');
-    expect(s).toContain('"confirmation": {"enabled": true, "channels": ["messenger"]');
-    expect(s).toContain('"email": {"enabled": false, "provider": "resend"');
+    expect(s).toContain('"confirmation": {"enabled": true, "channels": ["email", "messenger"]');
+    expect(s).toContain('"email": {"enabled": true, "provider": "resend", "status": "configured"');
     expect(s).toContain('"whatsapp": {"enabled": false, "automation": false');
   });
 

@@ -29,13 +29,19 @@ vi.mock('../worker/integrations/cron', () => ({
 vi.mock('../worker/integrations/google-calendar', () => ({
   syncAppointment: vi.fn(async () => ({ status: 'not_configured' })),
   syncBusySlots: vi.fn(async () => ({ status: 'not_configured' })),
+  getGoogleBusyFreshness: vi.fn(async () => ({
+    applicable: false, fresh: false, blocksAvailability: false,
+    busySyncedAt: null, ageMs: null, maxAgeMs: 1_800_000,
+    connectionError: false, reason: 'not_connected',
+  })),
 }));
 
 import { publicRouter, automationAllowsPublicNotification } from '../worker/routes/public';
 import {
-  normalizeSite, DEMO_DOCTOR_PHOTO, FALLBACK_SITE,
+  isBlancaTenant, normalizeSite, DEMO_DOCTOR_PHOTO, FALLBACK_SITE,
   CONFIRMED_PHONE, CONFIRMED_EMAIL, CONFIRMED_MESSENGER_URL,
 } from '../src/public/data';
+import { resolvePublicTenantSlug } from '../src/lib/api';
 
 const ROOT = process.cwd();
 const PUBLIC_DIR = join(ROOT, 'src', 'public');
@@ -500,9 +506,15 @@ function wireManage(
     siteSettings: Record<string, unknown>;
     connections?: { status: string; has_tokens: number }[];
     clinicPhone?: string | null;
+    tenantSlug?: string;
+    tenantIsDemo?: number;
   },
 ): void {
   db.firstHandler = (sql) => {
+    // GET /manage/:token lleva rate limit D1 de lectura (ops): deja pasar.
+    if (sql.includes('rate_limits')) {
+      return { count: 1, window_start: new Date().toISOString() };
+    }
     if (sql.includes('manage_token_hash')) {
       return {
         id: 'appt-1', tenant_id: 'tenant-1', clinic_id: 'clinic-1',
@@ -526,7 +538,10 @@ function wireManage(
     }
     if (sql.includes('FROM patients')) return { full_name: 'Paciente Ejemplo' };
     if (sql.includes('FROM tenants')) {
-      return { id: 'tenant-1', slug: 'demo', name: TENANT.name, timezone: TENANT.timezone };
+      return {
+        id: 'tenant-1', slug: opts.tenantSlug ?? 'demo', name: TENANT.name,
+        timezone: TENANT.timezone, is_demo: opts.tenantIsDemo ?? 1,
+      };
     }
     if (sql.includes('FROM settings')) {
       return { value: JSON.stringify(opts.siteSettings) };
@@ -893,6 +908,103 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('reserva pública: correo obligatorio siempre, también canal Messenger', async () => {
+    for (const patient of [
+      { fullName: 'Paciente Ejemplo', phone: '4620000000' },
+      { fullName: 'Paciente Ejemplo', phone: '4620000000', email: '' },
+      { fullName: 'Paciente Ejemplo', phone: '4620000000', email: 'no-es-correo' },
+    ]) {
+      const db = new FakeDb();
+      wireWrites(db);
+      const { status, body } = await apiPost(db, '/appointments', {
+        tenantSlug: 'demo', serviceId: 'service-1', clinicId: 'clinic-1',
+        doctorId: 'doctor-1', startAt: '2099-01-04T22:40:00.000Z',
+        patient, notifyChannel: 'messenger', consent: true,
+      });
+      expect(status, JSON.stringify(patient)).toBe(400);
+      expect(body.code).toBe('validation_error');
+      expect(body.error).toBe(
+        'Escribe un correo válido: es obligatorio para registrar tu cita, aunque elijas avisos por Messenger.',
+      );
+      expect(db.batches).toEqual([]);
+    }
+    // La UI lo dice igual de claro (etiqueta *, nota y validación).
+    expect(bookingFlow).toContain('Es obligatorio para registrar tu cita, aunque prefieras avisos por Messenger.');
+    expect(bookingFlow).toContain("const emailRequired = !waitlistMode || channel !== 'messenger';");
+    expect(bookingFlow).toContain("waitlistMode && channel === 'messenger' ? ' (opcional)' : ' *'");
+  });
+
+  it('Turnstile: hostname/action de siteverify deben ser los de esta petición', async () => {
+    const vars = {
+      APP_ENV: 'production', DEMO_MODE: 'false',
+      TURNSTILE_SITE_KEY: 'site-key-publica-ejemplo',
+      TURNSTILE_SECRET_KEY: 'SECRET-NO-SALE',
+    };
+    const reserva = {
+      tenantSlug: 'demo', serviceId: 'service-1', clinicId: 'clinic-1',
+      doctorId: 'doctor-1', startAt: '2099-01-04T22:40:00.000Z',
+      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      notifyChannel: 'messenger', consent: true, turnstileToken: 'token-ejemplo',
+    };
+    // success=true pero token de otro hostname o de otra acción: 403.
+    for (const siteverify of [
+      { success: true, hostname: 'otro-sitio.example', action: 'booking' },
+      { success: true, hostname: 'ejemplo.test', action: 'waitlist' },
+      { success: true, hostname: 42, action: 'booking' },
+    ]) {
+      vi.stubGlobal('fetch', vi.fn(async () => ({ json: async () => siteverify })));
+      try {
+        const db = new FakeDb();
+        wireWrites(db);
+        const { status, body, text } = await apiPost(db, '/appointments', reserva, vars);
+        expect(status, JSON.stringify(siteverify)).toBe(403);
+        expect(body.code).toBe('turnstile_failed');
+        expect(text).not.toContain('SECRET-NO-SALE');
+        expect(db.batches).toEqual([]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+    // Hostname/action correctos (o ausentes): pasa la verificación y el
+    // flujo sigue (aquí rebota en tenant inexistente de la DB falsa).
+    for (const siteverify of [
+      { success: true, hostname: 'ejemplo.test', action: 'booking' },
+      { success: true, hostname: 'EJEMPLO.TEST', action: 'booking' },
+      { success: true },
+    ]) {
+      vi.stubGlobal('fetch', vi.fn(async () => ({ json: async () => siteverify })));
+      try {
+        const db = new FakeDb();
+        wireWrites(db);
+        const { status, body } = await apiPost(db, '/appointments', reserva, vars);
+        expect(status, JSON.stringify(siteverify)).toBe(404);
+        expect(body.code).toBe('tenant_not_found');
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+    // Waitlist espera action 'waitlist': un token de reserva no sirve.
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      json: async () => ({ success: true, hostname: 'ejemplo.test', action: 'booking' }),
+    })));
+    try {
+      const db = new FakeDb();
+      wireWrites(db);
+      const { status, body } = await apiPost(db, '/waitlist', {
+        tenantSlug: 'demo',
+        patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+        notifyChannel: 'email', consent: true, turnstileToken: 'token-ejemplo',
+      }, vars);
+      expect(status).toBe(403);
+      expect(body.code).toBe('turnstile_failed');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    // El widget acuña el token con la acción de cada flujo.
+    expect(bookingFlow).toContain("action={waitlistMode ? 'waitlist' : 'booking'}");
+    expect(byName('Turnstile.tsx')).toContain('action,');
   });
 
   it('Turnstile fail-closed fuera de demo: sin llaves => 503 not_configured y una sola llave => 503 misconfigured, sin reservar', async () => {
@@ -2233,5 +2345,154 @@ describe('QA pública: textos honestos (mapa, pago, URLs) y tokens dorado/beige'
     // Y el token dorado a secas no alcanza ni 3:1 sobre blanco: por eso la
     // regla de arriba (decoración/fondo con texto oscuro, nunca texto).
     expect(contraste(gold, '#ffffff')).toBeLessThan(3);
+  });
+});
+
+describe('QA pública: banner DEMO condicionado a tenant.isDemo (is_demo)', () => {
+  const base = {
+    settings: { site: null, faq: null, privacy: null },
+    services: [], clinics: [], doctors: [], businessHours: [],
+  } as never;
+  it('isDemo false/0 explícito es lo único que lo retira; ausente = demo visible', () => {
+    const mk = (tenant: Record<string, unknown>) =>
+      normalizeSite({ ...(base as object), tenant } as never).isDemo;
+    expect(mk({ id: 't', slug: 'demo', isDemo: true })).toBe(true);
+    expect(mk({ id: 't', slug: 'ginecologia', isDemo: false })).toBe(false);
+    expect(mk({ id: 't', slug: 'ginecologia', is_demo: 0 })).toBe(false);
+    expect(mk({ id: 't', slug: 'ginecologia', is_demo: 1 })).toBe(true);
+    // Sin el dato (o basura) no se inventa tenant real desde el slug.
+    expect(mk({ id: 't', slug: 'ginecologia' })).toBeUndefined();
+    expect(mk({ id: 't', slug: 'ginecologia', isDemo: 'false' })).toBeUndefined();
+    expect(normalizeSite(FALLBACK_SITE).isDemo).toBe(true);
+  });
+
+  it('PublicApp/ManageView solo ocultan el banner con isDemo=false y enlazan legales', () => {
+    expect(publicApp).toContain('const showDemo = site.isDemo !== false');
+    expect(publicApp).toContain('{showDemo && <DemoBanner');
+    expect(publicApp).toContain('href="/privacidad"');
+    expect(publicApp).toContain('href="/eliminar-datos"');
+    expect(publicApp).toContain('asistente automatizada');
+    expect(manageView).toContain('showDemoBanner');
+    expect(manageView).toContain('href="/privacidad"');
+    expect(bookingFlow).toContain('href="/privacidad"');
+  });
+
+  it('privacidad fallback: encargados, Inés, retención y ARCO, sin URLs crudas', () => {
+    const site = normalizeSite(FALLBACK_SITE);
+    for (const encargado of ['Cloudflare', 'Meta', 'Zapier', 'Resend', 'DeepSeek', 'Google']) {
+      expect(site.privacyBody).toContain(encargado);
+    }
+    expect(site.privacyBody).toContain('«Inés»');
+    expect(site.privacyBody).toContain('24 meses');
+    expect(site.privacyBody).toContain('ginecologiaintegralgto@gmail.com');
+    expect(site.privacyBody).not.toMatch(/https?:\/\//);
+  });
+});
+
+describe('QA tenant real slug-agnóstico (previo a conversión, candado intacto)', () => {
+  const payloadConFoto = (tenant: Record<string, unknown>) => ({
+    tenant,
+    settings: { site: { doctorPhotoUrl: DEMO_DOCTOR_PHOTO.webp } },
+    doctors: [{ id: 'doctor-demo', fullName: 'Dra. Blanca Carranza', photoUrl: DEMO_DOCTOR_PHOTO.jpg }],
+    services: [], clinics: [], businessHours: [],
+  }) as never;
+
+  it('foto de la Dra. no se borra con slug ginecologia/isDemo=false ni por identidad', () => {
+    const real = normalizeSite(payloadConFoto(
+      { id: 'tenant-demo', slug: 'ginecologia', name: 'Ginecología Integral Gto', isDemo: false },
+    ));
+    expect(real.doctorPhotoUrl).toBe(DEMO_DOCTOR_PHOTO.webp);
+    expect(real.doctors[0]?.photoUrl).toBe(DEMO_DOCTOR_PHOTO.jpg);
+    expect(real.isDemo).toBe(false);
+    // Identidad interna manda aunque el slug cambie otra vez.
+    expect(normalizeSite(payloadConFoto(
+      { id: 'tenant-demo', slug: 'otro-slug', isDemo: false },
+    )).doctorPhotoUrl).toBe(DEMO_DOCTOR_PHOTO.webp);
+    // Otro tenant: sigue siendo foto ajena.
+    expect(normalizeSite(payloadConFoto(
+      { id: 'tenant-otra', slug: 'otra-clinica', isDemo: false },
+    )).doctorPhotoUrl).toBe('');
+    expect(isBlancaTenant({ id: 'x', slug: 'ginecologia' })).toBe(true);
+    expect(isBlancaTenant({ id: 'x', slug: 'otra-clinica' })).toBe(false);
+  });
+
+  it('front deriva el slug del hostname; workers.dev conserva default demo', () => {
+    expect(resolvePublicTenantSlug('ginecologia.recepcionmedica.com', '?tenant=demo'))
+      .toBe('ginecologia');
+    expect(resolvePublicTenantSlug('otra.recepcionmedica.com', '')).toBe('otra');
+    expect(resolvePublicTenantSlug('ginecologia.localhost', '')).toBe('ginecologia');
+    expect(resolvePublicTenantSlug('app.recepcionmedica.com', '?tenant=ginecologia'))
+      .toBe('ginecologia');
+    expect(resolvePublicTenantSlug('pandito-medical-ai.pandito-mx.workers.dev', ''))
+      .toBe('demo');
+    expect(resolvePublicTenantSlug('localhost', '?tenant=ginecologia'))
+      .toBe('ginecologia');
+    expect(publicApp).toContain('resolvePublicTenantSlug(location.hostname, location.search)');
+  });
+
+  it('banner DEMO no se muestra en carga sin conocer isDemo', () => {
+    const loading = publicApp.slice(
+      publicApp.indexOf('Carga sin banner DEMO'),
+      publicApp.indexOf('const doctor = site.doctors[0]'),
+    );
+    expect(loading).not.toContain('<DemoBanner');
+    expect(manageView).toContain('const showDemoBanner = data');
+    expect(manageView).toContain(': !!error;');
+  });
+
+  it('workers.dev sin slug demo cae al único tenant activo (slug real)', async () => {
+    const db = new FakeDb();
+    wireSite(db, {
+      tenantMissing: true,
+      siteSettings: { clinicName: 'Ginecología Integral Gto' },
+    });
+    const origAll = db.allHandler!;
+    db.allHandler = (sql, binds) => (sql.includes('FROM tenants')
+      ? [{
+          id: 'tenant-demo', slug: 'ginecologia', name: 'Ginecología Integral Gto',
+          status: 'active', timezone: 'America/Mexico_City', is_demo: 0,
+        }]
+      : origAll(sql, binds));
+    const env = { DB: db.asD1(), ...DEMO_ENV } as never;
+    const res = await publicRouter.request(
+      'https://pandito-medical-ai.pandito-mx.workers.dev/site?tenant=demo', {}, env,
+    );
+    const body = await res.json() as Record<string, any>;
+    expect(res.status).toBe(200);
+    expect(body.tenant.slug).toBe('ginecologia');
+    expect(body.tenant.isDemo).toBe(false);
+  });
+
+  it('workers.dev con varios tenants no adivina: 404 si demo no existe', async () => {
+    const db = new FakeDb();
+    wireSite(db, { tenantMissing: true, siteSettings: { clinicName: 'X' } });
+    const origAll = db.allHandler!;
+    db.allHandler = (sql, binds) => (sql.includes('FROM tenants')
+      ? [
+          { id: 't1', slug: 'ginecologia', name: 'A', status: 'active', timezone: 'America/Mexico_City', is_demo: 0 },
+          { id: 't2', slug: 'otra', name: 'B', status: 'active', timezone: 'America/Mexico_City', is_demo: 0 },
+        ]
+      : origAll(sql, binds));
+    const env = { DB: db.asD1(), ...DEMO_ENV } as never;
+    const res = await publicRouter.request(
+      'https://pandito-medical-ai.pandito-mx.workers.dev/site?tenant=demo', {}, env,
+    );
+    expect(res.status).toBe(404);
+  });
+
+  it('payload manage incluye tenant.isDemo (real false, demo true)', async () => {
+    const dbReal = new FakeDb();
+    wireManage(dbReal, {
+      siteSettings: { address: 'Plaza Ejemplo 20' },
+      tenantSlug: 'ginecologia', tenantIsDemo: 0,
+    });
+    const real = await apiGet(dbReal, `/manage/${'t'.repeat(32)}`);
+    expect(real.status).toBe(200);
+    expect(real.body.tenant).toMatchObject({ slug: 'ginecologia', isDemo: false });
+
+    const dbDemo = new FakeDb();
+    wireManage(dbDemo, { siteSettings: { address: 'Plaza Ejemplo 20' } });
+    const demo = await apiGet(dbDemo, `/manage/${'t'.repeat(32)}`);
+    expect(demo.body.tenant).toMatchObject({ slug: 'demo', isDemo: true });
   });
 });

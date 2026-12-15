@@ -45,8 +45,12 @@ function loadTurnstile(): Promise<TurnstileApi> {
   return scriptPromise;
 }
 
-export default function TurnstileWidget({ siteKey, resetKey, onToken, onError }: {
+export default function TurnstileWidget({ siteKey, action, resetKey, onToken, onError }: {
   siteKey: string;
+  /** Acción del token ('booking' | 'waitlist'): el servidor la valida
+   *  contra siteverify si la respuesta la trae; un token de lista de
+   *  espera no sirve para reservar ni al revés. */
+  action: 'booking' | 'waitlist';
   /** Al cambiar, el widget se reinicia para pedir un token nuevo
    *  (los tokens son de un solo uso: tras un intento fallido no sirven). */
   resetKey: number;
@@ -64,12 +68,16 @@ export default function TurnstileWidget({ siteKey, resetKey, onToken, onError }:
   useEffect(() => {
     let alive = true;
     let widgetId: string | null = null;
+    // Token de la acción anterior (reserva <-> lista de espera) o de un
+    // reset: no debe viajar en el siguiente envío.
+    onTokenRef.current('');
     loadTurnstile()
       .then(api => {
         if (!alive || !hostRef.current) return;
         try {
           widgetId = api.render(hostRef.current, {
             sitekey: siteKey,
+            action,
             theme: 'light',
             language: 'es',
             size: 'flexible',
@@ -99,7 +107,7 @@ export default function TurnstileWidget({ siteKey, resetKey, onToken, onError }:
         try { window.turnstile.remove(widgetId); } catch { /* ya no existe */ }
       }
     };
-  }, [siteKey, resetKey]);
+  }, [siteKey, action, resetKey]);
 
   return <div>
     <p className="mb-2 text-sm font-medium text-ink/80">Verificación de seguridad</p>

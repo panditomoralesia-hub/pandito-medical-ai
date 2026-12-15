@@ -7,9 +7,22 @@ import { pbkdf2Sync, randomBytes } from 'node:crypto';
 import { Hono } from 'hono';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { isDemoAccessBlocked, isDemoAccountEmail } from '../worker/auth/demo-guard';
-import { requireAuth, requireRole, requireSameOrigin, tenantScope } from '../worker/auth/middleware';
-import { hashPassword, parsePasswordHash, verifyPassword } from '../worker/auth/password';
-import { generateSessionToken, getSessionUser, hashSessionToken } from '../worker/auth/session';
+import { rbacDenies, requireAuth, requireRole, requireSameOrigin, tenantScope } from '../worker/auth/middleware';
+import {
+  DUMMY_PASSWORD_HASH,
+  hashPassword,
+  needsRehash,
+  parsePasswordHash,
+  PBKDF2_ITERATIONS,
+  PBKDF2_MAX_BLOCK_ITERATIONS,
+  verifyPassword,
+} from '../worker/auth/password';
+import {
+  generateSessionToken,
+  getSessionUser,
+  hashSessionToken,
+  SESSION_IDLE_SECONDS,
+} from '../worker/auth/session';
 import { base32Encode, generateTotp, totpUri, verifyTotp } from '../worker/auth/totp';
 import { audit, clientIp, sha256hex } from '../worker/lib/db';
 import { ApiError, jsonError } from '../worker/lib/errors';
@@ -17,6 +30,11 @@ import { __clearMemoryRateLimits, checkRateLimit } from '../worker/lib/ratelimit
 import { normalizeEmail, readJsonBody } from '../worker/lib/validate';
 import type { AppEnv, Env } from '../worker/lib/types';
 import { authRouter } from '../worker/routes/auth';
+
+// PBKDF2 a 300000 iteraciones es coste intencional: varios tests hacen
+// múltiples logins/verificaciones y el default de 5s se queda corto
+// (sobre todo con CPU compartida entre frentes en paralelo).
+vi.setConfig({ testTimeout: 30_000 });
 
 /** Hash tal como lo genera el seed (agente 2): Node pbkdf2Sync sha256. */
 function seedHash(password: string): string {
@@ -30,6 +48,10 @@ type Row = Record<string, unknown>;
 /** D1 falso mínimo: solo las consultas que usa auth. */
 class FakeD1 {
   users: Row[] = [];
+  tenants: Row[] = [
+    { id: 'tenant-demo', slug: 'demo', name: 'Consultorio Demo', status: 'active', is_demo: 1 },
+    { id: 'tenant-real', slug: 'real', name: 'Consultorio Real', status: 'active', is_demo: 0 },
+  ];
   sessions = new Map<string, Row>(); // token_hash -> fila
   auditLog: Row[] = [];
   rateLimits = new Map<string, Row>();
@@ -42,7 +64,7 @@ class FakeD1 {
 
   prepare(sql: string) {
     const db = this;
-    return {
+    const statement = {
       bind(...args: unknown[]) {
         return {
           async first<T>(): Promise<T | null> {
@@ -63,14 +85,20 @@ class FakeD1 {
             }
             if (sql.includes('FROM tenants')) {
               // tenantScope (superadmin): existencia real del tenant.
-              return (String(args[0]) === 'tenant-demo' ? { id: 'tenant-demo' } : null) as T;
+              const found = db.tenants.find((t) => t.id === String(args[0]));
+              return (found ? { id: found.id } : null) as T;
+            }
+            if (sql.includes('FROM users WHERE id = ?')) {
+              // Cuenta propia (/me, change-password, sessions): por id.
+              const found = db.users.find((u) => u.id === String(args[0]));
+              return (found ? { ...found } : null) as T;
             }
             if (sql.includes('FROM sessions')) {
               const session = db.sessions.get(String(args[0]));
               if (!session) return null;
               const user = db.users.find((u) => u.id === session.user_id);
               if (!user) return null;
-              return { ...user, __session_expires_at: session.expires_at, __session_revoked_at: session.revoked_at ?? null } as T;
+              return { ...user, __session_expires_at: session.expires_at, __session_revoked_at: session.revoked_at ?? null, __session_last_seen_at: session.last_seen_at ?? null } as T;
             }
             if (sql.includes('INSERT INTO rate_limits')) {
               // Emula la sentencia atómica INSERT ... ON CONFLICT DO UPDATE
@@ -88,10 +116,23 @@ class FakeD1 {
             }
             throw new Error(`FakeD1.first sin soporte: ${sql}`);
           },
+          async all<T>(): Promise<{ results: T[] }> {
+            if (sql.includes('FROM sessions') && sql.includes('user_id = ?')) {
+              const rows = [...db.sessions.values()]
+                .filter((r) => r.user_id === String(args[0]) && !r.revoked_at
+                  && Date.parse(String(r.expires_at)) > Date.now())
+                .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+              return { results: rows as T[] };
+            }
+            if (sql.includes('FROM tenants')) {
+              return { results: [...db.tenants].sort((a, b) => String(a.name).localeCompare(String(b.name))) as T[] };
+            }
+            throw new Error(`FakeD1.all sin soporte: ${sql}`);
+          },
           async run(): Promise<{ success: true; meta: { changes: number } }> {
             if (sql.includes('INSERT INTO sessions')) {
-              const [id, user_id, token_hash, expires_at, created_at] = args;
-              db.sessions.set(String(token_hash), { id, user_id, token_hash, expires_at, created_at });
+              const [id, user_id, token_hash, expires_at, created_at, last_seen_at] = args;
+              db.sessions.set(String(token_hash), { id, user_id, token_hash, expires_at, created_at, last_seen_at: last_seen_at ?? null });
             } else if (sql.includes('DELETE FROM sessions') && sql.includes('LIMIT')) {
               // Limpieza oportunista acotada: emula datetime(expires_at)
               // <= datetime(?) OR revoked_at, con tope LIMIT ?. Un
@@ -109,6 +150,27 @@ class FakeD1 {
                 .sort((a, b) => String(a[1].expires_at).localeCompare(String(b[1].expires_at)))
                 .slice(0, limit);
               for (const [tokenHash] of dead) db.sessions.delete(tokenHash);
+            } else if (sql.includes('DELETE FROM sessions WHERE user_id = ?')) {
+              // Revocar las demás: todas las del usuario menos keepHash.
+              let changes = 0;
+              for (const [key, r] of [...db.sessions.entries()]) {
+                if (r.user_id === String(args[0]) && key !== String(args[1])) {
+                  db.sessions.delete(key); changes += 1;
+                }
+              }
+              return { success: true, meta: { changes } };
+            } else if (sql.includes('DELETE FROM sessions WHERE id = ?')) {
+              let changes = 0;
+              for (const [key, r] of [...db.sessions.entries()]) {
+                if (r.id === String(args[0]) && r.user_id === String(args[1])) {
+                  db.sessions.delete(key); changes += 1;
+                }
+              }
+              return { success: true, meta: { changes } };
+            } else if (sql.includes('UPDATE sessions SET last_seen_at')) {
+              const row = db.sessions.get(String(args[1]));
+              if (row && !row.revoked_at) row.last_seen_at = args[0];
+              return { success: true, meta: { changes: row ? 1 : 0 } };
             } else if (sql.includes('DELETE FROM sessions')) {
               if (db.failSessionDelete) throw new Error('D1 caído en borrado de sesión');
               const existed = db.sessions.delete(String(args[0]));
@@ -119,13 +181,18 @@ class FakeD1 {
             } else if (sql.includes('DELETE FROM rate_limits')) {
               db.rateLimits.delete(String(args[0]));
             } else if (sql.includes('UPDATE users SET password_hash')) {
-              // Rehash CAS: solo actualiza si el hash sigue siendo el viejo.
+              // Rehash/change-password CAS: solo si el hash sigue siendo el viejo.
               db.lastRehashSql = sql;
-              const [upgraded, userId, oldHash] = args;
+              const conFecha = sql.includes('updated_at');
+              const upgraded = args[0];
+              const userId = conFecha ? args[2] : args[1];
+              const oldHash = conFecha ? args[3] : args[2];
               const user = db.users.find((u) => u.id === userId);
               if (user && (oldHash === undefined || user.password_hash === oldHash)) {
                 user.password_hash = upgraded;
+                return { success: true, meta: { changes: 1 } };
               }
+              return { success: true, meta: { changes: 0 } };
             } else {
               throw new Error(`FakeD1.run sin soporte: ${sql}`);
             }
@@ -133,7 +200,12 @@ class FakeD1 {
           },
         };
       },
+      // D1 real: all/first/run también sin bind() previo.
+      all<T>() { return statement.bind().all<T>(); },
+      first<T>() { return statement.bind().first<T>(); },
+      run() { return statement.bind().run(); },
     };
+    return statement;
   }
 }
 
@@ -181,7 +253,7 @@ function sessionCookie(res: Response): string {
 describe('password PBKDF2', () => {
   it('hash con formato del contrato y verificación correcta/incorrecta', async () => {
     const stored = await hashPassword('DemoAdmin2026!');
-    expect(stored).toMatch(/^pbkdf2\$100000\$[A-Za-z0-9+/]+={0,2}\$[A-Za-z0-9+/]+={0,2}$/);
+    expect(stored).toMatch(/^pbkdf2\$300000\$[A-Za-z0-9+/]+={0,2}\$[A-Za-z0-9+/]+={0,2}$/);
     const parsed = parsePasswordHash(stored);
     expect(parsed?.salt.length).toBe(16);
     expect(parsed?.hash.length).toBe(32);
@@ -900,14 +972,14 @@ describe('cierre: MFA unificado, body acotado, auditoría sin PII, rate limit fa
     expect(normalizeEmail(' Admin@Clinica.Example ')).toBe('admin@clinica.example');
   });
 
-  it('rehash PBKDF2 con CAS: sube a 100000 y no pisa un hash cambiado', async () => {
+  it('rehash PBKDF2 con CAS: sube a 300000 y no pisa un hash cambiado', async () => {
     const db = await seededDb();
     const { app, env } = makeApp(db);
     const res = await login(app, env, 'admin@clinica.example', 'ClaveReal2026!', '203.0.113.92');
     expect(res.status).toBe(200);
     expect(db.lastRehashSql).toContain('AND password_hash = ?');
     const stored = String(db.users.find((u) => u.id === 'user-real')?.password_hash);
-    expect(stored).toMatch(/^pbkdf2\$100000\$/);
+    expect(stored).toMatch(/^pbkdf2\$300000\$/);
     await expect(verifyPassword('ClaveReal2026!', stored)).resolves.toBe(true);
   });
 
@@ -1047,7 +1119,7 @@ describe('cierre: MFA unificado, body acotado, auditoría sin PII, rate limit fa
     for (const stored of ['texto-corrupto', oldHash]) {
       const start = performance.now();
       await expect(verifyPassword('mala', stored)).resolves.toBe(false);
-      // Relleno a 100000 iteraciones: muy por encima del retorno inmediato
+      // Relleno a 300000 iteraciones: muy por encima del retorno inmediato
       // (~0ms) que delataría cuenta existente con hash corrupto/viejo.
       expect(performance.now() - start).toBeGreaterThanOrEqual(5);
     }
@@ -1113,7 +1185,7 @@ describe('cierre: MFA unificado, body acotado, auditoría sin PII, rate limit fa
 describe('cierre residuales: longitud mínima, limpieza de sesiones, rate limit logout', () => {
   it('hashPassword exige 12+ al crear; seed demo cumple; legada corta sigue verificando y entrando', async () => {
     await expect(hashPassword('corta-2026!'.slice(0, 11))).rejects.toThrow();
-    await expect(hashPassword('doce-caract!')).resolves.toMatch(/^pbkdf2\$100000\$/);
+    await expect(hashPassword('doce-caract!')).resolves.toMatch(/^pbkdf2\$300000\$/);
     // Contraseñas del seed demo (14/14/15): la política no las rompe.
     for (const demo of ['DemoAdmin2026!', 'DemoSuper2026!', 'DemoDoctor2026!']) {
       const stored = await hashPassword(demo, { iterations: 1000 });
@@ -1466,4 +1538,217 @@ describe('segunda re-auditoría lib/auth: env no-string, auditoría, clientIp, r
       spy.mockRestore();
     }
   });
+});
+
+describe('frente E: cuenta propia, sesiones, picker, RBAC, idle, PBKDF2 300k', () => {
+  it('PBKDF2: 300000 totales en bloques ≤100000 (tope Workers), dummy alineado', async () => {
+    expect(PBKDF2_ITERATIONS).toBe(300_000);
+    expect(PBKDF2_MAX_BLOCK_ITERATIONS).toBe(100_000);
+    expect(parsePasswordHash(DUMMY_PASSWORD_HASH)?.iterations).toBe(PBKDF2_ITERATIONS);
+    const stored = await hashPassword('ClaveNueva2026!');
+    expect(parsePasswordHash(stored)?.iterations).toBe(300_000);
+    expect(needsRehash(stored)).toBe(false);
+    await expect(verifyPassword('ClaveNueva2026!', stored)).resolves.toBe(true);
+  }, 30_000);
+
+  it('PBKDF2 compatibilidad: hash viejo de 100000 (seed) verifica y pide rehash', async () => {
+    const legacy = seedHash('DemoAdmin2026!');
+    expect(parsePasswordHash(legacy)?.iterations).toBe(100_000);
+    expect(needsRehash(legacy)).toBe(true);
+    await expect(verifyPassword('DemoAdmin2026!', legacy)).resolves.toBe(true);
+    await expect(verifyPassword('otra-clave-2026!', legacy)).resolves.toBe(false);
+  }, 30_000);
+
+  it('change-password: exige actual, rota sesión, revoca las demás, vieja deja de servir', async () => {
+    const db = await seededDb();
+    const { app, env } = makeApp(db);
+    const login1 = await login(app, env, 'admin@clinica.example', 'ClaveReal2026!', '203.0.113.201');
+    const cookie1 = sessionCookie(login1);
+    const login2 = await login(app, env, 'admin@clinica.example', 'ClaveReal2026!', '203.0.113.202');
+    const cookie2 = sessionCookie(login2);
+    const change = (cookie: string, body: unknown) =>
+      app.request('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie },
+        body: JSON.stringify(body),
+      }, env);
+
+    const wrong = await change(cookie1, { currentPassword: 'no-es-esta-2026!', newPassword: 'ClaveNueva2026!' });
+    expect(wrong.status).toBe(401);
+    expect((await wrong.json() as Row).code).toBe('current_password_invalid');
+    const short = await change(cookie1, { currentPassword: 'ClaveReal2026!', newPassword: 'corta' });
+    expect(short.status).toBe(400);
+    const same = await change(cookie1, { currentPassword: 'ClaveReal2026!', newPassword: 'ClaveReal2026!' });
+    expect(same.status).toBe(400);
+
+    const ok = await change(cookie1, { currentPassword: 'ClaveReal2026!', newPassword: 'ClaveNueva2026!' });
+    expect(ok.status).toBe(200);
+    expect((await ok.json() as Row).otherSessionsRevoked).toBe(1);
+    const cookieNueva = sessionCookie(ok);
+    expect(cookieNueva).not.toBe(cookie1);
+    // Sesión anterior de este navegador y la del otro dispositivo: muertas.
+    expect((await app.request('/api/auth/me', { headers: { cookie: cookie1 } }, env)).status).toBe(401);
+    expect((await app.request('/api/auth/me', { headers: { cookie: cookie2 } }, env)).status).toBe(401);
+    const me = await app.request('/api/auth/me', { headers: { cookie: cookieNueva } }, env);
+    expect(me.status).toBe(200);
+    const meBody = await me.json() as Row;
+    // MFA honesto: no disponible, no activado, sin simular enrolamiento.
+    expect((meBody.security as Row).mfaAvailable).toBe(false);
+    expect((meBody.security as Row).mfaEnabled).toBe(false);
+    expect((meBody.security as Row).idleTimeoutSeconds).toBe(SESSION_IDLE_SECONDS);
+    expect(db.auditLog.some((a) => a.action === 'auth.account_updated')).toBe(true);
+    // La vieja ya no entra; la nueva sí.
+    expect((await login(app, env, 'admin@clinica.example', 'ClaveReal2026!', '203.0.113.203')).status).toBe(401);
+    expect((await login(app, env, 'admin@clinica.example', 'ClaveNueva2026!', '203.0.113.204')).status).toBe(200);
+  }, 60_000);
+
+  it('change-password: sin sesión 401 y cuenta demo bloqueada (candado)', async () => {
+    const db = await seededDb();
+    const { app, env } = makeApp(db);
+    const anon = await app.request('/api/auth/change-password', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ currentPassword: 'x'.repeat(12), newPassword: 'ClaveNueva2026!' }),
+    }, env);
+    expect(anon.status).toBe(401);
+    const demo = await login(app, env, 'admin@demo.panditomedical.ai', 'DemoAdmin2026!', '203.0.113.205');
+    const res = await app.request('/api/auth/change-password', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: sessionCookie(demo) },
+      body: JSON.stringify({ currentPassword: 'DemoAdmin2026!', newPassword: 'ClaveNueva2026!' }),
+    }, env);
+    expect(res.status).toBe(403);
+    expect((await res.json() as Row).code).toBe('demo_password_readonly');
+  }, 30_000);
+
+  it('sesiones propias: listar sin token_hash, revocar otras, ajena 404, actual limpia cookie', async () => {
+    const db = await seededDb();
+    const { app, env } = makeApp(db);
+    const cookie1 = sessionCookie(await login(app, env, 'admin@clinica.example', 'ClaveReal2026!', '203.0.113.211'));
+    const cookie2 = sessionCookie(await login(app, env, 'admin@clinica.example', 'ClaveReal2026!', '203.0.113.212'));
+    // Sesión de OTRA cuenta: no debe listarse ni poder revocarse.
+    db.sessions.set('hash-ajeno', {
+      id: 'sesion-ajena', user_id: 'user-mfa', token_hash: 'hash-ajeno',
+      expires_at: new Date(Date.now() + 86400_000).toISOString(),
+      created_at: new Date().toISOString(), last_seen_at: new Date().toISOString(),
+    });
+
+    const list = await app.request('/api/auth/sessions', { headers: { cookie: cookie1 } }, env);
+    expect(list.status).toBe(200);
+    const text = await list.text();
+    expect(text).not.toContain('token_hash');
+    expect(text).not.toContain('hash-ajeno');
+    const body = JSON.parse(text) as Row;
+    const sessions = body.sessions as Row[];
+    expect(sessions).toHaveLength(2);
+    expect(sessions.filter((s) => s.current)).toHaveLength(1);
+    expect((body.mfa as Row).available).toBe(false);
+    expect(body.idleTimeoutSeconds).toBe(SESSION_IDLE_SECONDS);
+
+    const ajena = await app.request('/api/auth/sessions/sesion-ajena', {
+      method: 'DELETE', headers: { cookie: cookie1 },
+    }, env);
+    expect(ajena.status).toBe(404);
+    expect(db.sessions.has('hash-ajeno')).toBe(true);
+
+    const others = await app.request('/api/auth/sessions/revoke-others', {
+      method: 'POST', headers: { cookie: cookie1 },
+    }, env);
+    expect(others.status).toBe(200);
+    expect((await others.json() as Row).revoked).toBe(1);
+    expect((await app.request('/api/auth/me', { headers: { cookie: cookie2 } }, env)).status).toBe(401);
+    expect((await app.request('/api/auth/me', { headers: { cookie: cookie1 } }, env)).status).toBe(200);
+    expect(db.sessions.has('hash-ajeno')).toBe(true);
+
+    const currentId = String(sessions.find((s) => s.current)?.id);
+    const del = await app.request(`/api/auth/sessions/${currentId}`, {
+      method: 'DELETE', headers: { cookie: cookie1 },
+    }, env);
+    expect(del.status).toBe(200);
+    expect((await del.json() as Row).current).toBe(true);
+    expect(del.headers.get('set-cookie') ?? '').toContain('__Host-pm_session=');
+    expect((await app.request('/api/auth/me', { headers: { cookie: cookie1 } }, env)).status).toBe(401);
+  }, 60_000);
+
+  it('tenants: solo superadmin lista consultorios para el picker', async () => {
+    const db = await seededDb();
+    const { app, env } = makeApp(db);
+    const sup = sessionCookie(await login(app, env, 'super@demo.panditomedical.ai', 'DemoSuper2026!', '203.0.113.221'));
+    const res = await app.request('/api/auth/tenants', { headers: { cookie: sup } }, env);
+    expect(res.status).toBe(200);
+    const body = await res.json() as Row;
+    const ids = (body.tenants as Row[]).map((t) => t.id);
+    expect(ids).toContain('tenant-demo');
+    expect(ids).toContain('tenant-real');
+    expect((body.tenants as Row[]).find((t) => t.id === 'tenant-demo')?.isDemo).toBe(true);
+
+    const admin = sessionCookie(await login(app, env, 'admin@clinica.example', 'ClaveReal2026!', '203.0.113.222'));
+    expect((await app.request('/api/auth/tenants', { headers: { cookie: admin } }, env)).status).toBe(403);
+    expect((await app.request('/api/auth/tenants', {}, env)).status).toBe(401);
+  }, 60_000);
+
+  it('RBAC mínimo: doctor/recepción fuera de finanzas/integraciones/usuarios/settings', () => {
+    for (const role of ['doctor', 'receptionist'] as const) {
+      for (const path of [
+        '/api/admin/finance/summary', '/api/admin/integrations',
+        '/api/admin/integrations/deepseek/test', '/api/admin/users',
+        '/api/admin/users/123', '/api/admin/settings/site',
+        '/api/admin/automations', '/api/admin/ai-settings',
+        '/api/admin/knowledge-base', '/api/admin/patients/export.csv',
+      ]) {
+        expect(rbacDenies(role, 'GET', path), `${role} ${path}`).toBe(true);
+      }
+      // Su trabajo diario no se bloquea aquí.
+      expect(rbacDenies(role, 'GET', '/api/admin/appointments')).toBe(false);
+      expect(rbacDenies(role, 'GET', '/api/admin/dashboard')).toBe(false);
+      expect(rbacDenies(role, 'GET', '/api/auth/sessions')).toBe(false);
+    }
+    // Pagos: recepción registra, no lista; doctor ni registra.
+    expect(rbacDenies('receptionist', 'POST', '/api/admin/payments')).toBe(false);
+    expect(rbacDenies('receptionist', 'GET', '/api/admin/payments')).toBe(true);
+    expect(rbacDenies('doctor', 'POST', '/api/admin/payments')).toBe(true);
+    // Admin y superadmin pasan; variantes cosméticas no esquivan.
+    expect(rbacDenies('clinic_admin', 'GET', '/api/admin/finance/summary')).toBe(false);
+    expect(rbacDenies('superadmin', 'GET', '/api/admin/users')).toBe(false);
+    expect(rbacDenies('doctor', 'GET', '/api/admin//finance/summary/')).toBe(true);
+    expect(rbacDenies('doctor', 'GET', '/api/admin/%66inance/summary')).toBe(true);
+  });
+
+  it('RBAC en requireAuth: recepción recibe 403 en finanzas aunque la ruta no pida rol', async () => {
+    const db = await seededDb();
+    db.users.push({
+      id: 'user-recep-real', tenant_id: 'tenant-demo', email: 'recepcion@clinica.example',
+      password_hash: await hashPassword('ClaveRecep2026!', { iterations: 1000 }),
+      role: 'receptionist', is_active: 1, mfa_enabled: 0,
+    });
+    const app = new Hono<AppEnv>();
+    app.route('/api/auth', authRouter);
+    // Ruta admin SIN requireRole a propósito: la barrera es requireAuth.
+    app.get('/api/admin/finance/summary', requireAuth, tenantScope, (c) => c.json({ ok: true }));
+    app.get('/api/admin/appointments', requireAuth, tenantScope, (c) => c.json({ ok: true }));
+    const { env } = makeApp(db);
+    const cookie = sessionCookie(await login(app, env, 'recepcion@clinica.example', 'ClaveRecep2026!', '203.0.113.231'));
+    expect((await app.request('/api/admin/finance/summary', { headers: { cookie } }, env)).status).toBe(403);
+    expect((await app.request('/api/admin/appointments', { headers: { cookie } }, env)).status).toBe(200);
+  }, 60_000);
+
+  it('idle timeout: 12h sin actividad revoca; legada sin last_seen recibe gracia y toque', async () => {
+    const db = await seededDb();
+    const { app, env } = makeApp(db);
+    const cookie = sessionCookie(await login(app, env, 'admin@clinica.example', 'ClaveReal2026!', '203.0.113.241'));
+    const row = [...db.sessions.values()].find((s) => s.user_id === 'user-real')!;
+    // Legada: last_seen_at NULL -> entra y queda tocada.
+    row.last_seen_at = null;
+    expect((await app.request('/api/auth/me', { headers: { cookie } }, env)).status).toBe(200);
+    expect(typeof row.last_seen_at).toBe('string');
+    // Toque acotado: actividad reciente no reescribe.
+    const reciente = new Date(Date.now() - 60_000).toISOString();
+    row.last_seen_at = reciente;
+    expect((await app.request('/api/auth/me', { headers: { cookie } }, env)).status).toBe(200);
+    expect(row.last_seen_at).toBe(reciente);
+    // Inactividad mayor al idle: revoca, borra y audita.
+    row.last_seen_at = new Date(Date.now() - (SESSION_IDLE_SECONDS + 60) * 1000).toISOString();
+    expect((await app.request('/api/auth/me', { headers: { cookie } }, env)).status).toBe(401);
+    expect([...db.sessions.values()].some((s) => s.user_id === 'user-real')).toBe(false);
+    expect(db.auditLog.some((a) => a.action === 'auth.session_revoked_idle')).toBe(true);
+  }, 60_000);
 });

@@ -75,6 +75,7 @@ function workerRoutes(): string[] {
 // el contrato y este set en el mismo cambio.
 const EXPECTED_WORKER_ROUTES = [
   'GET /api/health',
+  'GET /api/ready',
   // Pública
   'GET /api/public/site',
   'GET /api/public/availability',
@@ -87,6 +88,12 @@ const EXPECTED_WORKER_ROUTES = [
   'POST /api/auth/login',
   'POST /api/auth/logout',
   'GET /api/auth/me',
+  // Cuenta propia + picker superadmin (frente E auth/panel)
+  'POST /api/auth/change-password',
+  'GET /api/auth/sessions',
+  'POST /api/auth/sessions/revoke-others',
+  'DELETE /api/auth/sessions/:id',
+  'GET /api/auth/tenants',
   // Setup único del primer superadmin (inerte sin secreto/usuario real)
   'GET /api/auth/setup-admin',
   'POST /api/auth/setup-admin',
@@ -135,6 +142,8 @@ const EXPECTED_WORKER_ROUTES = [
   'GET /api/admin/knowledge-base',
   'POST /api/admin/knowledge-base',
   'DELETE /api/admin/knowledge-base/:id',
+  // Retención/ARCO: dry-run operativo de solo lectura, sin UI.
+  'GET /api/admin/retention/dry-run',
   // Google Calendar (espejo opcional)
   'GET /api/admin/google/status',
   'GET /api/admin/google/calendars',
@@ -196,13 +205,15 @@ function frontCalls(): { calls: string[]; raw: number; parsed: number } {
 
 describe('QA contrato front↔worker (método HTTP + ruta)', () => {
   it('el worker declara exactamente las rutas del contrato, con su método', () => {
-    // Set exacto de 67 rutas método+ruta (cierre 2026-12-07 + puente
-    // Zapier, multi-calendario y setup admin 2026-12-14): 44 admin +
-    // 7 pública + 7 google + 5 auth + 3 webhooks + health.
-    expect(EXPECTED_WORKER_ROUTES).toHaveLength(67);
+    // Set exacto de 74 rutas método+ruta (cierre 2026-12-07 + puente
+    // Zapier, multi-calendario y setup admin 2026-12-14 + readiness
+    // ops, cuenta propia/picker y retención dry-run 2026-12-15): 45 admin + 7 pública +
+    // 7 google + 10 auth +
+    // 3 webhooks + health/ready.
+    expect(EXPECTED_WORKER_ROUTES).toHaveLength(74);
     const bucket = (route: string) => {
       const path = route.split(' ')[1];
-      if (path === '/api/health') return 'health';
+      if (path === '/api/health' || path === '/api/ready') return 'health';
       if (path.startsWith('/api/admin/google/')) return 'google';
       return path.split('/')[2];
     };
@@ -211,7 +222,7 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       return acc;
     }, {});
     expect(counts).toEqual({
-      admin: 44, public: 7, google: 7, auth: 5, webhooks: 3, health: 1,
+      admin: 45, public: 7, google: 7, auth: 10, webhooks: 3, health: 2,
     });
     expect(workerRoutes()).toEqual(EXPECTED_WORKER_ROUTES);
   });
@@ -240,9 +251,10 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
     expect(missing, 'llamadas del front sin ruta+ método en el worker').toEqual([]);
   });
 
-  it('el front cubre todo el worker salvo callback OAuth, webhook Messenger y mark-read', () => {
+  it('el front cubre todo el worker salvo callback OAuth, webhook Messenger, mark-read y retention dry-run', () => {
     const { calls } = frontCalls();
     const notFront = new Set([
+      'GET /api/ready', // readiness ops (monitor), no fetch de la SPA
       'GET /api/admin/google/callback', // vuelta top-level de Google, no fetch
       'GET /api/webhooks/messenger', // verificación de Meta
       'POST /api/webhooks/messenger', // eventos de Meta
@@ -254,6 +266,7 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       // no llama ambos para no restar dos veces el unread observado. La
       // ruta se prueba conductualmente abajo, no por consumidor UI.
       'POST /api/admin/conversations/:id/mark-read',
+      'GET /api/admin/retention/dry-run', // dry-run operativo sin UI (solo lectura, adminOnly)
     ]);
     const expectedFront = EXPECTED_WORKER_ROUTES
       .filter((r) => !notFront.has(r))

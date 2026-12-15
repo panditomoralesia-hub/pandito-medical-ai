@@ -219,14 +219,14 @@ describe('dedupe e idempotencia', () => {
 /* ------------------------------------------------------------------ */
 
 describe('backoff y reintentos', () => {
-  it('9. backoffMinutes 5/30/120 con clamp y nextRetryAt exacto sin mutar la fecha', () => {
-    expect([1, 2, 3].map(backoffMinutes)).toEqual([5, 30, 120]);
-    expect(backoffMinutes(0)).toBe(5);
-    expect(backoffMinutes(-5)).toBe(5);
-    expect(backoffMinutes(99)).toBe(120);
+  it('9. backoffMinutes rápido 1/5/15 con clamp y nextRetryAt exacto sin mutar la fecha', () => {
+    expect([1, 2, 3].map(backoffMinutes)).toEqual([1, 5, 15]);
+    expect(backoffMinutes(0)).toBe(1);
+    expect(backoffMinutes(-5)).toBe(1);
+    expect(backoffMinutes(99)).toBe(15);
     const from = new Date('2027-01-04T15:00:00.000Z');
-    expect(nextRetryAt(from, 1).toISOString()).toBe('2027-01-04T15:05:00.000Z');
-    expect(nextRetryAt(from, 2).toISOString()).toBe('2027-01-04T15:30:00.000Z');
+    expect(nextRetryAt(from, 1).toISOString()).toBe('2027-01-04T15:01:00.000Z');
+    expect(nextRetryAt(from, 2).toISOString()).toBe('2027-01-04T15:05:00.000Z');
     expect(from.toISOString()).toBe('2027-01-04T15:00:00.000Z');
   });
 
@@ -236,13 +236,13 @@ describe('backoff y reintentos', () => {
     expect(shouldRetry(3)).toBe(false);
     expect(shouldRetry(99)).toBe(false);
     // Caracterización de shouldRetry (templates): con el default de 3
-    // intentos el backoff de 120 min no se usa. El procesador ya no usa
+    // intentos el backoff de 15 min no se usa. El procesador ya no usa
     // shouldRetry: respeta job.max_attempts (con 5, el 4.º intento sí
-    // programa +120; ver tests del procesador abajo).
+    // programa +15; ver tests del procesador abajo).
     const scheduledBackoffs = [1, 2, 3]
       .filter((attempts) => shouldRetry(attempts))
       .map(backoffMinutes);
-    expect(scheduledBackoffs).toEqual([5, 30]);
+    expect(scheduledBackoffs).toEqual([1, 5]);
   });
 });
 
@@ -662,7 +662,7 @@ function makeDb(cfg: FakeCfg) {
             }
             return cfg.templateRow ?? null;
           }
-          if (sql.includes('SELECT a.status')) return cfg.state ?? makeState();
+          if (sql.includes('AS tenant_slug')) return cfg.state ?? makeState();
           if (sql.includes('FROM consents')) return cfg.consent ?? null;
           if (sql.includes('FROM tenants')) {
             return cfg.tenant === undefined
@@ -1031,7 +1031,7 @@ describe('procesador: fallback Messenger -> correo', () => {
 });
 
 describe('procesador: reintentos y aislamiento por job', () => {
-  it('respeta max_attempts=5: el 4.º intento reprograma +120 min', async () => {
+  it('respeta max_attempts=5: el 4.º intento reprograma +15 min', async () => {
     mockSendFetch(500);
     const { db, finishes } = makeDb({
       jobs: [makeJob({ attempts: 3, max_attempts: 5 })],
@@ -1041,7 +1041,7 @@ describe('procesador: reintentos y aislamiento por job', () => {
     expect(finishes[0][0]).toBe('pending');
     expect(finishes[0][1]).toBe(4);
     expect(finishes[0][2]).toBe(
-      new Date(NOW.getTime() + 120 * 60_000).toISOString(),
+      new Date(NOW.getTime() + 15 * 60_000).toISOString(),
     );
   });
 
@@ -1584,5 +1584,79 @@ describe('QA enlace seguro / dedupe / demo cero envíos / plantilla cálida', ()
     // sin ser remitente ni reply_to.
     expect(body.from).not.toContain(CONTACT);
     expect(body).not.toHaveProperty('reply_to');
+  });
+});
+
+describe('procesador: Zapier honesto, DLQ y plantilla demo sembrada', () => {
+  const zapierEnv = (db: D1Database) =>
+    procEnv(db, {
+      META_PAGE_ID: '1121622451045438',
+      ZAPIER_BRIDGE_SECRET: 'secreto-puente-zapier-de-prueba-123456',
+      ZAPIER_OUTBOUND_WEBHOOK_URL: 'https://hooks.zapier.com/hooks/catch/123456/abcdef/',
+    });
+  const messengerJob = () =>
+    makeJob({
+      channel: 'messenger',
+      recipient: '1234567890123456',
+      payload_json: JSON.stringify({ kind: 'confirmation', startsAt: STARTS }),
+      idempotency_key: 'appt-1:confirmation:messenger:2027-01-04:gen-1',
+    });
+  const messengerState = () =>
+    makeState({
+      notify_channel: 'messenger',
+      patient_psid: '1234567890123456',
+    });
+
+  it('aviso por Zapier: log provider zapier y nota accepted_by_zapier en el job', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { db, logs, finishes } = makeDb({
+      jobs: [messengerJob()],
+      state: messengerState(),
+      inbound: { at: NOW.toISOString() },
+    });
+    const summary = await processNotificationJobs(zapierEnv(db), NOW);
+    expect(summary).toMatchObject({ sent: 1, failed: 0, deadLetter: 0 });
+    expect(String((fetchMock.mock.calls[0] as unknown as [string])[0])).toContain('hooks.zapier.com');
+    // binds log: provider en [7], status en [9]
+    expect(logs[0][7]).toBe('zapier');
+    expect(logs[0][9]).toBe('sent');
+    // binds finish: lastError en [3] conserva la nota honesta
+    expect(String(finishes[0][3])).toContain('accepted_by_zapier');
+  });
+
+  it('plantilla sembrada con «(Mensaje demo» cae a la default con emojis, sin demo', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }));
+    vi.stubGlobal('fetch', fetchMock);
+    const { db } = makeDb({
+      jobs: [messengerJob()],
+      state: messengerState(),
+      inbound: { at: NOW.toISOString() },
+      templateRow: {
+        subject: null,
+        body: 'Hola {{patient_name}}, tu cita quedó reservada. Folio: {{code}}. (Mensaje demo)',
+        is_active: 1,
+      },
+    });
+    const summary = await processNotificationJobs(zapierEnv(db), NOW);
+    expect(summary.sent).toBe(1);
+    const sent = JSON.parse(
+      String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body),
+    ) as Record<string, unknown>;
+    expect(String(sent.text)).toContain('✅ ¡Listo, Ana Ficha!');
+    expect(String(sent.text)).toContain('📅');
+    expect(String(sent.text)).not.toContain('Mensaje demo');
+  });
+
+  it('reintentos agotados: DLQ visible (dead_letter en last_error y resumen)', async () => {
+    mockSendFetch(500);
+    const { db, finishes } = makeDb({
+      jobs: [makeJob({ attempts: 2, max_attempts: 3 })],
+    });
+    const summary = await processNotificationJobs(procEnv(db), NOW);
+    expect(summary).toMatchObject({ failed: 1, retried: 0, deadLetter: 1 });
+    expect(finishes[0][0]).toBe('failed');
+    expect(String(finishes[0][3])).toContain('dead_letter: intentos agotados (3/3)');
+    expect(String(finishes[0][3])).toContain('no se reintentará');
   });
 });

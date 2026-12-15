@@ -34,6 +34,58 @@
 /** Slug del único tenant demo sembrado (migrations/seed-demo.sql). */
 export const DEMO_TENANT_SLUG = 'demo';
 
+/**
+ * Subdominios de recepcionmedica.com que nunca son consultorio (espejo
+ * de RESERVED_SUBDOMAINS en worker/lib/tenant-host.ts, que el front no
+ * importa porque vive en el Worker).
+ */
+const RESERVED_TENANT_LABELS = new Set([
+  'www', 'app', 'citas', 'api', 'admin', 'panel', 'mail', 'correo',
+  'smtp', 'imap', 'pop', 'mx', 'ftp', 'ns1', 'ns2', 'cdn', 'assets',
+  'static', 'status', 'soporte', 'ayuda', 'blog', 'dev', 'staging',
+  'test', 'demo',
+]);
+const TENANT_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Slug del consultorio según el hostname, o null si el host no es de
+ * consultorio: <slug>.recepcionmedica.com y <slug>.localhost (pruebas
+ * locales con el mismo mapa) sí; marca, app., citas., reservados,
+ * workers.dev, localhost pelón y hosts ajenos no. Es solo candidato:
+ * el servidor lo valida contra la D1 igual que siempre.
+ */
+export function tenantSlugFromHostname(hostname: string): string | null {
+  const host = hostname.trim().toLowerCase().replace(/\.$/, '');
+  const label = host.endsWith('.recepcionmedica.com')
+    ? host.slice(0, -'.recepcionmedica.com'.length)
+    : host.endsWith('.localhost')
+      ? host.slice(0, -'.localhost'.length)
+      : null;
+  if (!label || label.includes('.') || label.startsWith('xn--')) return null;
+  return TENANT_LABEL_RE.test(label) && !RESERVED_TENANT_LABELS.has(label)
+    ? label
+    : null;
+}
+
+/**
+ * Tenant público efectivo en el front, slug-agnóstico:
+ * - Host de consultorio: manda el hostname y se ignora ?tenant= (espejo
+ *   de resolvePublicTenantSlug del servidor). Así, tras convertir el
+ *   tenant demo a su slug real, ginecologia.recepcionmedica.com pide
+ *   ese slug sin depender de un default 'demo' quemado.
+ * - Resto (workers.dev/localhost de demo, marca, hosts ajenos): el
+ *   ?tenant= explícito si viene; sin él, el default demo histórico. En
+ *   workers.dev el servidor además cae al único tenant activo si el
+ *   slug demo ya no existe (conversión a tenant real), así que ese
+ *   default no rompe la URL de demo/preview.
+ */
+export function resolvePublicTenantSlug(hostname: string, search: string): string {
+  const fromHost = tenantSlugFromHostname(hostname);
+  if (fromHost) return fromHost;
+  const q = new URLSearchParams(search);
+  return q.get('tenant')?.trim() || q.get('tenantSlug')?.trim() || DEMO_TENANT_SLUG;
+}
+
 export interface ApiErrorDetails { [k: string]: unknown }
 export class ApiError extends Error {
   status: number; code?: string;
@@ -390,7 +442,10 @@ export interface Availability {
   // reflejan la agenda real. Opcionales por compatibilidad defensiva.
   availabilityDemo?: boolean; googleMirrorConnected?: boolean;
 }
-/** patientSchema real: phone y email opcionales en el API (email sí se exige si notifyChannel incluye correo). */
+/** Reserva pública: email de paciente obligatorio siempre (también con
+ *  canal Messenger; el servidor responde 400 sin correo válido). En
+ *  lista de espera el correo solo se exige si el canal incluye correo.
+ *  El tipo lo deja opcional porque el mismo input sirve a ambas rutas. */
 export interface PatientInput { fullName: string; phone?: string; email?: string }
 export interface CreateAppointmentInput {
   tenantSlug: string; serviceId: string; clinicId: string; doctorId: string; startAt: string;
@@ -420,7 +475,10 @@ export interface ManageResult {
   clinic: { id: string; name: string; address: string | null; phone: string | null };
   doctor: { id: string; fullName: string; specialty: string | null };
   patient: { fullName: string };
-  tenant: { id: string; slug: string; name: string; timezone: string };
+  // isDemo = tenants.is_demo del tenant DE LA CITA: el banner DEMO de
+  // /manage solo se retira con false explícito (fail-closed si falta,
+  // p. ej. backend anterior). Nunca se infiere del slug.
+  tenant: { id: string; slug: string; name: string; timezone: string; isDemo?: boolean };
   // Horarios de la clínica y contacto público del tenant; opcionales porque
   // un backend anterior no los manda (la UI cae a su fallback confirmado).
   businessHours?: BusinessHour[];
