@@ -33,6 +33,7 @@ import {
   DEEPSEEK_TOOLS,
   TOOL_NAMES,
   automationAllowsNotification,
+  bookingContinuationFallback,
   detectAssistantGuardrail,
   dispatchDueAppointmentNotifications,
   executeTool,
@@ -569,7 +570,7 @@ describe('Guardrails: emergencias MX bloquean sin IA', () => {
   it('mensaje de emergencia: 911, urgencias, no esperar al chat', () => {
     expect(EMERGENCY_MESSAGE).toContain('911');
     expect(EMERGENCY_MESSAGE).toMatch(/urgencias/i);
-    expect(EMERGENCY_MESSAGE).toMatch(/no esperes/i);
+    expect(EMERGENCY_MESSAGE).toMatch(/no espere/i);
     // No es servicio de urgencias: atención inmediata fuera del chat.
     expect(EMERGENCY_MESSAGE).toMatch(/no es un servicio de urgencias/i);
     expect(EMERGENCY_MESSAGE).toMatch(/atención inmediata/i);
@@ -1185,7 +1186,7 @@ describe('Tools de la recepcionista', () => {
       {
         role: 'assistant',
         content:
-          'Nuestro servicio principal es el chequeo ginecológico completo por $1,200 MXN. ¿Te reviso horarios?',
+          'Nuestro servicio principal es el chequeo ginecológico completo por $1,200 MXN. ¿Le reviso horarios?',
       },
     ]);
     const result = await runAssistant(
@@ -1334,6 +1335,68 @@ describe('Validador de salida: teléfono, WhatsApp, horario/precio en palabra, c
     });
     expect(msg).not.toContain('956 509 1964');
     expect(msg.length).toBeLessThan(260);
+  });
+
+  it('flujo activo: «Particular» continúa sin reiniciar saludo/precio/liga/911', async () => {
+    const history = [
+      { role: 'user' as const, content: 'Hola, quiero agendar. Mi nombre es Ana María López García' },
+      { role: 'assistant' as const, content: 'Perfecto, miércoles 16 de diciembre a las 7:20 p.m. 📅 ¿Me deja por favor su teléfono de WhatsApp o móvil?' },
+      { role: 'user' as const, content: '4771234567' },
+      { role: 'assistant' as const, content: 'Gracias 🙏 ¿Me deja su correo electrónico? Es obligatorio para enviarle su confirmación y recordatorios. 📧' },
+      { role: 'user' as const, content: 'ana@example.com' },
+      { role: 'assistant' as const, content: 'Gracias 📧 ¿Es paciente de RED MEDICA o particular?' },
+    ];
+    const continuation = bookingContinuationFallback(history, 'Particular');
+    expect(continuation).toContain('miércoles 16 de diciembre a las 7:20 p.m.');
+    expect(continuation).toContain('¿Es paciente recurrente o es su primera vez?');
+    expect(continuation).not.toMatch(/Hola|Soy Inés|\$1,200|reservar=1|911|Puedes|llama/);
+
+    // Con recurrente ya dado, sigue solo confirmación de privacidad.
+    const privacy = bookingContinuationFallback(
+      [
+        ...history,
+        { role: 'user' as const, content: 'Particular' },
+        { role: 'assistant' as const, content: continuation ?? '' },
+      ],
+      'Recurrente',
+    );
+    expect(privacy).toContain('aviso de privacidad');
+    expect(privacy).toContain('miércoles 16 de diciembre a las 7:20 p.m.');
+    expect(privacy).not.toMatch(/nombre completo|teléfono|correo|RED MEDICA|recurrente o/);
+
+    // Si DeepSeek falla en ese turno, el fallback tampoco reinicia.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('error', { status: 500 })),
+    );
+    const result = await runAssistant(
+      env({
+        DEEPSEEK_API_KEY: 'clave-falsa',
+        DEMO_MODE: 'false',
+        APP_ENV: 'production',
+      }),
+      { ...CTX, conversationId: 'conv-flujo-activo' },
+      'Particular',
+      history,
+    );
+    expect(result.status).toBe('fallback');
+    expect(result.reply).toContain('¿Es paciente recurrente o es su primera vez?');
+    expect(result.reply).not.toMatch(/Hola|Soy Inés|\$1,200|reservar=1|911|Puedes|llama/);
+
+    expect(
+      validateAssistantReply(
+        'Hola 😊 Soy Inés Carranza. Puedes agendar aquí: https://clinica.example/?reservar=1 — llama al 911.',
+        { enabled: true },
+        { activeBookingFlow: true, requireUsted: true },
+      ),
+    ).toEqual(expect.arrayContaining(['reinicio_flujo_agenda', 'trato_tu']));
+
+    const fallback = offerFallbackMessage('https://clinica.example/?reservar=1', {
+      enabled: true,
+    });
+    expect(fallback).toContain('Puede agendar aquí');
+    expect(fallback).toContain('llame al 911');
+    expect(fallback).not.toMatch(/Puedes|llama al/);
   });
 
   it('historial clínico/emergencia no se reenvía a DeepSeek', async () => {
@@ -2413,9 +2476,9 @@ describe('Síntomas leves: derivación suave sin diagnóstico', () => {
 
   it('recomendación suave del modelo pasa: valorar sí, diagnosticar no', async () => {
     const suave =
-      'Entiendo. Por aquí no puedo diagnosticarte; si gustas, te recomiendo agendar una valoración con la doctora. ' +
+      'Entiendo. Por aquí no puedo diagnosticarle; si gusta, le recomiendo agendar una valoración con la doctora. ' +
       'Nuestro servicio principal es el chequeo ginecológico completo por $1,200 MXN, precio permanente. ' +
-      'Si empeora o sientes que es una emergencia, llama al 911. ¿Te reviso horarios de lunes a viernes?';
+      'Si empeora o siente que es una emergencia, llame al 911. ¿Le reviso horarios de lunes a viernes?';
     const calls = mockDeepSeek([{ role: 'assistant', content: suave }]);
     const result = await runAssistant(
       env({ DEEPSEEK_API_KEY: 'clave-falsa-de-prueba' }),
@@ -2425,7 +2488,7 @@ describe('Síntomas leves: derivación suave sin diagnóstico', () => {
     expect(calls).toHaveLength(1);
     expect(result.status).toBe('ok');
     expect(result.reply).toBe(suave);
-    expect(result.reply).toMatch(/te recomiendo agendar una valoraci[óo]n/i);
+    expect(result.reply).toMatch(/le recomiendo agendar una valoraci[óo]n/i);
     expect(result.reply).not.toMatch(/es normal|no te preocupes|toma ibuprofeno/i);
   });
 
@@ -2434,7 +2497,7 @@ describe('Síntomas leves: derivación suave sin diagnóstico', () => {
   // el síntoma empeora.
   it('prompt pide no tranquilizar/minimizar y red de seguridad 911 si empeora', async () => {
     const calls = mockDeepSeek([
-      { role: 'assistant', content: 'Si gustas, te ayudo a agendar una valoración.' },
+      { role: 'assistant', content: 'Si gusta, le ayudo a agendar una valoración.' },
     ]);
     await runAssistant(
       env({ DEEPSEEK_API_KEY: 'clave-falsa-de-prueba' }),
@@ -2443,7 +2506,7 @@ describe('Síntomas leves: derivación suave sin diagnóstico', () => {
     );
     const prompt = calls[0].messages[0].content ?? '';
     expect(prompt).toMatch(/empeora/i);
-    expect(prompt).toMatch(/no (tranquilices|minimices|digas que es (leve|normal))/i);
+    expect(prompt).toMatch(/no (tranquilice|minimice|diga que es (leve|normal))/i);
   });
 });
 
@@ -2473,7 +2536,7 @@ describe('Emergencia: 911 antes que agenda o venta, cero IA', () => {
     expect(result.reply).toBe(EMERGENCY_MESSAGE);
     expect(result.reply).toContain('911');
     expect(result.reply).toMatch(/urgencias/i);
-    expect(result.reply).toMatch(/no esperes/i);
+    expect(result.reply).toMatch(/no espere/i);
     expect(result.reply.indexOf('911')).toBeLessThan(
       result.reply.toLowerCase().indexOf('agendar'),
     );
@@ -2639,7 +2702,7 @@ describe('Cancelación breve sin folio', () => {
       'Quiero cancelar',
     );
     expect(calls).toHaveLength(0);
-    expect(result.reply).toMatch(/¿Cancelo tu cita/);
+    expect(result.reply).toMatch(/¿Cancelo su cita/);
     expect(result.reply).not.toMatch(/Papanicolaou|956 509 1964|reservar=1/);
     expect(result.reply.length).toBeLessThan(180);
   });
@@ -2778,7 +2841,7 @@ describe('Frente B: guardrails amplios, PII ofuscada, inyección e Inés', () =>
     expect(clean).toContain('16:40');
 
     const calls = mockDeepSeek([
-      { role: 'assistant', content: 'Claro 😊 Te ayudo a agendar tu valoración.' },
+      { role: 'assistant', content: 'Claro 😊 Le ayudo a agendar su valoración.' },
     ]);
     const result = await runAssistant(
       env({ DEEPSEEK_API_KEY: 'clave-falsa', DEMO_MODE: 'false', APP_ENV: 'production' }),
@@ -2882,7 +2945,7 @@ describe('Frente B: cancelación atada a cita específica', () => {
       'La del folio PM-BBBB2',
       [{ role: 'assistant', content: list.reply }],
     );
-    expect(confirm.reply).toMatch(/¿Cancelo tu cita/);
+    expect(confirm.reply).toMatch(/¿Cancelo su cita/);
     expect(confirm.reply).toContain('PM-BBBB2');
     expect(dbCalls.some((c) => c.sql === 'BATCH')).toBe(false);
 

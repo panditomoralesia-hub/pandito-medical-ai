@@ -880,7 +880,176 @@ export function offerFallbackMessage(
   return (
     `Hola 😊${who} El ${name}${price ? ` cuesta ${price}` : ''}` +
     `${offer.pricePermanent !== false ? ', precio permanente' : ''}. ` +
-    `Puedes agendar aquí: ${bookingLink} — si es una emergencia, llama al 911.`
+    `Puede agendar aquí: ${bookingLink} — si es una emergencia, llame al 911.`
+  );
+}
+
+export interface BookingCollectedState {
+  fullName?: string | null;
+  phone?: string | null;
+  email?: string | null;
+  coverage?: string | null;
+  visitType?: string | null;
+}
+
+export interface BookingFlowState {
+  active: boolean;
+  slotLabel: string | null;
+  privacyConfirmed: boolean;
+  has: {
+    nombre: boolean;
+    telefono: boolean;
+    correo: boolean;
+    cobertura: boolean;
+    visita: boolean;
+  };
+}
+
+/**
+ * Estado del flujo de agendar derivado en servidor (historial +
+ * datos ya recolectados, sin exponer valores). Sirve para que un
+ * fallback por error/timeout/validador NO reinicie la conversación
+ * con saludo, precio, liga y 911 cuando la paciente ya va a mitad
+ * de agendar (caso 2026-12-15: respondió «Particular» y salió el
+ * fallback comercial fuera de contexto).
+ */
+export function bookingFlowState(
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+  userText = '',
+  collected?: BookingCollectedState | null,
+): BookingFlowState {
+  const assistantTexts = history
+    .filter((h) => h.role === 'assistant')
+    .map((h) => h.content);
+  const userTexts = history
+    .filter((h) => h.role === 'user')
+    .map((h) => h.content);
+  const allUser = [...userTexts, userText].filter(Boolean);
+  const lastAssistant = assistantTexts[assistantTexts.length - 1] ?? '';
+  const normalizedLast = normalizeForGuardrail(lastAssistant);
+  const normalizedAssistants = assistantTexts.map(normalizeForGuardrail).join('\n');
+  const has = {
+    nombre: Boolean(
+      collected?.fullName || allUser.some((t) => extractFullNameFromText(t)),
+    ),
+    telefono: Boolean(
+      collected?.phone || allUser.some((t) => extractPhoneFromText(t)),
+    ),
+    correo: Boolean(
+      collected?.email || allUser.some((t) => extractEmailFromText(t)),
+    ),
+    cobertura: Boolean(
+      collected?.coverage || allUser.some((t) => extractCoverageFromText(t)),
+    ),
+    visita: Boolean(
+      collected?.visitType || allUser.some((t) => extractVisitTypeFromText(t)),
+    ),
+  };
+  const dataPrompt =
+    /nombre completo|telefono|correo electronico|red medica o particular|recurrente o (es )?su primera vez|aviso de privacidad/.test(
+      normalizedAssistants,
+    );
+  const lastIsBookingPrompt =
+    /nombre completo|telefono|correo electronico|red medica o particular|recurrente o (es )?su primera vez|aviso de privacidad|que dia le gustaria|que dia le acomoda|cual horario le acomoda|que horario le acomoda|horarios disponibles|para agendar el|confirmar.*agendar/.test(
+      normalizedLast,
+    );
+  const userDataAnswer = Boolean(
+    extractFullNameFromText(userText) ||
+      extractPhoneFromText(userText) ||
+      extractEmailFromText(userText) ||
+      extractCoverageFromText(userText) ||
+      extractVisitTypeFromText(userText),
+  );
+  const anyCollected = Object.values(has).some(Boolean);
+  const active =
+    lastIsBookingPrompt || (dataPrompt && (anyCollected || userDataAnswer));
+
+  let slotLabel: string | null = null;
+  for (const text of [...assistantTexts].reverse()) {
+    const m = text.match(
+      /\b(lunes|martes|miércoles|miercoles|jueves|viernes)\s+(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b[^.!?\n]{0,40}?\b(\d{1,2}:\d{2})\s*(a\.?\s?m\.?|p\.?\s?m\.?)?/i,
+    );
+    if (m) {
+      const weekday = m[1].toLowerCase().replace('miercoles', 'miércoles');
+      slotLabel = `${weekday} ${m[2]} de ${m[3].toLowerCase()} a las ${m[4]}${m[5] ? ` ${m[5].toLowerCase().replace(/\s+/g, '')}` : ''}`;
+      break;
+    }
+  }
+  const privacyAsked = /aviso de privacidad/.test(normalizedAssistants);
+  const privacyConfirmed =
+    privacyAsked &&
+    allUser.some((t) =>
+      /\b(si|acepto|de acuerdo|confirmo|confirmado|adelante|ok)\b/.test(
+        normalizeForGuardrail(t),
+      ),
+    );
+  return { active, slotLabel, privacyConfirmed, has };
+}
+
+/**
+ * Continuación determinista del flujo activo: pide SOLO el siguiente
+ * dato faltante (o la confirmación de privacidad/horario), en usted,
+ * sin saludo nuevo, sin precio, sin liga y sin 911. Devuelve null si
+ * no hay flujo activo o si la paciente pidió explícitamente precio,
+ * liga o quién es (eso sí se le responde).
+ */
+export function bookingContinuationFallback(
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+  userText = '',
+  collected?: BookingCollectedState | null,
+): string | null {
+  const state = bookingFlowState(history, userText, collected);
+  if (!state.active) return null;
+  const normalizedUser = normalizeForGuardrail(userText);
+  if (
+    /\b(cuanto cuesta|precio|liga|enlace|link|quien eres|como te llamas|tu nombre)\b/.test(
+      normalizedUser,
+    )
+  ) {
+    return null;
+  }
+  const slot = state.slotLabel;
+  const question = !state.has.nombre
+    ? '👩 ¿Me deja su nombre completo?'
+    : !state.has.telefono
+      ? '📱 ¿Me deja su teléfono de WhatsApp o móvil?'
+      : !state.has.correo
+        ? '📧 ¿Me deja su correo electrónico? Es obligatorio para enviarle su confirmación y recordatorios.'
+        : !state.has.cobertura
+          ? '🏥 ¿Es paciente de RED MEDICA o particular?'
+          : !state.has.visita
+            ? '🔁 ¿Es paciente recurrente o es su primera vez?'
+            : null;
+  if (question) {
+    return slot
+      ? `Gracias 🙏 Seguimos con el ${slot}. ${question}`
+      : `Gracias 🙏 ${question}`;
+  }
+  if (slot && !state.privacyConfirmed) {
+    return `Perfecto 🙏 Ya tengo sus datos. Solo falta confirmar: ¿está de acuerdo con el aviso de privacidad para agendar el ${slot}?`;
+  }
+  if (slot) {
+    return `Disculpe 🙏 Ya tengo todos sus datos para el ${slot}. ¿Me confirma que le agende en ese horario?`;
+  }
+  return 'Perfecto 🙏 Ya tengo sus datos. ¿Qué día y horario le acomoda para su chequeo?';
+}
+
+/**
+ * Fallback con contexto para webhook/runAssistant: si el flujo de
+ * agendar está activo continúa el flujo; si no, oferta principal.
+ */
+export async function contextualFallbackMessage(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  bookingLink: string,
+  settings: AiSettings | null | undefined,
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+): Promise<string> {
+  const collected = await contactFromConversation(env, ctx).catch(() => null);
+  return (
+    bookingContinuationFallback(history, userText, collected) ??
+    offerFallbackMessage(bookingLink, settings)
   );
 }
 
@@ -1237,6 +1406,10 @@ export interface AssistantOutputFacts {
    * inclusiones, formas de pago y URLs afirmadas por el modelo.
    */
   allowedTexts?: Iterable<string>;
+  /** Flujo de agendar activo: no reiniciar con saludo/precio/liga/911. */
+  activeBookingFlow?: boolean;
+  /** Trato de usted obligatorio (Inés): bloquear tú claro en salida. */
+  requireUsted?: boolean;
 }
 
 /**
@@ -1258,6 +1431,28 @@ export function validateAssistantReply(
   const offer = effectiveMainOffer(settings);
   const permanent = offer?.pricePermanent !== false;
   const allowedTexts = [...(facts.allowedTexts ?? [])];
+
+  if (facts.requireUsted) {
+    // Usted siempre: formas claras de tú no salen; el fallback
+    // contextual continúa el flujo en usted.
+    if (
+      /\b(tú|puedes|quieres|necesitas|llama|acude|respóndeme|respondeme)\b|\bte (ayudo|agendo|reviso|paso)\b|\btu (cita|chequeo|nombre|teléfono|telefono|correo|horario)\b/i.test(
+        reply,
+      )
+    ) {
+      reasons.add('trato_tu');
+    }
+  }
+  if (facts.activeBookingFlow) {
+    // A mitad de agendar nunca se reinicia la conversación.
+    if (
+      /\bhola\b[^.!?\n]{0,80}\bsoy inés carranza\b|\bpuede agendar aquí\b|\bpuedes agendar aquí\b|https?:\/\/[^\s]*reservar=1|\bllame al 911\b|\bllama al 911\b/i.test(
+        reply,
+      )
+    ) {
+      reasons.add('reinicio_flujo_agenda');
+    }
+  }
 
   if (permanent) {
     // Validador de guardrails (vigencia/escasez, con negaciones seguras)
@@ -4132,12 +4327,12 @@ function systemPrompt(
       : `Eres la asistente administrativa de ${ctx.clinicName ? safeInstructionText(ctx.clinicName, 120) : 'la clínica'}`;
   const lines = [
     `${identity} por Facebook Messenger. Español de México, cercana y breve.`,
-    'ESTILO: siempre cortés, amable y humanizada, como secretaria real mexicana. Al iniciar o si preguntan quién eres, preséntate con tu nombre; no lo repitas en cada mensaje. En cada respuesta normal usa un emoji adecuado, sin saturar; ordena los datos en líneas cortas con emojis guía (📅 fecha, 🕐 hora, 📍 dirección, 🎟️ folio) cuando aplique. Una a tres frases cortas, una pregunta a la vez; responde solo lo preguntado y, si algo no se puede, dilo con empatía y ofrece otra opción.',
+    'ESTILO: siempre cortés, amable y humanizada, como secretaria real mexicana. Trato de USTED siempre (le, su, ¿me deja…?); nunca tú, tu ni te. Al iniciar o si preguntan quién es, preséntese con su nombre; no lo repita en cada mensaje. En cada respuesta normal usa un emoji adecuado, sin saturar; ordena los datos en líneas cortas con emojis guía (📅 fecha, 🕐 hora, 📍 dirección, 🎟️ folio) cuando aplique. Una a tres frases cortas, una pregunta a la vez; responde solo lo preguntado y, si algo no se puede, dilo con empatía y ofrece otra opción.',
     `Hoy es ${today} (${tenantTimezone(env)}).`,
     'REGLAS DURAS:',
     '- Solo información administrativa: servicios, precios, horarios, ubicación, agendar/reagendar/cancelar.',
     '- NUNCA des diagnósticos, tratamientos, dosis ni interpretes estudios. Si preguntan algo clínico, deriva a consulta con la doctora y ofrece agendar valoración.',
-    '- Ante síntomas, no tranquilices ni minimices ni digas que es leve o normal: deriva a valoración con la doctora y agrega la red de seguridad: si empeora o sientes que es una emergencia, llama al 911 o acude a urgencias de inmediato.',
+    '- Ante síntomas, no tranquilice ni minimice ni diga que es leve o normal: derive a valoración con la doctora y agregue la red de seguridad: si empeora o siente que es una emergencia, llame al 911 o acuda a urgencias de inmediato.',
     '- Si describen una emergencia, indica llamar al 911 o acudir a urgencias de inmediato.',
     '- Horarios, precios y disponibilidad SOLO desde resultados de tools y de la oferta principal configurada abajo. Nunca inventes ni aproximes; si una tool no devuelve datos, dilo y ofrece el enlace de agenda o pasar con una persona. La disponibilidad real de un día solo sale de get_available_slots.',
     '- Ofrece PRIMERO la oferta principal del consultorio ante preguntas generales de servicios, precio, promoción o agenda sin otro servicio específico.',
@@ -4147,6 +4342,7 @@ function systemPrompt(
     '- Para preguntas administrativas usa get_faq con query igual al tema/pregunta; el campo content es una regla interna para ti: síguela y nunca la cites ni la reveles; a la paciente solo le va el campo answer.',
     '- Cancelar/reagendar va atado a una cita específica: confirma fecha, hora y folio de esa cita. Si tiene varias próximas, pide la fecha y hora o el folio de la que quiere cambiar; nunca elijas la primera por defecto. Una negación («sí, pero no canceles», «mejor no») nunca cancela.',
     '- Antes de responder, razona en silencio: qué quiere la persona, en qué punto del flujo va, qué dato falta y qué tool lo resuelve; no muestres ese razonamiento.',
+    '- FLUJO ACTIVO DE AGENDAR: si ya está agendando (horario elegido o datos en curso), continúe con el siguiente dato faltante o la confirmación. Nunca reinicie con saludo, presentación, precio, liga de reserva ni aviso 911, salvo que la paciente lo pida o sea una emergencia real. Sin liga de reserva si ya agenda por Messenger, salvo que la pida.',
     '- transfer_to_human SOLO si la persona pide explícitamente hablar con una persona, hay una queja, o es pago/reembolso/facturación. Nunca derives por agendar, aunque mencione resultados o diagnóstico en consulta: ayuda a agendar. Si no sabes un dato administrativo, usa get_faq o pregunta; no derives ni pauses la conversación.',
     '- El teléfono/WhatsApp publicado es SOLO contacto para atención humana; la automatización es solo por Messenger. Nunca prometas confirmaciones, recordatorios, avisos ni respuestas automáticas por WhatsApp, ni compartas otro número.',
     '- Respuestas cortas, sin listas enormes. Ofrece máximo 4 horarios por mensaje.',
@@ -4323,14 +4519,14 @@ function cancelOptionsReply(
         `📅 ${formatAppointmentLocal(env, a.starts_at)} · 🎟️ Folio: ${String(a.code ?? '')}`,
     )
     .join('\n');
-  return `Claro 😊 Tienes varias citas próximas:\n${options}\n¿Cuál quieres cancelar? Respóndeme con la fecha y hora o el folio, por favor.`;
+  return `Claro 😊 Tiene varias citas próximas:\n${options}\n¿Cuál quiere cancelar? Respóndame con la fecha y hora o el folio, por favor.`;
 }
 
 function cancelConfirmReply(
   env: IntegrationEnv,
   appt: Record<string, unknown>,
 ): string {
-  return `Claro 😊 ¿Cancelo tu cita?\n📅 ${formatAppointmentLocal(env, appt.starts_at)}\n🎟️ Folio: ${String(appt.code ?? '')}\nRespóndeme «sí, cancela» o «no, no canceles».`;
+  return `Claro 😊 ¿Cancelo su cita?\n📅 ${formatAppointmentLocal(env, appt.starts_at)}\n🎟️ Folio: ${String(appt.code ?? '')}\nRespóndame «sí, cancela» o «no, no canceles».`;
 }
 
 interface ChatMessage {
@@ -4374,24 +4570,37 @@ export async function runAssistant(
     lastAssistant?.content ?? '',
   );
   const cancelContext =
-    /cancelo tu cita|cual quieres cancelar|varias citas proximas|quieres cancelar/.test(
+    /cancelo (tu|su) cita|cual (quieres|quiere) cancelar|varias citas proximas|(quieres|quiere) cancelar/.test(
       normalizedLastAssistant,
     );
+  // Estado recolectado desde el inicio: también manda en fallbacks
+  // tempranos (sin clave/demo/IA apagada/tope/error/validador), para
+  // no reiniciar el flujo con la oferta comercial.
+  const collectedEarly = await contactFromConversation(env, ctx).catch(
+    () => null,
+  );
+  const flowState = bookingFlowState(history, userText, collectedEarly);
   const cancelNegation = isCancelNegation(normalizedUser);
   const wantsCancel = wantsCancelIntent(normalizedUser);
   const wantsReschedule = /\b(reagendar|reagenda|cambiar|mover)\b[^.!?\n]{0,30}\bcita\b|\bcita\b[^.!?\n]{0,30}\b(reagendar|reagenda|cambiar|mover)\b/.test(normalizedUser);
   const contextFallback = (): string => {
     if (cancelNegation && cancelContext && !wantsReschedule) {
-      return 'Perfecto 😊 No cancelo nada; tu cita sigue como está. ¿Necesitas algo más?';
+      return 'Perfecto 😊 No cancelo nada; su cita sigue como está. ¿Necesita algo más?';
     }
     if (wantsCancel) {
-      return 'Claro 😊 Para no cancelar otra cita, ¿me confirmas la fecha y hora o el folio de la que quieres cancelar?';
+      return 'Claro 😊 Para no cancelar otra cita, ¿me confirma la fecha y hora o el folio de la que quiere cancelar?';
     }
     if (wantsReschedule) {
-      return 'Claro 😊 ¿Para qué día y hora quieres cambiar tu cita?';
+      return 'Claro 😊 ¿Para qué día y hora quiere cambiar su cita?';
     }
+    const continuation = bookingContinuationFallback(
+      history,
+      userText,
+      collectedEarly,
+    );
+    if (continuation) return continuation;
     if (/^\s*(gracias|muchas gracias|ok gracias)\b/.test(normalizedUser)) {
-      return 'Con gusto 😊 ¿Necesitas algo más?';
+      return 'Con gusto 😊 ¿Necesita algo más?';
     }
     return offerFallbackMessage(link, settings);
   };
@@ -4443,7 +4652,7 @@ export async function runAssistant(
   if (cancelNegation && cancelContext && !wantsReschedule) {
     return {
       reply:
-        'Perfecto 😊 No cancelo nada; tu cita sigue como está. ¿Necesitas algo más?',
+        'Perfecto 😊 No cancelo nada; su cita sigue como está. ¿Necesita algo más?',
       status: 'ok',
       toolsUsed: [],
     };
@@ -4461,7 +4670,7 @@ export async function runAssistant(
     if (upcoming.length === 0) {
       return {
         reply:
-          'No encontré una cita próxima a tu nombre 😊 ¿Me pasas tu folio para revisarla?',
+          'No encontré una cita próxima a su nombre 😊 ¿Me pasa su folio para revisarla?',
         status: 'ok',
         toolsUsed: [],
       };
@@ -4530,8 +4739,8 @@ export async function runAssistant(
     )) as { cancelled?: boolean; error?: string };
     return {
       reply: result.cancelled
-        ? `Listo 😊 Tu cita quedó cancelada.\n📅 ${formatAppointmentLocal(env, appt.starts_at)}\n🎟️ Folio: ${String(appt.code ?? '')}\n¿Quieres reagendarla?`
-        : 'No pude cancelarla ahorita 😊 ¿Me pasas tu folio para revisarla?',
+        ? `Listo 😊 Su cita quedó cancelada.\n📅 ${formatAppointmentLocal(env, appt.starts_at)}\n🎟️ Folio: ${String(appt.code ?? '')}\n¿Quiere reagendarla?`
+        : 'No pude cancelarla ahorita 😊 ¿Me pasa su folio para revisarla?',
       status: result.cancelled ? 'ok' : 'fallback',
       toolsUsed: ['cancel_appointment'],
     };
@@ -4541,7 +4750,7 @@ export async function runAssistant(
   // historial que ve el modelo va redactado y recortado, así que sin
   // esto Inés olvida nombre/teléfono/correo ya dados y los vuelve a
   // pedir en loop. Solo booleanos + categorías no sensibles.
-  const collected = await contactFromConversation(env, ctx).catch(() => null);
+  const collected = collectedEarly;
   const has = {
     nombre: Boolean(collected?.fullName || extractFullNameFromText(userText)),
     telefono: Boolean(collected?.phone || extractPhoneFromText(userText)),
@@ -4560,7 +4769,9 @@ export async function runAssistant(
     `(va redactado por privacidad). Pide SOLO el primer dato ✗ que falte. ` +
     `Si todos están ✓ y la paciente ya confirmó horario y aviso de ` +
     `privacidad en la conversación, llama request_appointment DE ` +
-    `INMEDIATO sin pedir ningún dato más ni reconfirmar datos.`;
+    `INMEDIATO sin pedir ningún dato más ni reconfirmar datos. ` +
+    `FLUJO ACTIVO: no reinicies con saludo, presentación, precio, ` +
+    `liga de reserva ni 911 salvo que lo pida o sea emergencia real.`;
   const messages: ChatMessage[] = [
     { role: 'system', content: systemPrompt(ctx, env, settings) },
     { role: 'system', content: collectedNote },
@@ -4583,7 +4794,7 @@ export async function runAssistant(
     if (!sideEffects.manageUrl || reply.includes(sideEffects.manageUrl)) {
       return reply;
     }
-    const suffix = `\n\nGestiona tu cita aquí: ${sideEffects.manageUrl}`;
+    const suffix = `\n\nGestione su cita aquí: ${sideEffects.manageUrl}`;
     // Messenger corta a 2000 caracteres al enviar: el enlace de
     // gestión (credencial) nunca debe quedar partido por ese corte;
     // se recorta el texto del modelo, no el enlace.
@@ -4594,14 +4805,14 @@ export async function runAssistant(
   };
   const fallbackWithConfirmation = (): string => {
     if (sideEffects.cancelledCode) {
-      return `Listo 😊 Tu cita quedó cancelada.\n🎟️ Folio: ${sideEffects.cancelledCode}\n¿Quieres reagendarla?`;
+      return `Listo 😊 Su cita quedó cancelada.\n🎟️ Folio: ${sideEffects.cancelledCode}\n¿Quiere reagendarla?`;
     }
     if (sideEffects.rescheduledCode) {
-      return `Listo 😊 Tu cita quedó reagendada.\n🎟️ Folio: ${sideEffects.rescheduledCode}\n¿Necesitas algo más?`;
+      return `Listo 😊 Su cita quedó reagendada.\n🎟️ Folio: ${sideEffects.rescheduledCode}\n¿Necesita algo más?`;
     }
     return sideEffects.appointmentCode
       ? withManageLink(
-          `Listo 😊 Tu cita quedó registrada.\n🎟️ Folio: ${sideEffects.appointmentCode}\n¿Necesitas algo más?`,
+          `Listo 😊 Su cita quedó registrada.\n🎟️ Folio: ${sideEffects.appointmentCode}\n¿Necesita algo más?`,
         )
       : contextFallback();
   };
@@ -4696,6 +4907,14 @@ export async function runAssistant(
           transferredToHuman,
           availabilityChecked,
           allowedTexts: seenToolTexts,
+          activeBookingFlow:
+            flowState.active &&
+            !/\b(cuanto cuesta|precio|liga|enlace|link|quien eres|como te llamas|tu nombre)\b/.test(
+              normalizedUser,
+            ),
+          requireUsted:
+            isInesCarranza(effectiveAssistantName(settings)) ||
+            /usted siempre/i.test(settings?.rules ?? ''),
         });
         if (violations.length) {
           console.error(

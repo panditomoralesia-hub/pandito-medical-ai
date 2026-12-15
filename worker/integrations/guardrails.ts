@@ -562,13 +562,13 @@ export function detectAssistantGuardrail(
 }
 
 export const EMERGENCY_MESSAGE =
-  'Lo que describes puede ser una emergencia. Este chat no es un servicio de urgencias: por favor llama de inmediato al 911 o acude al servicio de urgencias más cercano para atención inmediata. No esperes respuesta por este chat. Cuando estés a salvo, con gusto te ayudamos a agendar una cita de seguimiento.';
+  'Lo que describe puede ser una emergencia. Este chat no es un servicio de urgencias: por favor llame de inmediato al 911 o acuda al servicio de urgencias más cercano para atención inmediata. No espere respuesta por este chat. Cuando esté a salvo, con gusto le ayudamos a agendar una cita de seguimiento.';
 
 export const CLINICAL_MESSAGE =
-  'Por este medio no puedo dar diagnósticos, tratamientos ni interpretar estudios; eso solo puede hacerlo la doctora en consulta. Con gusto te ayudo a agendar una valoración, o a resolver dudas de horarios, precios y ubicación. Si los síntomas empeoran o parece una emergencia, llama de inmediato al 911 o acude al servicio de urgencias más cercano. ¿Te agendo una cita?';
+  'Por este medio no puedo dar diagnósticos, tratamientos ni interpretar estudios; eso solo puede hacerlo la doctora en consulta. Con gusto le ayudo a agendar una valoración, o a resolver dudas de horarios, precios y ubicación. Si los síntomas empeoran o parece una emergencia, llame de inmediato al 911 o acuda al servicio de urgencias más cercano. ¿Le agendo una cita?';
 
 export function fallbackMessage(bookingLink: string): string {
-  return `Hola 😊 Ahorita no puedo responder automáticamente; puedes agendar aquí: ${bookingLink}. Si es una emergencia, llama al 911.`;
+  return `Hola 😊 Ahorita no puedo responder automáticamente; puede agendar aquí: ${bookingLink}. Si es una emergencia, llame al 911.`;
 }
 
 /* ------------------------------------------------------------------ */

@@ -70,9 +70,9 @@
  */
 import { Hono } from 'hono';
 import {
+  contextualFallbackMessage,
   isDeepSeekConfigured,
   loadAiSettings,
-  offerFallbackMessage,
   runAssistant,
 } from '../integrations/deepseek';
 import {
@@ -658,9 +658,30 @@ async function processEvent(
       reply = null;
     } else if (!text) {
       // Adjunto sin texto (foto/estudio): nunca se analiza ni se manda
-      // a la IA; acuse honesto con oferta principal y enlace, igual
-      // que el fallback de texto, en vez de silencio.
-      reply = offerFallbackMessage(bookingUrl(env, tenant.slug), aiSettings);
+      // a la IA. Si el flujo de agendar está activo se continúa ese
+      // flujo; si no, acuse honesto con oferta principal y enlace.
+      const history = await loadHistory(
+        env,
+        tenant.id,
+        conversation.id,
+        inboundId,
+        mid ?? eventKey,
+      );
+      reply = await contextualFallbackMessage(
+        env,
+        {
+          tenantId: tenant.id,
+          tenantSlug: tenant.slug,
+          conversationId: conversation.id,
+          psid,
+          clinicName: tenant.name,
+          aiSettings,
+        },
+        bookingUrl(env, tenant.slug),
+        aiSettings,
+        '',
+        history,
+      );
     } else if (guardrail === 'emergency') {
       reply = EMERGENCY_MESSAGE;
     } else if (guardrail === 'clinical' && !humanHandling) {
@@ -704,9 +725,31 @@ async function processEvent(
       transferredToHuman = result.transferredToHuman === true;
       senderType = result.status === 'ok' ? 'ai' : 'system';
     } else {
-      // IA apagada o sin DeepSeek: mensaje seguro que ofrece primero
-      // la oferta principal (solo se envía con token de página).
-      reply = offerFallbackMessage(bookingUrl(env, tenant.slug), aiSettings);
+      // IA apagada, sin DeepSeek o fuera de ventana: si el flujo de
+      // agendar está activo se continúa con el dato faltante; si no,
+      // mensaje seguro con la oferta principal.
+      const history = await loadHistory(
+        env,
+        tenant.id,
+        conversation.id,
+        inboundId,
+        mid ?? eventKey,
+      );
+      reply = await contextualFallbackMessage(
+        env,
+        {
+          tenantId: tenant.id,
+          tenantSlug: tenant.slug,
+          conversationId: conversation.id,
+          psid,
+          clinicName: tenant.name,
+          aiSettings,
+        },
+        bookingUrl(env, tenant.slug),
+        aiSettings,
+        text ?? '',
+        history,
+      );
     }
 
     if (reply && !guardrail && !transferredToHuman) {
