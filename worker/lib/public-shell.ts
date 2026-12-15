@@ -32,6 +32,11 @@ export interface PublicShellOptions {
   realTenant: boolean;
   /** Solo la landing pública del subdominio real pierde el noindex. */
   indexable: boolean;
+  /**
+   * Host app. (panel): identidad PWA de Recepcion Medica y arranque en
+   * /admin. Sin esto, la identidad es la del consultorio y arranca en /.
+   */
+  appPanel?: boolean;
 }
 
 /** CSP de public/_headers con el hash de la guía de instalación dado. */
@@ -68,7 +73,7 @@ export function shellSecurityHeaders(
   };
 }
 
-function transformIndex(html: string, indexable: boolean): string {
+function transformIndex(html: string, indexable: boolean, appPanel = false): string {
   let out = html;
   if (indexable) {
     out = out.replace(/\s*<meta name="robots" content="noindex,nofollow" \/>/, '');
@@ -98,10 +103,68 @@ function transformIndex(html: string, indexable: boolean): string {
       'Tenla a la mano para agendar y consultar tu cita.',
     )
     .replaceAll('Instalar demo', 'Instalar');
+  if (appPanel) {
+    // El mismo index sirve la pública y el panel; en app. la identidad
+    // instalable es Recepcion Medica, no el consultorio de turno.
+    out = out
+      .replace(
+        '<title>Ginecología Integral Gto · Dra. Blanca Carranza</title>',
+        '<title>Recepcion Medica · Panel</title>',
+      )
+      .replace(
+        /(<meta name="description" content=")[^"]*(" \/>)/,
+        '$1Panel de Recepcion Medica para administrar agenda, pacientes y conversaciones del consultorio.$2',
+      )
+      .replaceAll(
+        '<meta name="apple-mobile-web-app-title" content="Gineco Gto" />',
+        '<meta name="apple-mobile-web-app-title" content="Recepcion" />',
+      )
+      .replaceAll(
+        '<meta name="application-name" content="Gineco Gto" />',
+        '<meta name="application-name" content="Recepcion Medica" />',
+      )
+      .replaceAll(
+        '<meta property="og:site_name" content="Gineco Gto" />',
+        '<meta property="og:site_name" content="Recepcion Medica" />',
+      )
+      .replace(
+        /(<meta property="og:title" content=")[^"]*(" \/>)/,
+        '$1Recepcion Medica · Panel$2',
+      )
+      .replace(
+        /(<meta property="og:description" content=")[^"]*(" \/>)/,
+        '$1Panel de Recepcion Medica para administrar agenda, pacientes y conversaciones del consultorio.$2',
+      )
+      .replace(
+        /(<meta name="twitter:title" content=")[^"]*(" \/>)/,
+        '$1Recepcion Medica · Panel$2',
+      )
+      .replace(
+        /(<meta name="twitter:description" content=")[^"]*(" \/>)/,
+        '$1Panel de Recepcion Medica para administrar agenda, pacientes y conversaciones del consultorio.$2',
+      )
+      .replaceAll(
+        '"name": "Ginecología Integral Gto",',
+        '"name": "Recepcion Medica",',
+      )
+      .replace(
+        /("description": ")Chequeo ginecológico completo por \$1,200 MXN[^"]*(",)/,
+        '$1Panel de Recepcion Medica para administrar agenda, pacientes y conversaciones del consultorio.$2',
+      )
+      .replaceAll(
+        '<strong>Ginecología Integral Gto · Dra. Blanca Carranza</strong>',
+        '<strong>Recepcion Medica · Panel</strong>',
+      )
+      .replaceAll('Instala «Gineco Gto»', 'Instala «Recepcion»')
+      .replaceAll(
+        'Tenla a la mano para agendar y consultar tu cita.',
+        'Ten el panel a la mano en tu dispositivo.',
+      );
+  }
   return out;
 }
 
-function transformManifest(raw: string): string {
+function transformManifest(raw: string, appPanel = false): string {
   let manifest: Record<string, unknown>;
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -135,6 +198,48 @@ function transformManifest(raw: string): string {
       return s;
     });
   }
+  if (appPanel) {
+    manifest.id = '/admin';
+    manifest.name = 'Recepcion Medica';
+    manifest.short_name = 'Recepcion';
+    manifest.description =
+      'Panel de Recepcion Medica para administrar agenda, pacientes y conversaciones del consultorio.';
+    manifest.start_url = '/admin';
+    manifest.scope = '/';
+    const icon = [{
+      purpose: 'any',
+      sizes: '192x192',
+      src: '/icons/icon-192.png',
+      type: 'image/png',
+    }];
+    manifest.shortcuts = [
+      {
+        description: 'Abre el panel de Recepcion Medica',
+        icons: icon,
+        name: 'Panel',
+        short_name: 'Panel',
+        url: '/admin',
+      },
+      {
+        description: 'Abre la agenda del consultorio',
+        icons: icon,
+        name: 'Agenda',
+        short_name: 'Agenda',
+        url: '/admin#agenda',
+      },
+      {
+        description: 'Abre las conversaciones del consultorio',
+        icons: icon,
+        name: 'Conversaciones',
+        short_name: 'Mensajes',
+        url: '/admin#conversaciones',
+      },
+    ];
+  } else {
+    manifest.id = '/';
+    manifest.start_url = '/';
+    manifest.scope = '/';
+  }
   return `${JSON.stringify(manifest, null, 2)}\n`;
 }
 
@@ -158,9 +263,9 @@ export function transformPublicShell(
   opts: PublicShellOptions,
 ): string {
   if (!opts.realTenant) return body;
-  if (kind === 'manifest') return transformManifest(body);
+  if (kind === 'manifest') return transformManifest(body, opts.appPanel);
   if (kind === 'offline') return transformOffline(body);
-  return transformIndex(body, opts.indexable);
+  return transformIndex(body, opts.indexable, opts.appPanel);
 }
 
 /** Contenido del script inline de la guía, para recalcular su hash CSP. */

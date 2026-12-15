@@ -171,7 +171,8 @@ describe('Punto 2: raíz de app. lleva al panel real sin landing Demo', () => {
     const res = await call('https://app.recepcionmedica.com/admin');
     expect(res.status).toBe(200);
     const body = await res.text();
-    expect(body).toMatch(/<title>Ginecología Integral Gto · Dra\. Blanca Carranza<\/title>/);
+    expect(body).toMatch(/<title>Recepcion Medica · Panel<\/title>/);
+    expect(body).toContain('<meta name="apple-mobile-web-app-title" content="Recepcion" />');
     expect(body).not.toContain('Gineco Gto demo');
     expect(body).not.toContain('disponibilidad de ejemplo, no real');
     expect(body).not.toContain('Instala la demo');

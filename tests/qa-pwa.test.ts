@@ -1074,6 +1074,49 @@ describe('QA PWA: cáscara dinámica por tenant real (fail-closed demo)', () => 
     expect(off).toContain('content="noindex,nofollow"');
   });
 
+  it('app. instala Recepcion Medica en /admin; consultorio instala su página en /', async () => {
+    const { transformPublicShell } = await import('../worker/lib/public-shell');
+    const appManifest = JSON.parse(transformPublicShell(manifestRaw, 'manifest', {
+      realTenant: true, indexable: false, appPanel: true,
+    }));
+    expect(appManifest).toMatchObject({
+      id: '/admin',
+      name: 'Recepcion Medica',
+      short_name: 'Recepcion',
+      start_url: '/admin',
+      scope: '/',
+    });
+    expect(JSON.stringify(appManifest)).not.toMatch(/demo|ejemplo|no confirma citas/i);
+    expect(appManifest.shortcuts.map((s: any) => s.url)).toEqual([
+      '/admin', '/admin#agenda', '/admin#conversaciones',
+    ]);
+
+    const clinicManifest = JSON.parse(transformPublicShell(manifestRaw, 'manifest', {
+      realTenant: true, indexable: false, appPanel: false,
+    }));
+    expect(clinicManifest).toMatchObject({
+      id: '/',
+      name: 'Ginecología Integral Gto',
+      short_name: 'Gineco Gto',
+      start_url: '/',
+      scope: '/',
+    });
+    expect(JSON.stringify(clinicManifest)).not.toMatch(/demo|ejemplo|no confirma citas/i);
+
+    const appIndex = transformPublicShell(indexHtml, 'index', {
+      realTenant: true, indexable: false, appPanel: true,
+    });
+    expect(appIndex).toMatch(/<title>Recepcion Medica · Panel<\/title>/);
+    expect(appIndex).toContain(
+      '<meta name="apple-mobile-web-app-title" content="Recepcion" />',
+    );
+    expect(appIndex).toContain(
+      '<meta name="application-name" content="Recepcion Medica" />',
+    );
+    expect(appIndex).not.toContain('Gineco Gto demo');
+    expect(appIndex).toContain('content="noindex,nofollow"');
+  });
+
   it('CSP del Worker espejo de _headers y hash de guía recalculable', async () => {
     const { buildShellCsp, installGuideScript, transformPublicShell, INSTALL_GUIDE_HASH } =
       await import('../worker/lib/public-shell');

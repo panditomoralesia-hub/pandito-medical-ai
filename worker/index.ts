@@ -752,6 +752,7 @@ async function maybeTransformShell(
   const body = transformPublicShell(await res.text(), kind, {
     realTenant,
     indexable,
+    appPanel: host.kind === 'app',
   });
   const headers = new Headers(res.headers);
   headers.delete('content-length');
