@@ -1,7 +1,9 @@
 // Páginas legales públicas (borrador pendiente de revisión legal):
 // servidas por el Worker sin JS ni tenant en marca/demo/panel/consultorio,
-// cerradas en citas. (solo correo), con responsable y encargados reales
-// y sin RFC/domicilio/cédula inventados.
+// cerradas en citas. (solo correo), con responsable, encargados reales
+// (incl. Zapier y el espejo Google con nombre/contacto), disclosure de
+// la asistente automatizada Inés, ARCO publicado, retención concreta y
+// sin RFC/domicilio/cédula inventados.
 import { describe, it, expect, vi } from 'vitest';
 import type { Env } from '../worker/lib/types';
 
@@ -56,7 +58,7 @@ describe('rutas legales públicas', () => {
   it('privacidad: responsable, encargados y ARCO, sin datos inventados', async () => {
     const body = await (await get('https://recepcionmedica.com/privacidad')).text();
     expect(body).toContain('Oscar Morales');
-    for (const encargado of ['Cloudflare', 'Meta', 'Resend', 'DeepSeek', 'Google']) {
+    for (const encargado of ['Cloudflare', 'Meta', 'Zapier', 'Resend', 'DeepSeek', 'Google']) {
       expect(body).toContain(encargado);
     }
     expect(body).toContain('ARCO');
@@ -97,5 +99,51 @@ describe('rutas legales públicas', () => {
     expect(redir.headers.get('location')).toContain('/privacidad');
     const post = await get('https://recepcionmedica.com/privacidad', { method: 'POST' });
     expect(post.status).toBe(404);
+  });
+
+  it('privacidad: Inés automatizada, ARCO publicado y datos exactos de Zapier/Google', async () => {
+    const body = await (await get('https://recepcionmedica.com/privacidad')).text();
+    expect(body).toContain('«Inés», una asistente automatizada');
+    expect(body).toContain('no es una persona');
+    expect(body).toContain('quiero hablar con una persona');
+    expect(body).toContain('ginecologiaintegralgto@gmail.com');
+    // Zapier: transporte con texto + PSID en ambos sentidos.
+    expect(body).toContain('Puente de transporte de Messenger');
+    expect(body).toContain('PSID destinatario');
+    // Google espejo: nombre completo, correo y teléfono sí se copian.
+    expect(body).toContain('nombre completo');
+    expect(body).toContain('teléfono y correo');
+    expect(body).toContain('intervalos ocupado/libre');
+    // Retención concreta prevista, no genérica.
+    expect(body).toContain('24 meses de tu última cita');
+    expect(body).toContain('12 meses');
+    expect(body).toContain('7 días después');
+    expect(body).not.toContain('Correo de privacidad y derechos ARCO: [PENDIENTE');
+  });
+
+  it('cabeceras de seguridad en las tres páginas legales', async () => {
+    for (const path of LEGAL_PATHS) {
+      const res = await get(`https://recepcionmedica.com${path}`);
+      expect(res.headers.get('content-security-policy'), path)
+        .toContain("default-src 'none'");
+      expect(res.headers.get('content-security-policy'), path)
+        .toContain("frame-ancestors 'none'");
+      expect(res.headers.get('x-frame-options'), path).toBe('DENY');
+      expect(res.headers.get('referrer-policy'), path).toBe('no-referrer');
+      expect(res.headers.get('strict-transport-security'), path)
+        .toContain('max-age=31536000');
+      expect(res.headers.get('strict-transport-security'), path)
+        .not.toContain('preload');
+      expect(res.headers.get('x-content-type-options'), path).toBe('nosniff');
+    }
+  });
+
+  it('eliminar-datos: ARCO directo, Zapier/Google y excepciones con plazo', async () => {
+    const body = await (await get('https://recepcionmedica.com/eliminar-datos')).text();
+    expect(body).toContain('mailto:ginecologiaintegralgto@gmail.com');
+    expect(body).toContain('Zapier');
+    expect(body).toContain('evento espejo de Google');
+    expect(body).toContain('24 meses');
+    expect(body).not.toContain('[PENDIENTE de activar');
   });
 });

@@ -35,6 +35,29 @@ export interface SendZapierMessengerInput {
   now?: Date;
 }
 
+/** Límite de texto de Messenger que el Zap pasa a «Send Message». */
+export const MESSENGER_TEXT_LIMIT = 2000;
+const TRUNCATION_SUFFIX = '\n… (mensaje recortado)';
+
+/**
+ * Recorte honesto a 2000: antes `slice(0, 2000)` cortaba en silencio
+ * (un aviso largo perdía el final sin que nadie lo supiera) y podía
+ * partir un par subrogado de un emoji de plantilla. Ahora corta en el
+ * último salto/espacio razonable, agrega sufijo visible y nunca deja
+ * un subrogado suelto. Devuelve también si hubo recorte para que el
+ * detail/metadata lo digan.
+ */
+export function truncateForMessenger(text: string): { text: string; truncated: boolean } {
+  if (text.length <= MESSENGER_TEXT_LIMIT) return { text, truncated: false };
+  const room = MESSENGER_TEXT_LIMIT - TRUNCATION_SUFFIX.length;
+  let cut = text.slice(0, room);
+  const boundary = Math.max(cut.lastIndexOf('\n'), cut.lastIndexOf(' '));
+  if (boundary > room * 0.6) cut = cut.slice(0, boundary);
+  cut = cut.replace(/\s+$/, '');
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  return { text: cut + TRUNCATION_SUFFIX, truncated: true };
+}
+
 function usableSecret(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
@@ -143,6 +166,7 @@ export async function sendZapierMessengerMessage(
       ? input.idempotencyKey.trim().slice(0, 256)
       : messageId;
 
+  const outbound = truncateForMessenger(text);
   try {
     const res = await fetch(url, {
       method: 'POST',
@@ -156,8 +180,8 @@ export async function sendZapierMessengerMessage(
         // alias legibles si Zapier renombra los campos al probar.
         psid,
         recipient_id: psid,
-        text: text.slice(0, 2000),
-        reply_text: text.slice(0, 2000),
+        text: outbound.text,
+        reply_text: outbound.text,
         ...(pageId ? { page_id: pageId } : {}),
         ...(messageId ? { message_id: messageId } : {}),
         ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
@@ -171,14 +195,17 @@ export async function sendZapierMessengerMessage(
       return {
         status: 'failed',
         provider: 'zapier',
-        detail: `Zapier Catch Hook respondió ${res.status}; respuesta no aceptada y queda para reintento.`,
+        detail: `Zapier Catch Hook respondió ${res.status}; respuesta no aceptada y queda para reintento.${outbound.truncated ? ` El texto supera ${MESSENGER_TEXT_LIMIT} caracteres y saldría recortado con aviso visible.` : ''}`,
       };
     }
     return {
       status: 'sent',
       provider: 'zapier',
       detail:
-        'Respuesta aceptada por el Catch Hook de Zapier (entrega final en Messenger no confirmada por esta respuesta).',
+        'accepted_by_zapier: respuesta aceptada por el Catch Hook de Zapier (entrega final en Messenger no confirmada por esta respuesta).' +
+        (outbound.truncated
+          ? ` Texto recortado a ${MESSENGER_TEXT_LIMIT} caracteres con aviso visible al final.`
+          : ''),
       // Catch Hook no devuelve el mid saliente de Messenger. NO reutilizar
       // idempotencyKey/messageId como providerMessageId: es el id del
       // entrante y messages tiene UNIQUE(channel, external_message_id);

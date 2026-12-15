@@ -1,16 +1,48 @@
-# Respaldos y restauración — PANDITO MEDICAL AI (plan, sin implementar)
+# Respaldos y restauración — PANDITO MEDICAL AI
 
-> **Estado: plan barato propuesto, nada de esto está implementado ni
-> autorizado todavía.** Este documento no crea bucket, Worker, cron,
-> token ni claves, no exporta datos y no gasta dinero. Hoy no se afirma
-> que exista ningún respaldo automático ni restauración probada; sigue
-> siendo un pendiente bloqueante antes de datos reales de pacientes
-> (ver `docs/SECURITY-PRIVACY.md`, pendientes #8).
+> **Estado: código listo e inerte, nada activado ni autorizado
+> todavía.** Este documento no crea bucket, Worker, cron, token ni
+> claves, no exporta datos y no gasta dinero. Hoy no se afirma que
+> exista ningún respaldo automático ni restauración probada con datos
+> reales; sigue siendo un pendiente bloqueante antes de datos reales
+> de pacientes (ver `docs/SECURITY-PRIVACY.md`, pendientes #8).
 >
 > Alcance actual del proyecto: D1 `pandito-medical-ai` (binding `DB`,
 > 30 tablas), R2 `pandito-medical-ai-media` (binding `MEDIA`, privado) y
 > cron `*/15 * * * *` de notificaciones. La demo no lleva pacientes
 > reales; el plan está pensado para cuando los lleve.
+
+## Qué existe hoy en código (2026-12-15, todo inerte)
+
+1. **Export local cifrado verificable** — `scripts/backup-local.mjs`:
+   cifra/descifra un dump SQL que el operador ya exportó, sin red, sin
+   Wrangler y sin leer secretos. AES-256-GCM con clave derivada por
+   scrypt, cabecera como AAD, SHA-256 del claro, salida 0600, sin
+   sobrescribir y con rechazo de rutas dentro del repo. La passphrase
+   va solo por entorno (`PANDITO_BACKUP_PASSPHRASE`, mínimo 16
+   caracteres, nunca como argumento) y vive en el gestor de
+   contraseñas, separada del `.pmbak`. Comandos: `export`, `verify`
+   (descifra solo en memoria), `restore` (a un `.sql` nuevo fuera del
+   repo) y `self-test` sintético. Límite v1: 128 MiB de SQL.
+2. **Exportación cifrada a R2** — `worker/integrations/backup.ts` +
+   hook en el cron (`maybeRunScheduledBackup`, ventana 09:00–09:59
+   UTC): RSA-OAEP-SHA256 + AES-256-GCM hacia clave pública receptora
+   (el entorno que exporta no puede descifrar), allowlist cerrada de
+   tablas/columnas, credenciales redactadas antes de cifrar y
+   fail-closed total sin configuración explícita completa
+   (`BACKUP_ENABLED`, `BACKUP_CRON_ENABLED`,
+   `BACKUP_PRIVATE_BUCKET_CONFIRMED`, binding dedicado `BACKUPS`
+   —nunca `MEDIA`—, clave pública + `BACKUP_KEY_ID`, entorno
+   coherente y, en demo, doble opt-in). Hoy `wrangler.jsonc` no trae
+   binding `BACKUPS` ni esas variables: el hook es inerte y no lee D1
+   ni escribe R2. La verificación/restauración produce un plan, no
+   importa destructivamente.
+3. **Time Travel de D1**: disponible por la plataforma; el runbook de
+   uso está en «Capa 1» abajo. No se ha ensayado sobre la base real.
+
+Lo que sigue sin existir: bucket de respaldos, claves generadas,
+retención/lifecycle, alertas de fallo y un ensayo de restauración
+registrado. Sin eso no hay respaldo operativo que afirmar.
 
 ## Idea en una línea
 
@@ -62,6 +94,40 @@ quiere la ventana de 30 días sin depender de la exportación.
   la primera restauración real; las cifras de arriba son las conocidas
   al 2026-12-07.
 
+## Drill sintético local (sin datos reales, repetible hoy)
+
+Verifica el formato y el procedimiento sin tocar D1 remota ni
+producción. Es el ensayo mínimo antes de cualquier respaldo real:
+
+```bash
+# 1. Self-test del formato: export/verify/restore sintéticos,
+#    passphrase incorrecta y ciphertext alterado rechazados,
+#    sin sobrescritura y salida dentro del repo rechazada (7/7).
+node scripts/backup-local.mjs self-test
+
+# 2. Drill con dump LOCAL (nunca --remote en este flujo):
+npx wrangler d1 export pandito-medical-ai --local --output /tmp/dump.sql
+read -rsp 'Passphrase de respaldo: ' PANDITO_BACKUP_PASSPHRASE; echo
+export PANDITO_BACKUP_PASSPHRASE
+node scripts/backup-local.mjs export  --input /tmp/dump.sql       --output /tmp/respaldo.pmbak
+node scripts/backup-local.mjs verify  --input /tmp/respaldo.pmbak
+node scripts/backup-local.mjs restore --input /tmp/respaldo.pmbak  --output /tmp/restaurado.sql
+unset PANDITO_BACKUP_PASSPHRASE
+
+# 3. Restaurar SOLO en una D1 local vacía y aislada, y verificar:
+npx wrangler d1 execute pandito-medical-ai --local \
+  --persist-to /tmp/pma-restore-check --file=/tmp/restaurado.sql
+#    + PRAGMA integrity_check / foreign_key_check y conteos por tabla.
+
+# 4. Borrar el SQL en claro y el persist temporal; el .pmbak queda
+#    fuera del repo (nunca GitHub/chat) y la passphrase en el gestor.
+rm /tmp/dump.sql /tmp/restaurado.sql
+```
+
+Registrar evidencia sin datos personales: fecha, resultado de cada
+paso, duración y responsable. Un drill que falla es incidente del
+proceso: se corrige antes de confiar en cualquier respaldo.
+
 ## Capa 2 — Exportación diaria cifrada a R2 privado
 
 ### Dónde vive
@@ -79,27 +145,28 @@ quiere la ventana de 30 días sin depender de la exportación.
   total, no solo el de este bucket, y poner alerta al llegar a ~70 %
   de la capa gratuita.
 
-### Cómo se genera (cuando se autorice implementar)
+### Cómo se genera (implementado, inerte hasta autorizar)
 
-- Un **Worker dedicado de respaldos**, sin rutas públicas
-  (`workers_dev` apagado, sin dominio), con un solo cron diario:
-  **09:17 UTC = 03:17 hora de México** (fuera del horario del
-  consultorio 16:40–20:40). Separado del Worker principal para que un
-  compromiso de la app no arrastre el respaldo, y viceversa.
-- El Worker llama a la API oficial de exportación de D1
-  (`POST /accounts/{account_id}/d1/database/{database_id}/export`,
-  modo polling), descarga el SQL resultante y lo sube cifrado a R2.
-  Ojo: **mientras la exportación corre, la base bloquea otras
-  peticiones**; por eso va de madrugada y se mide cuánto tarda.
-- Credencial: token de API de Cloudflare con el **permiso mínimo** que
-  permita exportar esa D1, guardado como secreto del Worker de
-  respaldos, rotado cada ~90 días. Nunca en el repo, nunca en chat.
-  Si el permiso no se puede acotar a una sola base, eso se documenta
-  como riesgo aceptado antes de crear el token.
-- Idempotencia: la clave del objeto es determinista por fecha; si el
-  respaldo del día ya existe y su manifiesto verifica, el job no
-  duplica. Reintentos con espera, máximo acotado, y fallo ruidoso
-  (ver alertas).
+- Hoy el código vive en el **Worker principal**: el cron de 15 min
+  llama `maybeRunScheduledBackup` solo en la ventana **09:00–09:59
+  UTC** (03:00–03:59 hora de México, fuera del horario del
+  consultorio) y solo con `BACKUP_CRON_ENABLED='true'` más la
+  configuración completa de `worker/integrations/backup.ts`. Moverlo
+  a un Worker dedicado sin rutas públicas sigue siendo la opción más
+  aislada; es una decisión de activación, no un requisito del formato.
+- Es una **exportación lógica** (lecturas D1 por allowlist de
+  tablas/columnas, sesión `first-primary` si está disponible), no la
+  API oficial de export SQL de D1: no bloquea la base como aquella,
+  pero tampoco es PITR — por eso se complementa con Time Travel y se
+  corre en ventana de bajo tráfico. Una tabla/columna nueva hace
+  fallar la exportación hasta actualizar la allowlist.
+- Sin token de API de Cloudflare: el módulo usa los bindings `DB` y
+  `BACKUPS` del Worker. La clave privada de descifrado está prohibida
+  en el entorno que exporta; si aparece, la exportación se bloquea.
+- Idempotencia: `backupId` determinista por ventana diaria y entorno;
+  reintentos del cron caen en `already_exists` sin sobrescribir
+  (`head` previo + `onlyIf`). Fallo ruidoso en logs saneados (solo
+  estado/código/conteos) y alerta externa pendiente de definir.
 
 ### Cifrado (la parte que no se negocia)
 
@@ -112,25 +179,26 @@ quiere la ventana de 30 días sin depender de la exportación.
   gestor de contraseñas de Pandito, con una segunda copia sellada
   offline. Si alguien compromete la cuenta de Cloudflare, se lleva
   solo texto cifrado.
-- Formato versionado y probado (p. ej. `age`, o híbrido
-  X25519 + HKDF-SHA256 + AES-256-GCM por bloques con vectores de
-  prueba). Nada de criptografía casera sin revisión: la implementación
-  se prueba con datos ficticios antes de tocar datos reales.
-- Compresión (gzip) antes de cifrar, para que el tamaño sea mínimo.
-- Cada respaldo lleva un **manifiesto** `.json` junto al objeto
-  cifrado, sin datos personales: fecha/hora UTC, base, bookmark de
-  Time Travel al momento de exportar (`at_bookmark`), versión de
-  migraciones aplicada, tamaño, SHA-256 del texto cifrado, id de la
-  clave pública usada y conteos agregados por tabla (solo números).
-  El manifiesto es lo que permite verificar integridad sin descifrar.
+- Formato v1 implementado: DEK aleatoria AES-256-GCM (cabecera como
+  AAD) envuelta con **RSA-OAEP-SHA256** hacia la clave pública
+  receptora (3072+ bits, SPKI/base64url). Dentro del cifrado van
+  filas, conteos, checksums SHA-256 por tabla, huella de esquema y
+  migraciones; la cabecera en claro es mínima (sin tenant, pacientes
+  ni conteos). Nada de esto se ha probado aún con un par de claves
+  real ni con datos reales: antes de activar, drill completo con
+  datos ficticios y revisión de la implementación.
+- Compresión (gzip) antes de cifrar cuando reduce tamaño.
+- La clave R2 solo lleva prefijo/entorno/fecha/UUID. La verificación
+  de integridad sin descifrar se hace con los metadatos del objeto y
+  la huella de la clave pública; el manifiesto externo con bookmark
+  de Time Travel sigue siendo deseable y no está implementado.
 
 ### Nombres de objetos (sin datos personales)
 
 ```text
-d1/daily/2026/12/pandito-medical-ai-2026-12-08T0917Z.sql.gz.age
-d1/daily/2026/12/pandito-medical-ai-2026-12-08T0917Z.manifest.json
-d1/weekly/...   (copia del domingo)
-d1/monthly/...  (copia del día 1)
+pandito-medical-ai/backups/<entorno>/2026/12/15/<uuid>.pmbackup.json
+d1/weekly/...   (copia semanal: pendiente de implementar)
+d1/monthly/...  (copia mensual: pendiente de implementar)
 ```
 
 Nunca nombres de pacientes, consultorios ni correos en las claves.
@@ -249,11 +317,14 @@ Nada de esto se hace sin su visto bueno explícito, paso por paso:
    tiene activa; si crear el bucket pide checkout o método de pago,
    detenerse y pedir autorización (costo esperado $0, pero la capa
    gratuita se comparte con el resto de la cuenta).
-3. **Worker dedicado de respaldos + cron diario 03:17** (hora de
-   México) y su despliegue; aceptar el bloqueo breve de la base
-   durante la exportación nocturna.
-4. **Token de API de Cloudflare** de permiso mínimo para exportar la
-   D1, cargado como secreto por flujo seguro, con rotación ~90 días.
+3. **Activar el hook existente o moverlo a un Worker dedicado:**
+   binding `BACKUPS` + variables `BACKUP_*` en el Worker principal
+   (cron 09:00–09:59 UTC ya cableado, inerte) o Worker separado sin
+   rutas públicas, y su despliegue. Sin banderas explícitas no corre.
+4. **Sin token de API:** la exportación lógica usa bindings. El tipo
+   `BACKUPS`/`BACKUP_*` ya está declarado en `Env`
+   (`worker/lib/types.ts`, oleada 2); lo que falta al activar es el
+   binding y las variables en el Worker, no el tipo.
 5. **Par de claves de cifrado:** generar, guardar la privada fuera de
    Cloudflare (custodio y segunda copia offline definidos por él) y
    poner la pública en configuración.

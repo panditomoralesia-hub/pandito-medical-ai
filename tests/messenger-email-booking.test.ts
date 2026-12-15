@@ -314,3 +314,218 @@ describe('correo de Messenger guardado en la cita', () => {
   });
 
 });
+
+describe('Frente B: identidad de contacto e idempotencia Messenger', () => {
+  const fetchOk = () =>
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        String(url).includes('api.resend.com')
+          ? new Response(JSON.stringify({ id: 'email-test' }), { status: 200 })
+          : new Response('{}', { status: 200 }),
+      ),
+    );
+
+  it('extractores: terceros/viejos fuera, ofuscados propios dentro', () => {
+    expect(extractEmailFromText('el correo de mi hermana es hermana@example.com'))
+      .toBeNull();
+    expect(extractEmailFromText('mi correo viejo es viejo@example.com')).toBeNull();
+    expect(extractEmailFromText('me equivoqué, mi correo nuevo es nuevo@example.com'))
+      .toBe('nuevo@example.com');
+    expect(extractEmailFromText('mi correo es ana arroba gmail punto com'))
+      .toBe('ana@gmail.com');
+    expect(extractPhoneFromText('el teléfono de mi hermana es 477 123 4567'))
+      .toBeNull();
+    expect(extractPhoneFromText('mi número viejo es 477 123 4567')).toBeNull();
+    expect(extractPhoneFromText('mi teléfono es 477.123.45.67')).toBe('4771234567');
+    expect(
+      extractPhoneFromText(
+        'mi teléfono es cuatro siete siete uno dos tres cuatro cinco seis siete',
+      ),
+    ).toBe('4771234567');
+    expect(extractFullNameFromText('mi hija se llama Ana María López García'))
+      .toBeNull();
+    expect(extractFullNameFromText('Inés Carranza')).toBeNull();
+    expect(extractFullNameFromText('Ana María López García, 477 123 4567'))
+      .toBe('Ana María López García');
+  });
+
+  it('reserva idempotente: doble intento, una cita, un correo', async () => {
+    const fetchMock = vi.fn(async (url: string) =>
+      String(url).includes('api.resend.com')
+        ? new Response(JSON.stringify({ id: 'email-test-1' }), { status: 200 })
+        : new Response('{}', { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const db = new RealD1();
+    setupConversation(db, [
+      'Hola quiero agendar mi chequeo',
+      'Oscar Javier Morales Carranza',
+      'mi teléfono es 477 123 4567',
+      'mi correo es paciente.prueba@example.com',
+    ]);
+    const first = await book(db);
+    const jobsAfterFirst = db.one(
+      `SELECT COUNT(*) AS n FROM notification_jobs
+        WHERE appointment_id = (SELECT id FROM appointments WHERE code = ?)`,
+      first.code,
+    );
+    const second = await book(db);
+    expect(first.created).toBe(true);
+    expect(second.created).toBe(true);
+    expect(second.alreadyBooked).toBe(true);
+    expect(second.code).toBe(first.code);
+    expect(
+      db.one(`SELECT COUNT(*) AS n FROM appointments WHERE code = ?`, first.code)?.n,
+    ).toBe(1);
+    expect(
+      db.one(
+        `SELECT COUNT(*) AS n FROM notification_jobs
+          WHERE appointment_id = (SELECT id FROM appointments WHERE code = ?)`,
+        first.code,
+      )?.n,
+    ).toBe(jobsAfterFirst?.n);
+    expect(
+      fetchMock.mock.calls.filter(([u]) => String(u).includes('api.resend.com')),
+    ).toHaveLength(1);
+  });
+
+  it('tras cancelar sí puede volver a reservar el mismo horario', async () => {
+    fetchOk();
+    const db = new RealD1();
+    setupConversation(db, [
+      'Hola quiero agendar mi chequeo',
+      'Oscar Javier Morales Carranza',
+      'mi teléfono es 477 123 4567',
+      'mi correo es paciente.prueba@example.com',
+    ]);
+    const first = await book(db);
+    expect(first.created).toBe(true);
+    const cancelled = (await executeTool(
+      makeEnv(db),
+      {
+        tenantId: 'tenant-demo', tenantSlug: 'demo',
+        conversationId: 'conv-1', psid: PSID,
+        aiSettings: { enabled: true },
+      },
+      'cancel_appointment',
+      { appointmentCode: first.code },
+    )) as Record<string, unknown>;
+    expect(cancelled.cancelled).toBe(true);
+    const again = await book(db);
+    expect(again.created).toBe(true);
+    expect(again.code).not.toBe(first.code);
+    expect(
+      db.one(
+        `SELECT COUNT(*) AS n FROM appointments
+          WHERE tenant_id='tenant-demo' AND starts_at = ?
+            AND status NOT IN ('cancelled','completed','no_show')`,
+        futureSlotIso(),
+      )?.n,
+    ).toBe(1);
+  });
+
+  it('contacto de otra paciente: no agenda ni sobrescribe su ficha', async () => {
+    fetchOk();
+    const db = new RealD1();
+    db.raw.prepare(
+      `INSERT INTO patients (id, tenant_id, full_name, phone, email, preferred_channel, messenger_psid)
+       VALUES ('patient-other', 'tenant-demo', 'Otra Persona Distinta', '4771234567',
+               'paciente.prueba@example.com', 'both', '9999999999999999')`,
+    ).run();
+    setupConversation(db, [
+      'Hola quiero agendar',
+      'Oscar Javier Morales Carranza',
+      'mi teléfono es 477 123 4567',
+      'mi correo es paciente.prueba@example.com',
+    ]);
+    const before = db.one(
+      `SELECT COUNT(*) AS n FROM appointments WHERE tenant_id='tenant-demo'`,
+    );
+    const result = await book(db);
+    expect(result.created).toBe(false);
+    expect(result.identityConfirmationRequired).toBe(true);
+    const other = db.one(
+      `SELECT full_name, phone, email, messenger_psid FROM patients WHERE id='patient-other'`,
+    );
+    expect(other?.full_name).toBe('Otra Persona Distinta');
+    expect(other?.messenger_psid).toBe('9999999999999999');
+    expect(
+      db.one(`SELECT COUNT(*) AS n FROM appointments WHERE tenant_id='tenant-demo'`)?.n,
+    ).toBe(before?.n);
+  });
+
+  it('datos de terceros en el chat no cuentan como propios', async () => {
+    fetchOk();
+    const db = new RealD1();
+    setupConversation(db, [
+      'Hola quiero agendar',
+      'Oscar Javier Morales Carranza',
+      'el teléfono de mi hermana es 477 123 4567',
+      'el correo de mi hermana es paciente.prueba@example.com',
+    ]);
+    const result = await book(db);
+    expect(result.created).toBe(false);
+    expect(result.phoneRequired).toBe(true);
+  });
+
+  it('datos viejos de la conversación no se reutilizan en silencio', async () => {
+    fetchOk();
+    const db = new RealD1();
+    setupConversation(db, [
+      'Hola quiero agendar',
+      'Oscar Javier Morales Carranza',
+      'mi teléfono es 477 123 4567',
+      'mi correo es paciente.prueba@example.com',
+    ]);
+    db.raw.prepare(
+      `UPDATE messages SET created_at = ? WHERE conversation_id='conv-1'`,
+    ).run(new Date(Date.now() - 10 * 24 * 3600 * 1000).toISOString());
+    const result = await book(db);
+    expect(result.created).toBe(false);
+    expect(result.fullNameRequired).toBe(true);
+  });
+
+  it('nombre distinto al de su ficha por PSID: no sobrescribe', async () => {
+    fetchOk();
+    const db = new RealD1();
+    db.raw.prepare(
+      `INSERT INTO patients (id, tenant_id, full_name, phone, email, preferred_channel, messenger_psid)
+       VALUES ('patient-known', 'tenant-demo', 'Madre Ejemplo Uno', '4771234567',
+               'paciente.prueba@example.com', 'both', ?)`,
+    ).run(PSID);
+    setupConversation(db, [
+      'Hola quiero agendar',
+      'Hija Ejemplo Dos',
+      'mi teléfono es 477 123 4567',
+      'mi correo es paciente.prueba@example.com',
+    ]);
+    const result = await book(db);
+    expect(result.created).toBe(false);
+    expect(result.identityConfirmationRequired).toBe(true);
+    expect(
+      db.one(`SELECT full_name FROM patients WHERE id='patient-known'`)?.full_name,
+    ).toBe('Madre Ejemplo Uno');
+  });
+
+  it('corrección explícita de correo sí actualiza su propia ficha', async () => {
+    fetchOk();
+    const db = new RealD1();
+    db.raw.prepare(
+      `INSERT INTO patients (id, tenant_id, full_name, phone, email, preferred_channel, messenger_psid)
+       VALUES ('patient-known', 'tenant-demo', 'Oscar Javier Morales Carranza', '4771234567',
+               'viejo@example.com', 'both', ?)`,
+    ).run(PSID);
+    setupConversation(db, [
+      'Hola quiero agendar',
+      'Oscar Javier Morales Carranza',
+      'mi teléfono es 477 123 4567',
+      'me equivoqué, mi correo nuevo es paciente.prueba@example.com',
+    ]);
+    const result = await book(db);
+    expect(result.created).toBe(true);
+    expect(
+      db.one(`SELECT email FROM patients WHERE id='patient-known'`)?.email,
+    ).toBe('paciente.prueba@example.com');
+  });
+});

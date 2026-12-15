@@ -17,7 +17,7 @@ import { Hono } from 'hono';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { requireSameOrigin } from '../worker/auth/middleware';
 import { verifyPassword } from '../worker/auth/password';
 import { sha256hex } from '../worker/lib/db';
@@ -25,6 +25,9 @@ import { __clearMemoryRateLimits } from '../worker/lib/ratelimit';
 import type { AppEnv, Env } from '../worker/lib/types';
 import { ADMIN_SETUP_EMAIL, ADMIN_SETUP_FULL_NAME } from '../worker/routes/admin-setup';
 import { authRouter } from '../worker/routes/auth';
+
+// Hash PBKDF2 a 300000 iteraciones + login de verificación: ver auth.test.ts.
+vi.setConfig({ testTimeout: 30_000 });
 
 const ROOT = process.cwd();
 const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
@@ -379,7 +382,7 @@ describe('setup admin: creación única', () => {
     expect(owner?.is_active).toBe(1);
     expect(owner?.mfa_enabled).toBe(0);
     expect(owner?.mfa_secret).toBeNull();
-    expect(String(owner?.password_hash)).toMatch(/^pbkdf2\$100000\$/);
+    expect(String(owner?.password_hash)).toMatch(/^pbkdf2\$300000\$/);
     await expect(verifyPassword(OWNER_PASSWORD, String(owner?.password_hash))).resolves.toBe(true);
     await expect(verifyPassword('otra-clave-2026!', String(owner?.password_hash))).resolves.toBe(false);
 

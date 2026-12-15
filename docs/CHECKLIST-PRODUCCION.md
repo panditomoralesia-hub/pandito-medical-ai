@@ -1,9 +1,15 @@
 # Checklist de producción — PANDITO MEDICAL AI
 
-Checklist único para pasar de la demo a producción con el primer consultorio
-(Ginecología Integral Gto, Dra. Blanca Carranza), **ordenado por
-dependencias**: cada bloque necesita el anterior cerrado o, cuando se indica,
-puede avanzar en paralelo. Detalle técnico en `docs/PHASES.md`,
+Checklist único de producción del primer consultorio (Ginecología
+Integral Gto, Dra. Blanca Carranza Sánchez), **ordenado por
+dependencias**. **Estado al 2026-12-15: PRODUCCIÓN PRIVADA con candado**
+`MESSENGER_TEST_PSID` en https://app.recepcionmedica.com
+(`APP_ENV=production`, `DEMO_MODE=false`, `noindex,nofollow`): Worker,
+D1, R2, dominio, Turnstile, Resend, DeepSeek, espejo de Google y
+puente Zapier ya operan solo para la prueba controlada con Pandito.
+Este checklist ahora cierra lo que falta para **abrir a pacientes**
+(bloque 11): quitar el candado sin cerrarlo está prohibido. Detalle
+técnico en `docs/PHASES.md`,
 `docs/SECURITY-PRIVACY.md`, `docs/INTEGRATIONS-SETUP.md`,
 `docs/RESEND-DOMAIN.md`, `docs/CONECTAR-MESSENGER-DEEPSEEK.md`,
 `docs/GOOGLE-CALENDAR-OAUTH.md` y `docs/GITHUB-CLOUDFLARE.md`.
@@ -13,11 +19,10 @@ puede avanzar en paralelo. Detalle técnico en `docs/PHASES.md`,
 - Marcar `[x]` solo con **evidencia verificable** (fecha + dónde quedó:
   panel, commit remoto, captura sin secretos, documento firmado). «Ya quedó»
   sin evidencia no cierra el punto.
-- Varios documentos del proyecto describen el estado al 2026-12-07 y pueden
-  ir detrás de avances posteriores (p. ej. dominio `recepcionmedica.com`
-  comprado, clave de DeepSeek guardada como secreto y demo desplegada,
-  registrados fuera de este árbol). Antes de ejecutar un paso, **verificar el
-  estado actual** y marcarlo con su evidencia en vez de repetirlo.
+- Los `[x]` de abajo traen fecha y evidencia en el propio punto
+  (2026-12-15: seed, `wrangler.jsonc` y scripts del repo). Antes de
+  ejecutar un paso, **verificar el estado actual en vivo** y marcarlo
+  con su evidencia en vez de repetirlo.
 - Ningún secreto va por chat, correo ni GitHub: solo flujo seguro
   (panel de secretos de Cloudflare / `wrangler secret put` interactivo).
 - Sin activar servicios de pago, cobros reales ni WhatsApp Cloud API sin
@@ -28,23 +33,23 @@ puede avanzar en paralelo. Detalle técnico en `docs/PHASES.md`,
 
 ## 🔴 Línea roja: pacientes reales
 
-> **Ningún dato de paciente real entra a la plataforma —ni reservas reales,
-> ni conversaciones reales atendidas por la IA, ni correos reales— hasta que
-> TODOS los bloques 1 a 10 estén cerrados con evidencia y Pandito autorice
-> salir de demo (bloque 11, el último paso).**
+> **Ninguna paciente real entra a la plataforma —ni reservas, ni
+> conversaciones atendidas por la IA, ni correos— hasta cerrar los
+> bloques 1 a 10 con evidencia y que Pandito autorice quitar el
+> candado `MESSENGER_TEST_PSID` y abrir al público (bloque 11).**
+> La producción privada actual solo atiende a la persona del candado.
 
 Mientras tanto:
 
-- [ ] La demo sigue etiquetada como demo, con datos ficticios y
-      `noindex,nofollow`; su disponibilidad es de ejemplo, nunca la agenda
-      real.
+- [x] Producción privada con candado activo, `noindex,nofollow`
+      conservado y Messenger solo para Pandito (2026-12-15;
+      `wrangler.jsonc` + candado como secreto del Worker, nunca en repo).
 - [ ] Ningún dato real se copia al seed (`migrations/seed-demo.sql`), a
       pruebas, a capturas ni a prompts de DeepSeek.
-- [ ] En demo explícita o con señales demo contradictorias hay **cero
-      salidas** de Messenger, Resend, DeepSeek y Google (`test_logged`,
-      nunca `sent` fingido); la única excepción es el `siteverify` de
-      Turnstile si hubiera secret. No se «prueba» producción quitando el
-      freno demo antes de tiempo.
+- [ ] El candado `MESSENGER_TEST_PSID` NO se quita, rota ni comparte
+      como «prueba»: sin él, Messenger se abriría a pacientes. En demo
+      explícita o con señales contradictorias sigue habiendo **cero
+      salidas** (`test_logged`, nunca `sent` fingido).
 - [ ] Sin expedientes clínicos ni diagnósticos por la plataforma; la IA no
       diagnostica y deriva lo clínico/emergencias (911) con mensaje fijo.
 - [ ] Si un paso de este checklist no se puede cerrar, se detiene el
@@ -57,23 +62,24 @@ Mientras tanto:
 Sin estos datos no se puede cerrar legal, ni publicar el sitio real, ni
 entrenar la base de conocimiento de la recepcionista.
 
-- [ ] **Cédula profesional** de la Dra. Blanca Carranza recibida y verificada
-      (número exacto tal como debe publicarse; nunca inventarla ni deducirla
-      de otro documento).
+- [x] **Cédula profesional** confirmada y publicada: Dra. Blanca
+      Carranza Sánchez, Céd. Prof. 979408, Céd. Esp. 3273113, SSG 7413
+      (2026-12-15; seed/KB-FAQ). Formación/trayectoria siguen sin
+      inventarse.
 - [ ] Consentimiento de uso/publicación de la **foto real** de la doctora
       registrado (quién, cuándo, alcance); si no se registra, la pública va
       con iniciales. La foto original/flyer nunca sube a GitHub.
-- [ ] Datos públicos confirmados por escrito: nombre del consultorio,
+- [x] Datos públicos confirmados (2026-12-15; seed/KB-FAQ): nombre del consultorio,
       dirección (Plaza de la Paz núm. 20, consultorio 14, segundo piso,
       Col. Centro, Guanajuato, Gto.), teléfono/WhatsApp de contacto visible
       (956 509 1964), correo de contacto
       (`ginecologiaintegralgto@gmail.com`, solo cuerpo/contacto: nunca
       remitente ni `reply_to`).
-- [ ] Servicio estrella confirmado: chequeo ginecológico completo
+- [x] Servicio estrella confirmado (2026-12-15; seed/KB-FAQ): chequeo ginecológico completo
       **$1,200 MXN permanente, sin fecha de término**, con su contenido
       exacto; precio editable solo en admin y replicado igual en sitio, KB,
       FAQ y respuestas de Messenger.
-- [ ] Horario confirmado: lun–vie, primera cita 16:40, última 20:00,
+- [x] Horario confirmado (2026-12-15; seed/KB-FAQ): lun–vie, primera cita 16:40, última 20:00,
       chequeo de 40 min (6 lugares/día); qué pasa en días festivos/vacaciones
       y quién pone bloqueos.
 - [ ] Pendientes de contenido resueltos o explícitamente fuera de la página:
@@ -155,118 +161,123 @@ Detalle y procedimiento en `docs/GITHUB-CLOUDFLARE.md`.
 
 ## 5. Infraestructura Cloudflare y dominio (depende del bloque 4)
 
-- [ ] Entorno de producción separado de la demo (Worker/D1/R2 propios o, como
-      mínimo, base limpia sin `seed-demo.sql` aplicado tal cual); la demo no
-      se «convierte» en producción borrando filas a mano.
-- [ ] D1 de producción creada, migraciones aplicadas y tenant real cargado
-      con los datos del bloque 1 (sin pacientes ni citas ficticias).
-- [ ] Dominio `recepcionmedica.com` (comprado 2026-12-07 a nombre de
-      Pandito, auto-renovación y privacidad WHOIS activas) apuntando al
-      Worker de producción con HTTPS; decidir subdominio del panel/sitio y
-      registrar la URL final.
+- [ ] Entorno de producción separado de la demo: **no cumplido tal
+      cual** — la producción privada corre sobre el tenant sembrado
+      (`tenant-demo` con datos reales del consultorio). Antes de abrir,
+      decidir y ejecutar con respaldo: tenant real limpio o aceptación
+      escrita de Pandito de operar así, sin pacientes/citas ficticias.
+- [x] D1 de producción creada y migraciones aplicadas (2026-12-15;
+      UUID en `wrangler.jsonc`); tenant real limpio sigue en el punto
+      anterior.
+- [x] Dominio `recepcionmedica.com` (comprado 2026-12-07 a nombre de
+      Pandito) apuntando al Worker con HTTPS; app en
+      https://app.recepcionmedica.com (2026-12-15; `APP_BASE_URL` en
+      `wrangler.jsonc`). Auto-renovación/WHOIS: verificar en vivo.
 - [ ] Decisión sobre **Workers Paid** (no autorizado por defecto): si el plan
       gratis no alcanza (CPU, límites D1/Time Travel), Pandito autoriza el
       gasto por escrito antes de activarlo.
-- [ ] Secretos base cargados por flujo seguro, fuertes y únicos por entorno:
-      `SESSION_SECRET` (≥32) y `TOKEN_ENCRYPTION_KEY` (≥32, no rotarla sin
-      reconectar Google). `APP_BASE_URL` con la URL https real verificada,
-      nunca un host inventado.
-- [ ] Turnstile real para el dominio: `TURNSTILE_SITE_KEY` +
-      `TURNSTILE_SECRET_KEY` **juntos, en el mismo paso** (secret sin site
-      key bloquea la reserva; solo site key no exige token) y reserva de
-      prueba completa superada.
-- [ ] Cron de 15 min activo como red de seguridad y service worker del build
-      verificado (versión vigente en `public/sw.js` = la servida).
+- [x] Secretos base cargados por flujo seguro (`SESSION_SECRET`,
+      `TOKEN_ENCRYPTION_KEY`; no rotar esta última sin reconectar
+      Google) y `APP_BASE_URL=https://app.recepcionmedica.com`
+      (2026-12-15; nombres en `scripts/deploy-api.mjs`, valores nunca
+      en repo).
+- [ ] Turnstile real: site key (plain_text en el Worker, valor fuera
+      del repo) + secret cargados **juntos** (2026-12-15); falta
+      evidencia de reserva de prueba completa superada con Turnstile.
+      `wrangler.jsonc` lleva `keep_vars=true` para no borrar la site
+      key al desplegar.
+- [x] Cron activo como red de seguridad (*/15 en vivo; */5 en
+      `wrangler.jsonc` para el próximo deploy) y SW v6 en código;
+      verificar la versión servida tras cada deploy.
 
 ## 6. Resend: correo real (depende del dominio del bloque 5)
 
-Guía exacta en `docs/RESEND-DOMAIN.md`. Cuenta ya abierta a nombre de
-Pandito; falta verificar dominio y cargar la clave.
+Guía exacta en `docs/RESEND-DOMAIN.md`. **Activo al 2026-12-15**
+(evidencia: comentario de estado en `migrations/seed-demo.sql`):
+dominio verificado, clave Sending y remitente cargados en el Worker;
+confirmación y recordatorios 24 h/2 h por correo y Messenger en la
+prueba controlada.
 
-- [ ] Subdominio remitente elegido (recomendado `citas.recepcionmedica.com`)
-      y agregado en Resend, con «Receiving» apagado.
-- [ ] Registros DNS publicados en Cloudflare copiando los valores exactos de
-      Resend (MX/SPF/DKIM; CNAME siempre DNS only, sin proxy) y DMARC en la
-      raíz (`p=none` al inicio si no existe; uno solo por dominio).
-- [ ] Dominio en estado **Verified** en el panel de Resend (SPF/DKIM/DMARC);
-      sin eso no se carga clave ni se promete envío.
-- [ ] API key creada con permiso **Sending access** (restringida al dominio
-      si se puede) y cargada como secreto `RESEND_API_KEY` por flujo seguro;
-      nunca por chat ni GitHub.
-- [ ] `RESEND_FROM_EMAIL` definido con remitente del dominio verificado
-      (p. ej. `Ginecología Integral <avisos@citas.recepcionmedica.com>`);
-      el correo de contacto del consultorio nunca es remitente ni
-      `reply_to` (`reply_to` sigue retirado hasta autorización explícita).
-- [ ] Plantillas de confirmación/recordatorio/cancelación revisadas (sin
-      datos sensibles) e interruptores `settings.automations` confirmados
-      antes de salir de demo.
+- [x] Subdominio remitente `citas.recepcionmedica.com` agregado en
+      Resend, con «Receiving» apagado.
+- [x] Registros DNS publicados en Cloudflare (MX/SPF/DKIM, CNAME DNS
+      only) y DMARC en la raíz.
+- [x] Dominio en estado **Verified** en Resend (SPF/DKIM/DMARC).
+- [x] API key **Sending access** cargada como secreto `RESEND_API_KEY`
+      por flujo seguro; nunca por chat ni GitHub.
+- [x] `RESEND_FROM_EMAIL` definido en el Worker con remitente del
+      dominio verificado (`avisos@citas.recepcionmedica.com`); su valor
+      no vive en `wrangler.jsonc` (`keep_vars=true` lo conserva) y el
+      correo de contacto nunca es remitente ni `reply_to`.
+- [ ] Plantillas de confirmación/recordatorio/cancelación revisadas
+      (sin datos sensibles), entrega real verificada en la prueba
+      controlada e interruptores `settings.automations` confirmados
+      antes de abrir al público.
 
 ## 7. Meta Messenger + DeepSeek (trámite largo: iniciar temprano, activar tarde)
 
-Es el bloque que más tarda (App Review), así que el trámite se **inicia en
-paralelo** desde el bloque 5, pero la activación espera a los bloques 1–3 y 6.
-Guía en `docs/CONECTAR-MESSENGER-DEEPSEEK.md`.
+**Estado al 2026-12-15:** Meta sigue en revisión; Messenger opera por
+el puente Zapier autorizado (`docs/CONECTAR-ZAPIER-MESSENGER.md`) solo
+con el candado. Guía directa en `docs/CONECTAR-MESSENGER-DEEPSEEK.md`.
 
-- [ ] App de Meta tipo Negocios creada con la cuenta que administra la página
-      **Ginecologia Integral Gto** (`page_id 1121622451045438`, no confundir
-      con otra página), producto Messenger agregado y Página vinculada.
-- [ ] Permisos `pages_messaging` y `pages_manage_metadata` solicitados;
-      **App Review de `pages_messaging` + verificación del negocio**
-      aprobados para público general (en modo desarrollo solo responden
-      cuentas con rol en la app: sirve para probar, no para lanzar).
-- [ ] Secretos cargados por flujo seguro: `META_PAGE_ACCESS_TOKEN`,
-      `META_APP_SECRET` y `META_VERIFY_TOKEN` (texto largo aleatorio, mismo
-      valor en Worker y en Meta). `META_PAGE_ID` fijado a la página correcta.
-- [ ] Webhook registrado contra la URL pública real
-      (`https://<host>/api/webhooks/messenger`), campos `messages` y
-      `messaging_postbacks` suscritos, verificación `hub.challenge` superada
-      y firma `X-Hub-Signature-256` validada fail-closed.
-- [ ] DeepSeek: cuenta a nombre de Pandito con saldo y `DEEPSEEK_API_KEY`
-      guardada como secreto del Worker por flujo seguro (verificar estado
-      actual antes de crear otra clave); modelo `deepseek-flash`, nunca los
-      legados retirados.
-- [ ] IA **apagada** (`ai-settings.enabled = false`) hasta validar KB, reglas
-      y guardrails con los datos del bloque 1: precios/horarios/
-      disponibilidad solo salen de herramientas contra la base, emergencia →
-      911 sin pasar por DeepSeek, tema clínico → derivar a consulta, ventana
-      de 24 h de Messenger respetada sin tags para saltarla.
-- [ ] Prueba con cuenta con rol en la app: conversación, reserva, cancelación
-      y transferencia a humano registradas en el panel; si DeepSeek falla, el
-      mensaje seguro con enlace de reserva mantiene la operación manual.
+- [x] App de Meta creada (Recepcion Medica, proveedor de tecnología),
+      página **Ginecologia Integral Gto** (`page_id 1121622451045438`)
+      vinculada y URLs legales en recepcionmedica.com.
+- [ ] **App Review de `pages_messaging` + verificación del negocio**
+      aprobados para público general: **en revisión** al 2026-12-15, sin
+      aprobación ni rechazo. Sin esto no hay Messenger directo a
+      pacientes; el puente Zapier con candado es el interino autorizado
+      (ManyChat sigue prohibido, ni como plan B).
+- [x] Secretos Meta cargados por flujo seguro (`META_PAGE_ACCESS_TOKEN`,
+      `META_APP_SECRET`, `META_VERIFY_TOKEN`) y `META_PAGE_ID` fijado en
+      `wrangler.jsonc` (2026-12-15; valores nunca en repo).
+- [ ] Webhook directo registrado contra
+      `https://app.recepcionmedica.com/api/webhooks/messenger` con
+      firma validada fail-closed: pendiente de App Review; hoy el
+      puente Zapier entrega a `/api/webhooks/zapier/messenger` con
+      secreto propio y candado.
+- [x] DeepSeek: cuenta a nombre de Pandito con saldo y `DEEPSEEK_API_KEY`
+      como secreto del Worker (2026-12-15); no crear otra clave sin
+      verificar estado.
+- [ ] IA encendida **solo con candado** (secretaria Inés Carranza):
+      validar KB, reglas y guardrails en la prueba controlada antes de
+      abrir —precios/horarios/disponibilidad solo de herramientas
+      contra la base, emergencia → 911, tema clínico → derivar, ventana
+      de 24 h respetada sin tags—.
+- [ ] Prueba completa con la persona del candado: conversación,
+      reserva, cancelación, reagenda y transferencia a humano
+      registradas en el panel; si DeepSeek falla, el mensaje seguro con
+      enlace de reserva mantiene la operación manual.
 
 ## 8. Google Calendar: espejo opcional (depende del host del bloque 5)
 
-Opcional para el MVP, pero **obligatorio antes de ofrecer disponibilidad
-real** si la agenda de la doctora sigue viviendo en Google: sin espejo, la
-plataforma no ve su ocupación. La plataforma/D1 es la fuente de verdad.
-Guía en `docs/GOOGLE-CALENDAR-OAUTH.md`.
+**Conectado al 2026-12-15:** bloquean ambos calendarios de la doctora
+(multi-calendario) y las citas nuevas se copian a un destino único.
+La plataforma/D1 es la fuente de verdad. Guía en
+`docs/GOOGLE-CALENDAR-OAUTH.md`.
 
-- [ ] **Paso 0 con la doctora:** confirmado en cuál calendario vive la
-      ocupación real y si es el `primary` de
-      `ginecologiaintegralgto@gmail.com`. Si vive en un secundario, detenerse:
-      hace falta selector/multi-calendario antes de prometer bloqueos.
-- [ ] Proyecto Google Cloud a nombre de Pandito, Calendar API habilitada,
-      pantalla de consentimiento con solo los scopes
-      `calendar.events` + `calendar.freebusy` (nunca acceso total).
-- [ ] Decisión de publicación OAuth: modo prueba (refresh tokens caducan a
-      los 7 días; solo para validar) vs. producción con posible verificación
-      de Google (para operar y vender el SaaS).
-- [ ] Cliente OAuth web con redirect exacto
-      `https://<host>/api/admin/google/callback` y las 4 piezas cargadas por
-      flujo seguro: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
-      `GOOGLE_REDIRECT_URI`, `TOKEN_ENCRYPTION_KEY`.
-- [ ] Consentimiento de la doctora **ella misma** en la pantalla oficial de
-      Google, con la cuenta del consultorio y todos los permisos; nunca su
-      contraseña en la plataforma, por chat ni por ningún medio.
-- [ ] Aceptación en vivo con cuenta de prueba primero y luego contra la
-      agenda real: freeBusy → `external_busy_slots` (solo intervalos, sin
-      títulos ni nombres) bloquea candidatos de 40 min empalmados (una cita
-      de 30 + 10 bloquea el candidato que traslapa), citas de la plataforma
-      se copian a Google con datos mínimos, cancelar/reagendar actualiza el
-      espejo y desconectar revoca sin tocar las citas.
+- [x] **Paso 0 con la doctora:** ocupación en ambos calendarios
+      (`Dra.Blanca Carranza` + `GINECOLOGIA INTEGRAL`); soporte
+      multi-calendario implementado en vez de depender del `primary`.
+- [x] Proyecto Google Cloud a nombre de Pandito, Calendar API
+      habilitada y scopes mínimos (`calendar.events`, `freebusy`,
+      `calendarlist.readonly`; nunca acceso total).
+- [ ] Decisión de publicación OAuth: hoy en modo prueba (refresh
+      tokens pueden caducar a los 7 días); pasar a producción con
+      posible verificación de Google antes de operar/vender el SaaS.
+- [x] Cliente OAuth web con redirect exacto
+      `https://app.recepcionmedica.com/api/admin/google/callback` y las
+      4 piezas como secretos del Worker (2026-12-15).
+- [x] Consentimiento de la doctora **ella misma** en la pantalla
+      oficial de Google; nunca su contraseña por chat/plataforma.
+- [ ] Aceptación en vivo documentada contra la agenda real: freeBusy →
+      `external_busy_slots` (solo intervalos) bloquea candidatos de
+      40 min empalmados (30 + 10 bloquea el que traslapa), copia a
+      Google con datos mínimos, cancelar/reagendar actualiza el espejo
+      y desconectar revoca sin tocar las citas.
 - [ ] Transición decidida: qué pasa con la agenda de reservas de Google
-      («DRA. CARRANZA-») para no duplicar canales de reserva; refresco cada
-      15 min entendido como límite (no es anti-choque en tiempo real).
+      («DRA. CARRANZA-») para no duplicar canales; refresco por cron
+      entendido como límite (no es anti-choque en tiempo real).
 
 ## 9. Respaldos, incidentes y operación (antes del primer dato real)
 
@@ -304,7 +315,7 @@ Guía en `docs/GOOGLE-CALENDAR-OAUTH.md`.
       correo de confirmación `sent` con `provider_message_id` y entregado en
       Resend, recordatorios, cancelar/reagendar con enlace personal, lista de
       espera, conversación Messenger dentro de ventana de 24 h, espejo de
-      Google si se activó.
+      Google conectado.
 - [ ] Panel verificado: ningún adaptador se lee como «conectado» sin
       evidencia en vivo (`configured_not_verified` es el techo del panel);
       interruptores `settings.automations` y canales (solo `email`/
@@ -313,40 +324,43 @@ Guía en `docs/GOOGLE-CALENDAR-OAUTH.md`.
       permanente, horarios, dirección, teléfono y aviso de privacidad final
       coinciden en sitio, KB, FAQ y Messenger.
 
-## 11. Salir de demo — ÚLTIMO paso, con autorización de Pandito
+## 11. Apertura a pacientes — ÚLTIMO paso, con autorización de Pandito
 
-Solo con los bloques 1 a 10 cerrados con evidencia. Este cambio habilita
-envíos reales y bloquea las cuentas demo: se hace una sola vez, en orden, y
-con alguien mirando los logs.
+Solo con los bloques 1 a 10 cerrados con evidencia. Quitar el candado
+habilita pacientes reales: se hace una sola vez, en orden, con alguien
+mirando los logs. **Nada de esto se hace por inercia desde producción
+privada.**
 
-- [ ] Autorización expresa de Pandito para salir de demo registrada (fecha y
-      alcance: sitio, correo, Messenger/IA y espejo de Google según aplique).
+- [ ] Autorización expresa de Pandito para abrir registrada (fecha y
+      alcance: sitio, correo, Messenger/IA, espejo de Google y quitar
+      el candado `MESSENGER_TEST_PSID`).
 - [ ] Cuentas demo eliminadas/desactivadas (`@demo.panditomedical.ai`) o
-      rotadas a valores no documentados; sin sesiones demo vivas y login demo
-      rechazado verificado. No basta apagar una variable.
-- [ ] Tenant real limpio confirmado: sin pacientes/citas ficticias, sin
-      disponibilidad de ejemplo y sin `seed-demo.sql` aplicado tal cual.
-- [ ] `noindex,nofollow` retirado **solo** del entorno real destinado a
-      público; la demo lo conserva.
-- [ ] `APP_ENV='production'` + `DEMO_MODE='false'` aplicados sin señales
-      contradictorias (sin ninguna señal demo tampoco hay freno: olvidar las
-      vars no es un estado seguro).
-- [ ] IA encendida (`ai-settings.enabled = true`) solo si el bloque 7 quedó
-      validado; si no, producción arranca con atención manual y enlace de
-      reserva.
-- [ ] Primera reserva controlada con cuenta propia ya en producción:
-      confirmación por correo/Messenger recibida, cita visible en panel y en
-      Google si hay espejo, logs sin PII ni secretos.
-- [ ] Apertura al público: enlace de reserva publicado (página de Facebook /
-      sitio) y monitoreo activo las primeras horas (errores del Worker, jobs
-      `failed`, webhook, sincronización de Google).
-- [ ] Rollback listo: si algo falla, se vuelve a demo/pausa de envíos e IA
-      sin perder citas ya tomadas, y se avisa a las pacientes afectadas por
-      el canal manual.
+      rotadas a valores no documentados; sin sesiones demo vivas y login
+      demo rechazado verificado en producción.
+- [ ] Tenant real limpio confirmado (ver bloque 5): sin
+      pacientes/citas ficticias ni disponibilidad de ejemplo.
+- [ ] `noindex,nofollow` retirado solo al abrir al público; producción
+      privada lo conserva hasta ese momento.
+- [x] `APP_ENV='production'` + `DEMO_MODE='false'` aplicados sin
+      señales contradictorias (2026-12-15; `wrangler.jsonc`).
+- [ ] IA validada en la prueba controlada (bloque 7); si no, abrir con
+      atención manual y enlace de reserva, IA apagada.
+- [ ] Reserva controlada completa con cuenta propia: confirmación por
+      correo y Messenger recibida, cita visible en panel y en Google,
+      recordatorios, cancelar/reagendar y logs sin PII ni secretos.
+- [ ] Quitar el candado `MESSENGER_TEST_PSID` (secreto del Worker) solo
+      con la autorización de arriba, publicar el enlace de reserva
+      (página de Facebook/sitio) y monitoreo activo las primeras horas
+      (errores del Worker, jobs `failed`, webhook/puente, Google).
+- [ ] Rollback listo: si algo falla, se repone el candado y se pausan
+      envíos/IA sin perder citas ya tomadas, avisando a las pacientes
+      afectadas por el canal manual. Nunca «rollback» a demo con datos
+      reales encima.
 
 ---
 
-**Cierre:** producción con pacientes reales se afirma solo cuando este
-checklist está completo con evidencia y la primera reserva real se verificó
-en vivo. Antes de eso, el estado honesto sigue siendo: demo etiquetada, sin
-pacientes reales y sin cumplimiento normativo declarado.
+**Cierre:** apertura con pacientes reales se afirma solo cuando este
+checklist está completo con evidencia, Pandito autorizó quitar el
+candado y la primera reserva real se verificó en vivo. Antes de eso,
+el estado honesto es: **producción privada con candado, sin pacientes
+reales y sin cumplimiento normativo declarado**.

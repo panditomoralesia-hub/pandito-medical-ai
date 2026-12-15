@@ -38,7 +38,7 @@ class Stmt {
   bind(...args: unknown[]) { this.binds = args.map(norm); return this; }
   private rows(): Row[] {
     const stmt = this.db.prepare(this.sql);
-    if (/^\s*(SELECT|PRAGMA|WITH)\b/i.test(this.sql)) {
+    if (/^\s*(SELECT|PRAGMA|WITH)\b/i.test(this.sql) || /\bRETURNING\b/i.test(this.sql)) {
       return (stmt.all(...this.binds) as Row[]).map((r) => ({ ...r }));
     }
     stmt.run(...this.binds);
@@ -126,6 +126,7 @@ describe('Zapier P0: esquema real', () => {
     expect(outbound?.status).toBe('sent');
     expect(String(outbound?.body).length).toBeGreaterThan(0);
     expect(JSON.parse(String(outbound?.metadata_json)).webhook_event_key).toBe('mid.zapier-real-1');
+    expect(JSON.parse(String(outbound?.metadata_json)).delivery).toBe('accepted_by_zapier');
 
     const event = db.one(`SELECT status, payload_json FROM webhook_events`);
     expect(event?.status).toBe('processed');
@@ -197,5 +198,58 @@ describe('Zapier P0: esquema real', () => {
     expect(outbound?.status).toBe('sent');
     expect(outbound?.external_message_id).toBeNull();
     expect(JSON.parse(String(outbound?.metadata_json)).send_status).toBe('sent');
+    expect(JSON.parse(String(outbound?.metadata_json)).delivery).toBe('accepted_by_zapier');
+  });
+
+  it('serialización por conversación: con lock vivo el cron difiere sin quemar intento; al liberarse procesa', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const db = new RealD1();
+    const env = makeEnv(db);
+    const old = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    const payload = JSON.stringify({
+      transport: 'zapier', page_id: PAGE_ID, psid: PSID,
+      text: 'Hola, ¿cuánto cuesta el chequeo?',
+      message_id: 'mid.zapier-lock-1', timestamp: Date.now(), attempts: 0,
+    });
+    db.raw.prepare(
+      `INSERT INTO webhook_events (id, tenant_id, provider, external_event_id, event_type, payload_json, status, created_at)
+       VALUES ('ev-lock-conv', 'tenant-1', 'meta_messenger', 'mid.zapier-lock-1', 'zapier_message', ?, 'failed', ?)`,
+    ).run(payload, old);
+    // Lock vivo de otro mensaje del mismo hilo (misma cubeta hasheada).
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(`tenant-1:${PSID}`),
+    );
+    const hash = [...new Uint8Array(digest)]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+    const now = new Date().toISOString();
+    db.raw.prepare(
+      `INSERT INTO rate_limits (bucket_key, count, window_start, expires_at, updated_at)
+       VALUES (?, 1, ?, ?, ?)`,
+    ).run(`zapier-conv-lock:${hash}`, now, now, now);
+
+    const busy = await processZapierMessengerQueue(env);
+    expect(busy.inbound).toBe(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+    let event = db.one(`SELECT status, error, payload_json FROM webhook_events WHERE id = 'ev-lock-conv'`);
+    expect(event?.status).toBe('failed');
+    expect(event?.error).toBe('zapier_conversation_busy');
+    expect(JSON.parse(String(event?.payload_json)).attempts).toBe(0);
+    expect(db.one(`SELECT COUNT(*) AS n FROM messages`)?.n).toBe(0);
+
+    db.raw.prepare(`DELETE FROM rate_limits WHERE bucket_key = ?`)
+      .run(`zapier-conv-lock:${hash}`);
+    const done = await processZapierMessengerQueue(env);
+    expect(done.inbound).toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    event = db.one(`SELECT status, payload_json FROM webhook_events WHERE id = 'ev-lock-conv'`);
+    expect(event?.status).toBe('processed');
+    expect(String(event?.payload_json)).not.toContain(PSID);
+    // El lock se soltó al terminar.
+    expect(
+      db.one(`SELECT COUNT(*) AS n FROM rate_limits WHERE bucket_key LIKE 'zapier-conv-lock:%'`)?.n,
+    ).toBe(0);
   });
 });
