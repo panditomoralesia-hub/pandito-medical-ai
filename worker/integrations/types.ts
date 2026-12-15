@@ -35,6 +35,11 @@ export interface IntegrationEnv {
   META_APP_SECRET?: string;
   META_VERIFY_TOKEN?: string;
   META_PAGE_ID?: string;
+  // Puente Zapier <-> Messenger (secretos; nunca en código)
+  ZAPIER_BRIDGE_SECRET?: string;
+  ZAPIER_OUTBOUND_WEBHOOK_URL?: string;
+  /** Prueba controlada: si existe, Messenger solo procesa/responde a este PSID. */
+  MESSENGER_TEST_PSID?: string;
   // Resend
   RESEND_API_KEY?: string;
   RESEND_FROM_EMAIL?: string;
@@ -57,7 +62,7 @@ export type SendStatus =
 
 export interface SendResult {
   status: SendStatus;
-  provider: 'messenger' | 'resend' | 'deepseek' | 'google_calendar';
+  provider: 'messenger' | 'zapier' | 'resend' | 'deepseek' | 'google_calendar';
   /** Explicación honesta y sin secretos de lo que pasó. */
   detail: string;
   providerMessageId?: string;
@@ -103,6 +108,22 @@ function demoSignals(
     negative:
       demoMode === 'false' || appEnv === 'production' || env?.DEMO_MODE === false,
   };
+}
+
+export function messengerTestPsid(
+  env: IntegrationEnv | null | undefined,
+): string {
+  return typeof env?.MESSENGER_TEST_PSID === 'string'
+    ? env.MESSENGER_TEST_PSID.trim()
+    : '';
+}
+
+export function messengerPsidAllowed(
+  env: IntegrationEnv | null | undefined,
+  psid: string,
+): boolean {
+  const testPsid = messengerTestPsid(env);
+  return !testPsid || psid === testPsid;
 }
 
 export function isDemo(env: IntegrationEnv | null | undefined): boolean {

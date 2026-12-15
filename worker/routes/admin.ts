@@ -2497,11 +2497,25 @@ adminRouter.post('/conversations/:id/reply', async (c) => {
           `SELECT MAX(created_at) AS last_at FROM messages
             WHERE tenant_id=? AND conversation_id=? AND direction='inbound'`,
           tenant, id).catch(() => null);
-        const mod = await import('../integrations/messenger');
-        result = await mod.sendMessengerMessage(c.env, {
-          psid, text,
-          lastInboundAt: str(lastInbound?.last_at) || null,
-        });
+        // Con puente Zapier configurado, también la respuesta manual del
+        // panel sale por el Catch Hook (sin Graph directo); sin puente se
+        // conserva el transporte directo legado.
+        const zapier = await import('../integrations/zapier-messenger');
+        if (zapier.zapierBridgeSecret(c.env) || zapier.zapierOutboundUrl(c.env)) {
+          result = await zapier.sendZapierMessengerMessage(c.env, {
+            psid, text,
+            pageId: (c.env as { META_PAGE_ID?: string }).META_PAGE_ID,
+            messageId: msgId,
+            idempotencyKey: msgId,
+            lastInboundAt: str(lastInbound?.last_at) || null,
+          });
+        } else {
+          const mod = await import('../integrations/messenger');
+          result = await mod.sendMessengerMessage(c.env, {
+            psid, text,
+            lastInboundAt: str(lastInbound?.last_at) || null,
+          });
+        }
       }
     }
   } catch {
@@ -2544,7 +2558,13 @@ function integrations(c: Ctx): IntegrationInfo[] {
   const demoBlocked = isDemo(c.env) || hasContradictoryDemoSignals(c.env);
   const messengerToken = (env.META_PAGE_ACCESS_TOKEN ?? '').trim();
   const messengerTokenUsable = !!messengerToken && !/\s/.test(messengerToken);
-  const messengerReady = messengerTokenUsable && !demoBlocked;
+  const zapierSecret = (env.ZAPIER_BRIDGE_SECRET ?? '').trim();
+  const zapierUrl = (env.ZAPIER_OUTBOUND_WEBHOOK_URL ?? '').trim();
+  const zapierReady =
+    zapierSecret.length >= 24 && !/\s/.test(zapierSecret) &&
+    /^https:\/\/hooks\.zapier\.com\/hooks\/catch\//.test(zapierUrl) &&
+    !demoBlocked;
+  const messengerReady = (messengerTokenUsable || zapierReady) && !demoBlocked;
   // Google exige las 4 piezas del motor (id+secret+redirect+clave de
   // cifrado >= 32); id+secret solos no sincronizan nada. Misma regla que
   // usableCredential/missingGoogleConfig del adaptador y las rutas
@@ -2595,9 +2615,11 @@ function integrations(c: Ctx): IntegrationInfo[] {
     {
       provider: 'messenger', name: 'Facebook Messenger', configured: !!messengerReady,
       status: messengerReady ? 'configured_not_verified'
-        : messengerTokenUsable ? 'not_configured' : 'disconnected',
+        : messengerTokenUsable || zapierSecret || zapierUrl ? 'not_configured' : 'disconnected',
       publicInfo: { pageName: FACEBOOK_PAGE.name, pageId: FACEBOOK_PAGE.pageId },
-      detail: messengerReady
+      detail: zapierReady
+        ? `Puente Zapier configurado para la página ${FACEBOOK_PAGE.name} (page_id ${FACEBOOK_PAGE.pageId}, dato público), sin verificar en vivo: esta ruta no llama a Zapier ni a Meta; se verifica probando un mensaje real en la página. No se expone ningún secreto.`
+        : messengerReady
         ? `Token presente para la página ${FACEBOOK_PAGE.name} (page_id ${FACEBOOK_PAGE.pageId}, dato público), conexión sin verificar en vivo: esta ruta no llama a Meta y la conexión se verifica al recibir/enviar por el webhook; no se expone ningún secreto.`
         : messengerTokenUsable
           ? `Token presente para la página ${FACEBOOK_PAGE.name} (page_id ${FACEBOOK_PAGE.pageId}, dato público), pero el modo demo (o señales demo contradictorias) bloquea el envío real: las respuestas quedan registradas como prueba, sin envío.`

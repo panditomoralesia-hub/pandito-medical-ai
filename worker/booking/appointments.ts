@@ -1489,6 +1489,8 @@ export interface CreateAppointmentInput {
   notifyChannel: NotifyChannel;
   consent: true;
   notes?: string;
+  /** Origen administrativo de la reserva (web por defecto). */
+  source?: 'web' | 'messenger' | 'admin';
   /**
    * Clave de idempotencia del cliente (UUID generado al abrir el
    * formulario, reutilizado solo en reintentos de ESTA reserva).
@@ -1745,7 +1747,7 @@ export async function createAppointment(
               starts_at, ends_at, status, notify_channel, consent_given, consent_at,
               manage_token_hash, source, price_cents, currency, notes,
               created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, 1, ?, ?, 'web', ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           appointmentId,
@@ -1760,6 +1762,7 @@ export async function createAppointment(
           input.notifyChannel,
           nowIso,
           manageTokenHash,
+          input.source ?? 'web',
           service.price_cents,
           service.currency,
           input.notes ?? null,

@@ -391,7 +391,7 @@ export const CLINICAL_MESSAGE =
   'Por este medio no puedo dar diagnósticos, tratamientos ni interpretar estudios; eso solo puede hacerlo la doctora en consulta. Con gusto te ayudo a agendar una valoración, o a resolver dudas de horarios, precios y ubicación. Si los síntomas empeoran o parece una emergencia, llama de inmediato al 911 o acude al servicio de urgencias más cercano. ¿Te agendo una cita?';
 
 export function fallbackMessage(bookingLink: string): string {
-  return `Hola, gracias por escribirnos. En este momento no puedo responder automáticamente, pero puedes agendar tu cita en línea aquí: ${bookingLink} — también puedes dejarnos tu mensaje y una persona del equipo te responde en horario de atención. Si es una emergencia, llama al 911.`;
+  return `Hola 😊 Ahorita no puedo responder automáticamente; puedes agendar aquí: ${bookingLink}. Si es una emergencia, llama al 911.`;
 }
 
 /* ------------------------------------------------------------------ */

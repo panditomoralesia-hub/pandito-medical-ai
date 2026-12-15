@@ -24,6 +24,7 @@
 import {
   hasContradictoryDemoSignals,
   isDemo,
+  messengerPsidAllowed,
   type IntegrationEnv,
   type SendResult,
 } from './types';
@@ -371,6 +372,14 @@ export async function sendMessengerMessage(
       status: 'failed',
       provider: 'messenger',
       detail: 'Texto vacío; no se envió nada.',
+    };
+  }
+  if (!messengerPsidAllowed(env, psid)) {
+    return {
+      status: 'test_logged',
+      provider: 'messenger',
+      detail:
+        'Prueba controlada activa: destinatario fuera de MESSENGER_TEST_PSID; mensaje NO enviado.',
     };
   }
   if (!isWithin24hWindow(input.lastInboundAt, input.now ?? new Date())) {

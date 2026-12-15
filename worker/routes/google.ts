@@ -42,13 +42,10 @@
  *   configured=false / 503 google_not_configured. Desconectar sí funciona
  *   sin secretos: la purga local corre igual (P1-3), condicionada
  *   al snapshot para no borrar una reconexión concurrente.
- * - calendarId nunca se acepta del cliente: v1 = 'primary' fijo.
- *   LIMITACIÓN: freeBusy lee solo el primary de la cuenta que consienta
- *   y los espejos se escriben ahí. La cuenta real tiene calendarios con
- *   nombre (Dra. Blanca Carranza / GINECOLOGIA INTEGRAL); si la
- *   ocupación 30+10 vive en un secundario, no bloqueará hasta que haya
- *   selector de calendario (scope extra) y decisión de cuál manda.
- *   Detalle completo en la cabecera de integrations/google-calendar.ts.
+ * - Multi-calendario: freeBusy lee TODOS los busy_calendar_ids
+ *   elegidos en panel y los espejos se escriben en UN write_calendar_id
+ *   (default primary sin selección). GET/POST /calendars lista y guarda
+ *   la selección validando ids contra la cuenta conectada.
  */
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -61,6 +58,11 @@ import {
   encryptToken,
   getGoogleAuthUrl,
   GOOGLE_SCOPES,
+  isValidGoogleCalendarId,
+  listGoogleCalendars,
+  clearGoogleCalendarSelection,
+  loadGoogleCalendarSelection,
+  saveGoogleCalendarSelection,
   isGoogleConfigured,
   syncAppointment,
   syncBusySlots,
@@ -555,15 +557,16 @@ googleRouter.get('/status', requireAuth, tenantScope, async (c) => {
   const doctors = await Promise.all(
     rows.map(async (row) => {
       const status = await deriveDoctorStatus(c, config.configured, row);
+      const selection = await loadGoogleCalendarSelection(c.env, tenantId, row.id);
       return {
         doctorId: row.id,
         doctorName: row.full_name,
         isActive: row.is_active === 1,
         connected: status === 'connected',
         status,
-        // v1 = primary fijo: un calendar_id viejo/manual en la fila no
-        // se anuncia como destino (el adaptador tampoco lo usa).
-        calendarId: 'primary',
+        calendarId: selection.writeCalendarId,
+        busyCalendarIds: selection.busyCalendarIds,
+        writeCalendarId: selection.writeCalendarId,
         lastSyncAt: row.conn_last_sync_at ?? null,
         busySlots: typeof row.busy_slots === 'number' ? row.busy_slots : 0,
         canOperate: canOperateGoogle(user, row),
@@ -880,6 +883,7 @@ async function purgeGoogleConnection(
       }
     }
   }
+  await clearGoogleCalendarSelection(c.env, tenantId, doctorId);
   await mirrorIntegrationsStatus(c, tenantId);
   const current = await findConnection(c, tenantId, doctorId);
   if (
@@ -1143,6 +1147,145 @@ async function markConnectionError(
   if (marked) await mirrorIntegrationsStatus(c, tenantId);
   return marked;
 }
+
+
+/* ------------------------------------------------------------------ */
+/* GET/POST /calendars (selector multi-calendario)                     */
+/* ------------------------------------------------------------------ */
+
+async function resolveDoctorQuery(c: Ctx): Promise<DoctorAction | Response> {
+  const user = c.get('user');
+  if (user.role === 'receptionist') {
+    return fail(c, 403, 'Tu rol no puede operar Google Calendar.', 'forbidden');
+  }
+  const tenantId = requireTenant(c);
+  if (typeof tenantId !== 'string') return tenantId;
+  const doctorId = c.req.query('doctorId')?.trim() ?? '';
+  if (!doctorId || doctorId.length > MAX_DOCTOR_ID_LENGTH) {
+    return fail(c, 400, 'Indica la doctora con doctorId.', 'doctor_required');
+  }
+  const doctor = await findDoctor(c, tenantId, doctorId);
+  if (!doctor) {
+    return fail(c, 404, 'Doctora no encontrada en este consultorio.', 'doctor_not_found');
+  }
+  if (!canOperateGoogle(user, doctor)) {
+    return fail(c, 403, 'No tienes permiso sobre el Google Calendar de esta doctora.', 'forbidden');
+  }
+  return { tenantId, doctor };
+}
+
+googleRouter.get('/calendars', requireAuth, tenantScope, async (c) => {
+  const action = await resolveDoctorQuery(c);
+  if (action instanceof Response) return action;
+  const { tenantId, doctor } = action;
+  const config = googleConfig(c);
+  if (!config.configured) {
+    return fail(c, 503, 'Google Calendar no está configurado en el servidor.', 'google_not_configured', {
+      missing: config.missing, redirectUriValid: config.redirectUriValid, demoBlocked: config.demoBlocked,
+    });
+  }
+  const result = await listGoogleCalendars(c.env, tenantId, doctor.id);
+  if (result.status !== 'synced') {
+    const code = 'code' in result ? result.code : undefined;
+    return fail(
+      c,
+      result.status === 'no_connection' ? 409 : 502,
+      result.detail,
+      code === 'missing_calendar_list_scope'
+        ? 'google_calendar_list_scope_missing'
+        : result.status === 'no_connection' ? 'no_connection' : 'google_calendar_list_failed',
+    );
+  }
+  return c.json({ calendars: result.calendars, selection: result.selection });
+});
+
+googleRouter.post('/calendars', requireAuth, tenantScope, async (c) => {
+  let body: Record<string, unknown> = {};
+  try {
+    const parsed = await c.req.json();
+    if (parsed && typeof parsed === 'object') body = parsed as Record<string, unknown>;
+  } catch { /* doctor_required abajo */ }
+  const user = c.get('user');
+  if (user.role === 'receptionist') {
+    return fail(c, 403, 'Tu rol no puede operar Google Calendar.', 'forbidden');
+  }
+  const tenantId = requireTenant(c);
+  if (typeof tenantId !== 'string') return tenantId;
+  const doctorId = typeof body.doctorId === 'string' ? body.doctorId.trim() : '';
+  if (!doctorId || doctorId.length > MAX_DOCTOR_ID_LENGTH) {
+    return fail(c, 400, 'Indica la doctora con doctorId.', 'doctor_required');
+  }
+  const doctor = await findDoctor(c, tenantId, doctorId);
+  if (!doctor) return fail(c, 404, 'Doctora no encontrada en este consultorio.', 'doctor_not_found');
+  if (!canOperateGoogle(user, doctor)) {
+    return fail(c, 403, 'No tienes permiso sobre el Google Calendar de esta doctora.', 'forbidden');
+  }
+  const busyRaw = body.busyCalendarIds;
+  const writeRaw = body.writeCalendarId;
+  if (
+    !Array.isArray(busyRaw) || busyRaw.length < 1 || busyRaw.length > 20 ||
+    !busyRaw.every(isValidGoogleCalendarId) ||
+    !isValidGoogleCalendarId(writeRaw)
+  ) {
+    return fail(c, 400, 'Elige al menos un calendario de bloqueo y un calendario destino válidos.', 'invalid_calendar_selection');
+  }
+  const busyCalendarIds = [...new Set(busyRaw as string[])];
+  const writeCalendarId = writeRaw as string;
+  const config = googleConfig(c);
+  if (!config.configured) {
+    return fail(c, 503, 'Google Calendar no está configurado en el servidor.', 'google_not_configured', {
+      missing: config.missing, redirectUriValid: config.redirectUriValid, demoBlocked: config.demoBlocked,
+    });
+  }
+  // Validar contra la cuenta real: ids inventados/ajenos no se guardan
+  // y el destino debe permitir escritura (owner/writer).
+  const listed = await listGoogleCalendars(c.env, tenantId, doctor.id);
+  if (listed.status !== 'synced') {
+    const code = 'code' in listed ? listed.code : undefined;
+    return fail(
+      c,
+      listed.status === 'no_connection' ? 409 : 502,
+      listed.detail,
+      code === 'missing_calendar_list_scope'
+        ? 'google_calendar_list_scope_missing'
+        : listed.status === 'no_connection' ? 'no_connection' : 'google_calendar_list_failed',
+    );
+  }
+  const byId = new Map(listed.calendars.map((cal) => [cal.id, cal]));
+  // 'primary' es alias válido aunque la lista traiga el correo como id.
+  const known = (id: string) =>
+    id === 'primary' ? listed.calendars.some((cal) => cal.primary) : byId.has(id);
+  const writeCal = writeCalendarId === 'primary'
+    ? listed.calendars.find((cal) => cal.primary)
+    : byId.get(writeCalendarId);
+  if (
+    !busyCalendarIds.every(known) || !writeCal ||
+    !['owner', 'writer'].includes(writeCal.accessRole)
+  ) {
+    return fail(c, 400, 'Algún calendario elegido no existe en la cuenta conectada o el destino no permite escritura.', 'invalid_calendar_selection');
+  }
+  const saved = await saveGoogleCalendarSelection(c.env, tenantId, doctor.id, {
+    busyCalendarIds, writeCalendarId,
+  });
+  if (!saved) {
+    return fail(c, 500, 'No se pudo guardar la selección de calendarios.', 'google_calendar_save_failed');
+  }
+  const sync = await syncBusySlots(c.env, tenantId, doctor.id);
+  await auditGoogle(c, user, tenantId, 'google.calendars_selected', doctor.id, {
+    busyCalendars: busyCalendarIds.length,
+    writeCalendarIsPrimary: writeCalendarId === 'primary',
+    syncOk: sync.status === 'synced',
+  });
+  return c.json({
+    ok: true,
+    selection: { busyCalendarIds, writeCalendarId },
+    busySlots: sync.count ?? null,
+    syncOk: sync.status === 'synced',
+    detail: sync.status === 'synced'
+      ? 'Calendarios guardados y bloqueos sincronizados.'
+      : 'Calendarios guardados, pero la sincronización de bloqueos falló; los bloqueos previos quedan intactos y se reintentará.',
+  });
+});
 
 googleRouter.post('/sync', requireAuth, tenantScope, async (c) => {
   const action = await resolveDoctorAction(c, { requireActive: false });

@@ -90,7 +90,12 @@
  *   y logs sin PII/secretos: a Workers Logs solo va el nombre del
  *   error saneado (safeErrorName), nunca el objeto/mensaje crudo.
  */
-import { sendMessengerMessage } from './messenger';
+import { metaPageId, sendMessengerMessage } from './messenger';
+import {
+  sendZapierMessengerMessage,
+  zapierBridgeSecret,
+  zapierOutboundUrl,
+} from './zapier-messenger';
 import { isResendConfigured, sendEmail } from './resend';
 import {
   DEFAULT_TEMPLATES,
@@ -1227,7 +1232,7 @@ async function prepareEmailManageLink(
   const manageUrl = `${origin}/manage/${token}`;
   const finalBody = body.includes(MANAGE_URL_HONEST_TEXT)
     ? body.split(MANAGE_URL_HONEST_TEXT).join(manageUrl)
-    : `${body}\n\nCancela o reagenda esta cita aquí: ${manageUrl} (este enlace sustituye al del comprobante).`;
+    : `${body}\n\n🔗 O usa tu enlace seguro:\n${manageUrl}\nEste enlace sustituye al del comprobante.`;
   // Mismos topes que sendEmail: si el cuerpo con enlace no cupiera, se
   // manda el aviso sin enlace (texto honesto) en vez de quemar el job
   // contra la validación del proveedor.
@@ -1741,12 +1746,27 @@ export async function processNotificationJobs(
         );
         continue;
       }
-      result = await sendMessengerMessage(env, {
-        psid: job.recipient,
-        text: body,
-        lastInboundAt: last,
-        now,
-      });
+      // Si el puente Zapier está configurado (aunque sea parcialmente),
+      // los avisos Messenger salen por el Catch Hook y NO por Graph
+      // directo; parcial = not_configured honesto, sin fallback silencioso
+      // a Meta. Sin puente, se conserva el transporte directo legado.
+      result =
+        zapierBridgeSecret(env) || zapierOutboundUrl(env)
+          ? await sendZapierMessengerMessage(env, {
+              psid: job.recipient,
+              text: body,
+              pageId: metaPageId(env),
+              messageId: job.id,
+              idempotencyKey: job.id,
+              lastInboundAt: last,
+              now,
+            })
+          : await sendMessengerMessage(env, {
+              psid: job.recipient,
+              text: body,
+              lastInboundAt: last,
+              now,
+            });
     }
 
     // 4) Fallback a correo (N-10): Messenger imposible (fuera de la

@@ -25,22 +25,18 @@
  *   best-effort (revocar no necesita client_secret y dejar el grant
  *   vivo sería peor). La plataforma funciona sin Google.
  *
- * LIMITACIÓN v1 — solo calendario `primary` (decisión pendiente):
- * - connect guarda calendar_id='primary' fijo (las rutas nunca aceptan
- *   calendarId del cliente) y freeBusy consulta SOLO ese calendario
- *   (items:[{id: calendarId}]); los eventos espejo también se escriben
- *   en `primary`.
- * - La cuenta real de la doctora tiene calendarios con nombre
- *   (Dra. Blanca Carranza / GINECOLOGIA INTEGRAL). Si su ocupación
- *   30+10 vive en un calendario secundario y no en el `primary` de la
- *   cuenta que consienta, esa ocupación NO bloqueará disponibilidad y
- *   las citas de la plataforma caerán en un calendario que quizá no es
- *   el que ella mira. Antes de prometer que la agenda real bloquea hay
- *   que confirmar en qué calendario vive la ocupación y cuál es el
- *   primary de esa cuenta; si no coinciden hace falta selector de
- *   calendario (listarlos exige un scope extra tipo
- *   calendar.calendarlist.readonly, hoy no pedido) con UN destino de
- *   escritura y freeBusy sobre el/los calendarios elegidos.
+ * Multi-calendario:
+ * - freeBusy consulta TODOS los calendarios de bloqueo configurados
+ *   por doctora (busy_calendar_ids en integrations.config_json) y los
+ *   eventos espejo se escriben en UN destino (write_calendar_id).
+ * - Sin configuración nueva el comportamiento es el histórico:
+ *   bloqueo y escritura en `primary`. Así la ocupación puede vivir
+ *   en un secundario (p. ej. GINECOLOGIA INTEGRAL) sin perder bloqueos,
+ *   eligiendo ese calendario en el panel tras conectar.
+ * - Listar calendarios pide calendar.calendarlist.readonly; es
+ *   OPCIONAL para conexiones viejas (sin ese scope el espejo sigue
+ *   operando en primary/config guardada y el panel pide reconectar
+ *   solo para poder listar/elegir).
  * - Tampoco se verifica que la cuenta que consiente sea la del
  *   consultorio (no hay login_hint ni correo esperado): consentir con
  *   otra cuenta conecta el primary de esa otra cuenta.
@@ -86,10 +82,148 @@ function safeErrorName(err: unknown): string {
   return /^[A-Z][A-Za-z0-9]{0,63}$/.test(name) ? name : 'error_desconocido';
 }
 
-export const GOOGLE_SCOPES = [
+export const GOOGLE_REQUIRED_SCOPES = [
   'https://www.googleapis.com/auth/calendar.events',
   'https://www.googleapis.com/auth/calendar.freebusy',
 ];
+export const GOOGLE_CALENDAR_LIST_SCOPE =
+  'https://www.googleapis.com/auth/calendar.calendarlist.readonly';
+/** Scopes pedidos al consentir; calendarlist es opcional al validar. */
+export const GOOGLE_SCOPES = [
+  ...GOOGLE_REQUIRED_SCOPES,
+  GOOGLE_CALENDAR_LIST_SCOPE,
+];
+
+export interface GoogleCalendarSelection {
+  busyCalendarIds: string[];
+  writeCalendarId: string;
+}
+export const DEFAULT_GOOGLE_CALENDAR_SELECTION: GoogleCalendarSelection = {
+  busyCalendarIds: ['primary'],
+  writeCalendarId: 'primary',
+};
+const MAX_BUSY_CALENDARS = 20;
+/** ID de calendario Google: primary, correo o id@group.calendar.google.com. */
+export function isValidGoogleCalendarId(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length >= 1 &&
+    value.length <= 256 &&
+    value === value.trim() &&
+    !/[\s/\\?#]/.test(value)
+  );
+}
+export function normalizeGoogleCalendarSelection(
+  raw: unknown,
+): GoogleCalendarSelection {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const busyRaw = Array.isArray(obj.busy_calendar_ids)
+    ? obj.busy_calendar_ids
+    : Array.isArray(obj.busyCalendarIds)
+      ? obj.busyCalendarIds
+      : [];
+  const busy = [...new Set(busyRaw.filter(isValidGoogleCalendarId))].slice(
+    0,
+    MAX_BUSY_CALENDARS,
+  );
+  const writeRaw = obj.write_calendar_id ?? obj.writeCalendarId;
+  return {
+    busyCalendarIds: busy.length ? busy : ['primary'],
+    writeCalendarId: isValidGoogleCalendarId(writeRaw) ? writeRaw : 'primary',
+  };
+}
+function selectionFromConfigJson(
+  configJson: string | null | undefined,
+  doctorId: string,
+): GoogleCalendarSelection {
+  try {
+    const parsed = configJson ? JSON.parse(configJson) : null;
+    const calendars =
+      parsed && typeof parsed === 'object' ? parsed.calendars : null;
+    const entry =
+      calendars && typeof calendars === 'object'
+        ? calendars[doctorId]
+        : null;
+    return normalizeGoogleCalendarSelection(entry);
+  } catch {
+    return { ...DEFAULT_GOOGLE_CALENDAR_SELECTION };
+  }
+}
+export async function loadGoogleCalendarSelection(
+  env: IntegrationEnv,
+  tenantId: string,
+  doctorId: string,
+): Promise<GoogleCalendarSelection> {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT config_json FROM integrations
+        WHERE tenant_id = ? AND provider = 'google_calendar'`,
+    )
+      .bind(tenantId)
+      .first<{ config_json: string | null }>();
+    return selectionFromConfigJson(row?.config_json, doctorId);
+  } catch {
+    return { ...DEFAULT_GOOGLE_CALENDAR_SELECTION };
+  }
+}
+export async function saveGoogleCalendarSelection(
+  env: IntegrationEnv,
+  tenantId: string,
+  doctorId: string,
+  selection: GoogleCalendarSelection,
+): Promise<boolean> {
+  const clean = normalizeGoogleCalendarSelection({
+    busy_calendar_ids: selection.busyCalendarIds,
+    write_calendar_id: selection.writeCalendarId,
+  });
+  try {
+    const row = await env.DB.prepare(
+      `SELECT config_json, status FROM integrations
+        WHERE tenant_id = ? AND provider = 'google_calendar'`,
+    )
+      .bind(tenantId)
+      .first<{ config_json: string | null; status: string }>();
+    let config: Record<string, unknown> = {};
+    try {
+      const parsed = row?.config_json ? JSON.parse(row.config_json) : null;
+      if (parsed && typeof parsed === 'object') config = parsed;
+    } catch { /* config corrupta: se reemplaza */ }
+    const calendars =
+      config.calendars && typeof config.calendars === 'object'
+        ? { ...(config.calendars as Record<string, unknown>) }
+        : {};
+    calendars[doctorId] = {
+      busy_calendar_ids: clean.busyCalendarIds,
+      write_calendar_id: clean.writeCalendarId,
+    };
+    config = {
+      ...config,
+      note: 'Espejo opcional; tokens cifrados en google_calendar_connections.encrypted_tokens',
+      calendars,
+    };
+    await env.DB.prepare(
+      `INSERT INTO integrations (id, tenant_id, provider, status, config_json, created_at, updated_at)
+       VALUES (?, ?, 'google_calendar', ?, ?, ?, ?)
+       ON CONFLICT (tenant_id, provider) DO UPDATE SET
+         config_json = excluded.config_json,
+         updated_at = excluded.updated_at`,
+    )
+      .bind(
+        newId(), tenantId, row?.status ?? 'disconnected',
+        JSON.stringify(config), nowIso(), nowIso(),
+      )
+      .run();
+    // Puntero visible de la doctora = destino de escritura elegido.
+    await env.DB.prepare(
+      'UPDATE doctors SET google_calendar_id = ?, updated_at = ? WHERE id = ? AND tenant_id = ?',
+    ).bind(clean.writeCalendarId, nowIso(), doctorId, tenantId).run()
+      .catch(() => undefined);
+    return true;
+  } catch (err) {
+    console.error(`[google-calendar] no se pudo guardar selección (${safeErrorName(err)}).`);
+    return false;
+  }
+}
 
 export type GoogleStatus =
   | 'synced'
@@ -287,6 +421,35 @@ export async function googleEventIdFor(appointmentId: string): Promise<string> {
   return `pmai${hex.slice(0, 40)}`;
 }
 
+
+/** Borra la selección de calendarios de una doctora (al desconectar). */
+export async function clearGoogleCalendarSelection(
+  env: IntegrationEnv,
+  tenantId: string,
+  doctorId: string,
+): Promise<void> {
+  try {
+    const row = await env.DB.prepare(
+      `SELECT config_json FROM integrations
+        WHERE tenant_id = ? AND provider = 'google_calendar'`,
+    ).bind(tenantId).first<{ config_json: string | null }>();
+    if (!row?.config_json) return;
+    const parsed = JSON.parse(row.config_json) as Record<string, unknown>;
+    const calendars =
+      parsed.calendars && typeof parsed.calendars === 'object'
+        ? { ...(parsed.calendars as Record<string, unknown>) }
+        : null;
+    if (!calendars || !(doctorId in calendars)) return;
+    delete calendars[doctorId];
+    await env.DB.prepare(
+      `UPDATE integrations SET config_json = ?, updated_at = ?
+        WHERE tenant_id = ? AND provider = 'google_calendar'`,
+    ).bind(
+      JSON.stringify({ ...parsed, calendars }), nowIso(), tenantId,
+    ).run();
+  } catch { /* best-effort: ids viejos fallan cerrado en freeBusy */ }
+}
+
 /* ------------------------------------------------------------------ */
 /* Almacenamiento: google_calendar_connections (migración 0002)        */
 /* encrypted_tokens = AES-GCM v1.<iv>.<cipher> de JSON                 */
@@ -294,7 +457,10 @@ export async function googleEventIdFor(appointmentId: string): Promise<string> {
 /* ------------------------------------------------------------------ */
 
 interface DoctorConnection {
+  /** Destino único de escritura (compat: antes siempre primary). */
   calendarId: string;
+  busyCalendarIds: string[];
+  writeCalendarId: string;
   accessToken: string;
   refreshToken: string;
   expiresAt: string;
@@ -328,12 +494,12 @@ async function loadConnection(
 ): Promise<DoctorConnection | null> {
   try {
     const row = await env.DB.prepare(
-      `SELECT calendar_id, encrypted_tokens, status
+      `SELECT calendar_id, encrypted_tokens, status, scopes
          FROM google_calendar_connections
         WHERE tenant_id = ? AND doctor_id = ?`,
     )
       .bind(tenantId, doctorId)
-      .first<{ calendar_id: string | null; encrypted_tokens: string | null; status: string }>();
+      .first<{ calendar_id: string | null; encrypted_tokens: string | null; status: string; scopes: string | null }>();
     if (!row?.encrypted_tokens) return null;
     if (!opts.allowAnyStatus && row.status !== 'connected') return null;
     const parsed = JSON.parse(
@@ -351,10 +517,21 @@ async function loadConnection(
     ) {
       return null;
     }
+    const selection = await loadGoogleCalendarSelection(env, tenantId, doctorId);
+    let grantedScopes: string[] | undefined;
+    try {
+      const parsedScopes = row.scopes ? JSON.parse(row.scopes) : null;
+      if (Array.isArray(parsedScopes)) {
+        grantedScopes = parsedScopes.filter(
+          (x): x is string => typeof x === 'string',
+        );
+      }
+    } catch { /* scopes ilegibles: se asumen los requeridos históricos */ }
     return {
-      // v1 = primary fijo, también si una fila vieja/manual trae otro id:
-      // sin selector confirmado no se lee ni se escribe en un secundario.
-      calendarId: 'primary',
+      calendarId: selection.writeCalendarId,
+      busyCalendarIds: selection.busyCalendarIds,
+      writeCalendarId: selection.writeCalendarId,
+      scopes: grantedScopes,
       accessToken: parsed.accessToken,
       refreshToken: parsed.refreshToken,
       expiresAt: parsed.expiresAt,
@@ -411,7 +588,7 @@ async function saveConnection(
         doctorId,
         conn.calendarId,
         encrypted,
-        JSON.stringify(conn.scopes ?? GOOGLE_SCOPES),
+        JSON.stringify(conn.scopes ?? GOOGLE_REQUIRED_SCOPES),
         'connected',
         nowIso(),
         nowIso(),
@@ -536,6 +713,15 @@ async function mirrorIntegrationStatus(
       .bind(tenantId)
       .first<{ n: number }>();
     const connected = (row?.n ?? 0) > 0;
+    const existing = await env.DB.prepare(
+      `SELECT config_json FROM integrations
+        WHERE tenant_id = ? AND provider = 'google_calendar'`,
+    ).bind(tenantId).first<{ config_json: string | null }>().catch(() => null);
+    let calendars: unknown;
+    try {
+      const parsed = existing?.config_json ? JSON.parse(existing.config_json) : null;
+      if (parsed && typeof parsed === 'object') calendars = parsed.calendars;
+    } catch { /* sin selección previa */ }
     await env.DB.prepare(
       `INSERT INTO integrations (id, tenant_id, provider, status, config_json, created_at, updated_at)
        VALUES (?, ?, 'google_calendar', ?, ?, ?, ?)
@@ -549,6 +735,7 @@ async function mirrorIntegrationStatus(
         connected ? 'connected' : 'disconnected',
         JSON.stringify({
           note: 'Espejo opcional; tokens cifrados en google_calendar_connections.encrypted_tokens',
+          ...(calendars ? { calendars } : {}),
         }),
         nowIso(),
         nowIso(),
@@ -820,8 +1007,10 @@ async function tokenRequest(
             ? data.refresh_token
             : undefined,
         expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString(),
+        // scope vacío/omitido = no reportado (OAuth: omitido significa
+        // "los mismos pedidos"); no confundir con consent granular vacío.
         grantedScopes:
-          typeof data.scope === 'string'
+          typeof data.scope === 'string' && data.scope.trim()
             ? data.scope.split(/\s+/).filter(Boolean)
             : undefined,
       },
@@ -857,7 +1046,7 @@ async function revokeGoogleGrant(
 export interface ConnectionRef {
   tenantId: string;
   doctorId: string;
-  /** Ignorado en v1: el destino es siempre 'primary' (ver cabecera). */
+  /** Ignorado: manda la selección guardada en panel (default primary). */
   calendarId?: string;
 }
 
@@ -940,7 +1129,7 @@ export async function connectGoogleCalendar(
   // coincide con lo pedido) se acepta y el primer sync lo probará.
   if (
     tokens.grantedScopes &&
-    !GOOGLE_SCOPES.every((scope) => tokens.grantedScopes?.includes(scope))
+    !GOOGLE_REQUIRED_SCOPES.every((scope) => tokens.grantedScopes?.includes(scope))
   ) {
     // Igual que sin refresh token: no dejar vivo un grant parcial que
     // la plataforma no registró; revocar y reintentar con consent pleno.
@@ -952,19 +1141,25 @@ export async function connectGoogleCalendar(
         'Google no concedió todos los permisos del espejo (eventos + ocupado/libre); no se conectó nada. Reintenta aceptando todos los permisos.',
     };
   }
-  // v1: calendarId del caller se ignora a propósito (ver cabecera);
-  // nunca se guarda ni se usa un calendario secundario sin selector.
-  const calendarId = 'primary';
+  // calendarId del caller se ignora: manda la selección guardada en
+  // panel (default primary). Reconectar no borra la selección previa.
+  const selection = await loadGoogleCalendarSelection(env, ref.tenantId, ref.doctorId);
+  const calendarId = selection.writeCalendarId;
   const saved = await saveConnection(
     env,
     ref.tenantId,
     ref.doctorId,
     {
       calendarId,
+      busyCalendarIds: selection.busyCalendarIds,
+      writeCalendarId: selection.writeCalendarId,
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
       expiresAt: tokens.expiresAt,
-      scopes: tokens.grantedScopes,
+      // Sin scope reportado se asumen los pedidos (incl. calendarlist):
+      // guardar solo los requeridos hacía que el selector pidiera
+      // reconectar pese a haber aceptado los 3 permisos.
+      scopes: tokens.grantedScopes ?? [...GOOGLE_SCOPES],
     },
     snapshotBefore,
   );
@@ -1023,6 +1218,9 @@ export async function connectGoogleCalendar(
 interface ValidAccessToken {
   token: string;
   calendarId: string;
+  busyCalendarIds: string[];
+  writeCalendarId: string;
+  scopes?: string[];
   /**
    * encrypted_tokens del grant del que salió el token (tras guardar un
    * refresh, el nuevo valor; si el guardado condicional no aplicó, el
@@ -1058,6 +1256,9 @@ async function getValidAccessToken(
     return {
       token: conn.accessToken,
       calendarId: conn.calendarId,
+      busyCalendarIds: conn.busyCalendarIds,
+      writeCalendarId: conn.writeCalendarId,
+      scopes: conn.scopes,
       encryptedSnapshot: conn.encryptedSnapshot ?? null,
     };
   }
@@ -1113,6 +1314,9 @@ async function getValidAccessToken(
   return {
     token: conn.accessToken,
     calendarId: conn.calendarId,
+    busyCalendarIds: conn.busyCalendarIds,
+    writeCalendarId: conn.writeCalendarId,
+    scopes: conn.scopes,
     encryptedSnapshot: savedSnapshot ?? conn.encryptedSnapshot ?? null,
   };
   };
@@ -1263,6 +1467,9 @@ export async function disconnectGoogleCalendar(
       purged = false;
     }
   }
+  if (!(await connectionChanged())) {
+    await clearGoogleCalendarSelection(env, tenantId, doctorId);
+  }
   await mirrorIntegrationStatus(env, tenantId);
   if (await connectionChanged()) {
     return {
@@ -1298,6 +1505,100 @@ export async function disconnectGoogleCalendar(
 /* ------------------------------------------------------------------ */
 /* Lectura: freebusy -> external_busy_slots                            */
 /* ------------------------------------------------------------------ */
+
+export interface GoogleCalendarListItem {
+  id: string;
+  summary: string;
+  primary: boolean;
+  accessRole: string;
+}
+export type GoogleCalendarListResult =
+  | { status: 'synced'; calendars: GoogleCalendarListItem[]; selection: GoogleCalendarSelection }
+  | { status: Exclude<GoogleStatus, 'synced'>; detail: string; code?: GoogleSyncResult['code'] | 'missing_calendar_list_scope' };
+
+/** Lista calendarios de la cuenta conectada (scope calendarlist). */
+export async function listGoogleCalendars(
+  env: IntegrationEnv,
+  tenantId: string,
+  doctorId: string,
+): Promise<GoogleCalendarListResult> {
+  if (!googleCredentialsPresent(env)) return { status: 'not_configured', detail: NOT_CONFIGURED.detail };
+  if (externalCallsBlocked(env)) {
+    const blocked = blockedResult(env, 'listar calendarios de Google');
+    return { status: 'test_logged', detail: blocked.detail };
+  }
+  const auth = await getValidAccessToken(env, tenantId, doctorId);
+  if (!auth) {
+    return { status: 'no_connection', detail: 'La doctora no ha conectado su Google Calendar.' };
+  }
+  if (auth.scopes && !auth.scopes.includes(GOOGLE_CALENDAR_LIST_SCOPE)) {
+    return {
+      status: 'failed',
+      code: 'missing_calendar_list_scope',
+      detail:
+        'La conexión actual no incluye permiso para listar calendarios; reconecta aceptando ese permiso para elegir calendarios. El espejo sigue operando con la selección guardada.',
+    };
+  }
+  try {
+    const fetchList = async (token: string) =>
+      fetch(
+        'https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=reader&maxResults=250',
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+    let res = await fetchList(auth.token);
+    if (res.status === 401) {
+      const refreshed = await getValidAccessToken(env, tenantId, doctorId, {
+        forceRefresh: true,
+      });
+      if (!refreshed) {
+        return { status: 'no_connection', detail: 'Google rechazó el acceso guardado y el refresh falló.' };
+      }
+      res = await fetchList(refreshed.token);
+    }
+    if (res.status === 403) {
+      return {
+        status: 'failed',
+        code: 'missing_calendar_list_scope',
+        detail:
+          'Google no permitió listar calendarios con esta conexión; reconecta aceptando el permiso de lista de calendarios.',
+      };
+    }
+    if (!res.ok) {
+      return { status: 'failed', detail: `Google respondió ${res.status} al listar calendarios.` };
+    }
+    const data = (await res.json().catch(() => ({}))) as {
+      items?: { id?: unknown; summary?: unknown; primary?: unknown; accessRole?: unknown }[];
+    };
+    const calendars = (Array.isArray(data.items) ? data.items : [])
+      .filter((item) => isValidGoogleCalendarId(item?.id))
+      .map((item) => ({
+        id: item.id as string,
+        summary:
+          typeof item.summary === 'string' && item.summary.trim()
+            ? item.summary.trim().slice(0, 200)
+            : (item.id as string),
+        primary: item.primary === true,
+        accessRole:
+          typeof item.accessRole === 'string' ? item.accessRole : 'reader',
+      }));
+    return {
+      status: 'synced',
+      calendars,
+      selection: {
+        busyCalendarIds: auth.busyCalendarIds,
+        writeCalendarId: auth.writeCalendarId,
+      },
+    };
+  } catch (err) {
+    return {
+      status: 'failed',
+      detail: `Error de red al listar calendarios (${safeErrorName(err)}).`,
+    };
+  }
+}
 
 /** Horizonte de reserva por defecto (settings.booking.horizonDays). */
 export const DEFAULT_BOOKING_HORIZON_DAYS = 60;
@@ -1383,8 +1684,7 @@ export async function syncBusySlots(
         timeMin: timeMin.toISOString(),
         timeMax: timeMax.toISOString(),
         timeZone: tenantTimezone(env),
-        // v1: un solo calendario (primary). Ver limitación en cabecera.
-        items: [{ id: auth.calendarId }],
+        items: auth.busyCalendarIds.map((id) => ({ id })),
       }),
       signal: AbortSignal.timeout(15_000),
     });
@@ -1423,33 +1723,74 @@ export async function syncBusySlots(
       };
     }
     // FAIL-CLOSED: Google puede responder 200 con error por calendario
-    // (sin acceso, id inválido). Eso NO significa "sin ocupados": no se
-    // tocan los bloqueos existentes, o se abrirían horarios ocupados.
-    // Si la clave devuelta no es el id pedido pero hay una sola entrada
-    // (pedimos un solo calendario; Google puede resolver 'primary' o la
-    // capitalización del id), esa entrada es inequívocamente la nuestra.
-    const entries = data.calendars ? Object.values(data.calendars) : [];
-    const calendar =
-      data.calendars?.[auth.calendarId] ??
-      (entries.length === 1 ? entries[0] : undefined);
-    if (
-      !calendar ||
-      typeof calendar !== 'object' ||
-      (calendar.errors !== undefined &&
-        (!Array.isArray(calendar.errors) || calendar.errors.length > 0)) ||
-      !Array.isArray(calendar.busy)
-    ) {
+    // (sin acceso, id inválido). Eso NO significa "sin ocupados": si
+    // CUALQUIER calendario de bloqueo falta o trae errors, no se tocan
+    // los bloqueos existentes, o se abrirían horarios ocupados.
+    // Cada id pedido debe venir en la respuesta, con el alias
+    // 'primary' resuelto a su clave real (ver emparejado abajo).
+    const entryPairs = data.calendars ? Object.entries(data.calendars) : [];
+    const requested = auth.busyCalendarIds;
+    const calendars: { busy?: { start: string; end: string }[]; errors?: unknown[] }[] = [];
+    let invalidCalendar = false;
+    const usedKeys = new Set<string>();
+    for (const id of requested) {
+      // Google resuelve el alias 'primary' (y la capitalización) a la
+      // clave real (correo) en la respuesta: con varios calendarios la
+      // búsqueda exacta por 'primary' fallaba y el sync quedaba
+      // fail-closed para siempre. Exacto primero, luego sin importar
+      // mayúsculas, y para 'primary' la única entrada sobrante.
+      let pair = entryPairs.find(([key]) => key === id && !usedKeys.has(key))
+        ?? entryPairs.find(
+          ([key]) => key.toLowerCase() === id.toLowerCase() && !usedKeys.has(key),
+        );
+      if (!pair && id === 'primary') {
+        const remaining = entryPairs.filter(
+          ([key]) => !usedKeys.has(key)
+            && !requested.some(
+              (other) => other !== id
+                && key.toLowerCase() === other.toLowerCase(),
+            ),
+        );
+        const remainingRequested = requested.filter(
+          (other) => other !== id
+            && !entryPairs.some(
+              ([key]) => key.toLowerCase() === other.toLowerCase(),
+            ),
+        );
+        // Solo si sobra exactamente una entrada y ningún otro pedido
+        // queda sin emparejar: si falta un calendario de verdad, las
+        // cuentas no cuadran y sigue fail-closed.
+        if (remaining.length === 1 && remainingRequested.length === 0) {
+          pair = remaining[0];
+        }
+      }
+      if (pair) usedKeys.add(pair[0]);
+      const entry = pair?.[1];
+      if (
+        !entry ||
+        typeof entry !== 'object' ||
+        (entry.errors !== undefined &&
+          (!Array.isArray(entry.errors) || entry.errors.length > 0)) ||
+        !Array.isArray(entry.busy)
+      ) {
+        invalidCalendar = true;
+        break;
+      }
+      calendars.push(entry);
+    }
+    if (invalidCalendar) {
       console.error(
-        `[google-calendar] freeBusy sin datos válidos para el calendario (errors=${Array.isArray(calendar?.errors) ? calendar.errors.length : 'sin entrada'}); bloqueos previos intactos.`,
+        '[google-calendar] freeBusy sin datos válidos para algún calendario de bloqueo; bloqueos previos intactos.',
       );
       return {
         status: 'failed',
         detail:
-          'freeBusy devolvió error para el calendario o no lo incluyó; no se tocaron los bloqueos existentes.',
+          'freeBusy devolvió error para algún calendario de bloqueo o no lo incluyó; no se tocaron los bloqueos existentes.',
       };
     }
+    const allBusy = calendars.flatMap((entry) => entry.busy ?? []);
     const seen = new Set<string>();
-    for (const slot of calendar.busy) {
+    for (const slot of allBusy) {
       // Solo strings ISO: new Date(null) es epoch y colaría un
       // intervalo de 1970 como si fuera un ocupado real.
       const startMs =
@@ -1588,6 +1929,54 @@ export interface CalendarSyncEventLike {
 }
 
 /**
+ * Título del evento espejo con el formato que ya usa el consultorio:
+ * `8:00 pm Nombre Completo /Messenger/correo/Paquete Promoción`.
+ * El chequeo completo se nombra como lo conoce la doctora en su
+ * agenda; otros servicios conservan su nombre real. Sin correo en
+ * ficha se omite ese segmento (nunca se inventa contacto).
+ */
+export function googleMirrorSummary(input: {
+  startsAtMs: number;
+  timeZone: string;
+  patientName?: string | null;
+  patientEmail?: string | null;
+  source?: string | null;
+  notes?: string | null;
+  hasMessengerPsid?: boolean;
+  serviceName?: string | null;
+}): string {
+  const time = new Intl.DateTimeFormat('es-MX', {
+    timeZone: input.timeZone,
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  })
+    .format(new Date(input.startsAtMs))
+    .replace(/\s*a\.\s*m\./i, ' am')
+    .replace(/\s*p\.\s*m\./i, ' pm')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  const name = input.patientName?.replace(/\s+/g, ' ').trim() || 'Paciente';
+  const source = (input.source ?? '').toLowerCase();
+  const channel =
+    source === 'messenger' ||
+    input.hasMessengerPsid ||
+    /messenger/i.test(input.notes ?? '')
+      ? 'Messenger'
+      : source === 'admin'
+        ? 'Consultorio'
+        : 'En línea';
+  const email = input.patientEmail?.trim().toLowerCase();
+  const service = input.serviceName?.trim();
+  const packageLabel =
+    !service || /chequeo ginecol[oó]gico completo/i.test(service)
+      ? 'Paquete Promoción'
+      : service;
+  return `${time} ${name} /${channel}/${email ? `${email}/` : ''}${packageLabel}`;
+}
+
+/**
  * Copia una cita al Google Calendar de su doctora.
  * Acepta (env, appointmentId, action) y también (env, eventoDeBooking).
  * - create/upsert: POST con id determinista; si Google dice 409 (ya
@@ -1600,7 +1989,9 @@ export interface CalendarSyncEventLike {
  *   determinista se recalcula igual; desenlazar evita que la
  *   reconciliación repita el delete en cada sync manual).
  * - Un 401 con token aún vigente fuerza un refresh y un reintento.
- * El evento NO lleva datos clínicos: solo servicio, folio y horario.
+ * El evento NO lleva datos clínicos ni notas: título con nombre/
+ * canal/correo/paquete y descripción con folio, servicio y contacto
+ * de la ficha, como la agenda que ya usa el consultorio.
  */
 export async function syncAppointment(
   env: IntegrationEnv,
@@ -1803,15 +2194,57 @@ export async function syncAppointment(
   } catch {
     serviceName = undefined;
   }
+  // Título como los eventos que ya usa el consultorio en Google
+  // (decisión de Pandito 2026-12-15): hora nombre /Messenger/correo/
+  // Paquete Promoción. Solo datos administrativos de la ficha del
+  // mismo tenant; nunca notas ni datos clínicos.
+  let patient: {
+    full_name: string | null;
+    phone: string | null;
+    email: string | null;
+    messenger_psid: string | null;
+  } | null = null;
+  try {
+    patient = await env.DB.prepare(
+      `SELECT full_name, phone, email, messenger_psid
+         FROM patients WHERE id = ? AND tenant_id = ?`,
+    )
+      .bind(String(appt.patient_id ?? ''), tenantId)
+      .first<{
+        full_name: string | null;
+        phone: string | null;
+        email: string | null;
+        messenger_psid: string | null;
+      }>();
+  } catch {
+    patient = null;
+  }
   const code = String(appt.code ?? appointmentId.slice(0, 8));
+  const summary = googleMirrorSummary({
+    startsAtMs: startMs,
+    timeZone: tenantTimezone(env),
+    patientName: patient?.full_name,
+    patientEmail: patient?.email,
+    source: typeof appt.source === 'string' ? appt.source : null,
+    notes: typeof appt.notes === 'string' ? appt.notes : null,
+    hasMessengerPsid: Boolean(patient?.messenger_psid),
+    serviceName,
+  });
+  const descriptionLines = [
+    `Cita registrada en la plataforma (fuente de verdad). Folio: ${code}.`,
+    serviceName ? `Servicio: ${serviceName}.` : null,
+    patient?.phone?.trim() ? `Teléfono: ${patient.phone.trim()}.` : null,
+    patient?.email?.trim() ? `Correo: ${patient.email.trim()}.` : null,
+    'Sin datos clínicos en este evento.',
+  ].filter((line): line is string => Boolean(line));
   const eventBody = {
     id: eventId,
     // confirmed: si el espejo fue borrado en Google, el PATCH sobre la
     // tumba debe resucitarlo; sin esto Google puede reportar ok y el
     // evento seguir cancelado/invisible.
     status: 'confirmed',
-    summary: `Cita PANDITO MEDICAL AI${serviceName ? ` — ${serviceName}` : ''}`,
-    description: `Cita registrada en la plataforma (fuente de verdad). Folio: ${code}. Sin datos clínicos en este evento.`,
+    summary,
+    description: descriptionLines.join(' '),
     start: { dateTime: new Date(startMs).toISOString(), timeZone: tenantTimezone(env) },
     end: { dateTime: new Date(endMs).toISOString(), timeZone: tenantTimezone(env) },
     extendedProperties: {

@@ -85,6 +85,7 @@ import {
 import { checkRateLimit, resetRateLimit } from '../lib/ratelimit';
 import type { AppEnv } from '../lib/types';
 import { parseLoginBody, readJsonBody } from '../lib/validate';
+import { adminSetupPage, adminSetupSubmit } from './admin-setup';
 
 export const authRouter = new Hono<AppEnv>();
 
@@ -358,3 +359,11 @@ authRouter.get('/me', requireAuth, (c) => {
   c.header('Cache-Control', 'no-store');
   return c.json({ user: c.get('user') });
 });
+
+// Setup único del primer superadmin real (worker/routes/admin-setup.ts):
+// inerte sin secreto ADMIN_SETUP_TOKEN utilizable o si ya existe un
+// usuario real no-demo. Va bajo /api/auth para heredar requireSameOrigin
+// del entry y el gate de hostname de app.; el token solo viaja por
+// header o campo POST, nunca por URL.
+authRouter.get('/setup-admin', adminSetupPage);
+authRouter.post('/setup-admin', adminSetupSubmit);

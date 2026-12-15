@@ -100,6 +100,8 @@ import { authRouter } from './routes/auth';
 import { adminRouter } from './routes/admin';
 import { webhooksRouter } from './routes/webhooks';
 import { googleRouter } from './routes/google';
+import { legalRouter } from './routes/legal';
+import { isLegalPath } from './routes/legal';
 import { processNotificationJobs } from './integrations/cron';
 import type { Env } from './lib/types';
 import { ApiError } from './lib/errors';
@@ -374,6 +376,13 @@ app.use('*', async (c, next) => {
 
   const path = normalizedGatePath(url.pathname);
 
+  // Páginas legales públicas (privacidad/términos/eliminar-datos): sin
+  // datos de tenant, legibles en marca, panel y consultorio para Meta y
+  // pacientes. citas./reservados ya salieron 404 arriba.
+  if ((c.req.method === 'GET' || c.req.method === 'HEAD') && isLegalPath(path)) {
+    return next();
+  }
+
   if (isGatePath(path, '/api')) {
     if (path === '/api/health') return next();
     // Marca: ninguna API de datos, solo health.
@@ -557,6 +566,7 @@ app.route('/api/admin/google',googleRouter);
 app.route('/api/admin',adminRouter);
 app.route('/api/webhooks',webhooksRouter);
 app.all('/api/*', (c) => c.json({ error: 'Ruta no encontrada', code: 'not_found' }, 404));
+app.route('/', legalRouter);
 app.all('*', async (c) => {
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
     c.header('Cache-Control', 'no-store');

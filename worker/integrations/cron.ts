@@ -114,6 +114,7 @@ import {
   type ProcessOptions,
   type ProcessSummary,
 } from './notifications';
+import { processZapierMessengerQueue } from '../routes/webhooks';
 import {
   hasContradictoryDemoSignals,
   isDemo,
@@ -397,6 +398,18 @@ export async function processNotificationJobs(
       safeErrorName(err),
     );
   }
+  // Cola Zapier: entrantes failed/atascados + respuestas cuyo Catch Hook
+  // falló. Rama independiente: si truena, notificaciones/Google/respaldo
+  // ya corrieron o igual corren; solo conteos, sin PII.
+  await processZapierMessengerQueue(env)
+    .then((q) => {
+      if (q.inbound || q.outbound) {
+        console.log('[cron] cola Zapier:', JSON.stringify(q));
+      }
+    })
+    .catch((err) =>
+      console.error('[cron] cola Zapier falló:', safeErrorName(err)),
+    );
   await syncAllGoogleBusySlots(env).catch((err) =>
     console.error('[cron] sync Google falló:', safeErrorName(err)),
   );

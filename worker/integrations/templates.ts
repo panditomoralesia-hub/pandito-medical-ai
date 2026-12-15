@@ -60,9 +60,11 @@ export interface DefaultTemplate {
  * notificaciones también provee alias appointment_code/appointment_date/
  * appointment_time. Sin datos clínicos, solo administrativos.
  *
- * Copy honesto (REVIEW-NOTIFICATIONS N-05): {{booking_url}} es solo la
- * página pública de reserva y NO cancela ni reagenda esta cita; nada de
- * "Gestiona tu cita aquí" apuntando al enlace genérico. En correo de
+ * Copy honesto (REVIEW-NOTIFICATIONS N-05): confirmación,
+ * recordatorio, cancelación y reagendado NO traen {{booking_url}}
+ * (enlace largo innecesario; la paciente ya tiene cita o la canceló)
+ * ni prometen gestionar con un enlace genérico. Solo lista de espera
+ * conserva {{booking_url}}, porque ahí sí es la acción. En correo de
  * confirmación/recordatorio/reagendado, notifications PUEDE agregar al
  * final su propio enlace seguro de cancelar/reagendar (solo si la cita
  * sigue futura y cancelable en línea y el envío real procede); esa
@@ -71,10 +73,8 @@ export interface DefaultTemplate {
  * eso ningún default deriva al enlace del comprobante como si siguiera
  * vigente ni promete un enlace en este aviso: si notifications no lo
  * agrega (demo, sin envío real, cita no cancelable o canal Messenger),
- * esa promesa sería falsa. El texto neutro «tu enlace seguro más
- * reciente» es verdadero en ambos casos —con enlace agregado es ese;
- * sin él, el último que la paciente tenga— y si no lo tiene a la mano
- * deriva al consultorio con su folio. Ningún default usa
+ * esa promesa sería falsa. El cierre deriva a Messenger, verdadero en
+ * ambos canales. Ningún default usa
  * {{manage_url}}: esa variable legada se resuelve a una frase sin URL
  * en el procesador y, si apareciera, notifications sustituiría esa
  * frase por la URL sin agregar la línea que avisa la sustitución.
@@ -84,30 +84,96 @@ export interface DefaultTemplate {
  * lo define cada consultorio. Solo variables administrativas que el
  * procesador siempre provee o respalda con texto genérico
  * (patient_name, service_name, doctor_name, clinic_name, date, time,
- * code, booking_url); sin variables opcionales de contacto
+ * code; booking_url solo en lista de espera); sin variables
+ * opcionales de contacto
  * (clinic_phone/clinic_email/clinic_address), que al faltar bloquearían
  * el aviso completo por `missing`.
  */
 export const DEFAULT_TEMPLATES: Record<string, DefaultTemplate> = {
   appointment_confirmation: {
-    subject: '¡Listo! Tu cita quedó reservada · {{code}}',
-    body: 'Hola {{patient_name}}, ¡qué gusto saludarte! Tu cita de {{service_name}} con {{doctor_name}} quedó reservada para el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Te esperamos con gusto. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}}',
+    subject: '✅ Tu cita quedó reservada · {{code}}',
+    body: [
+      '✅ ¡Listo, {{patient_name}}!',
+      'Tu cita quedó reservada 😊',
+      '',
+      '🩺 {{service_name}}',
+      '👩‍⚕️ {{doctor_name}}',
+      '📅 {{date}}',
+      '🕐 {{time}}',
+      '📍 {{clinic_name}}',
+      '🎟️ Folio: {{code}}',
+      '',
+      '💬 ¿Necesitas cancelar o reagendar?',
+      'Escríbenos por Messenger y te ayudamos 😊',
+      '',
+      '¡Te esperamos! 🌸',
+    ].join('\n'),
   },
   appointment_reminder: {
-    subject: 'Recordatorio amable de tu cita · {{code}}',
-    body: 'Hola {{patient_name}}, esperamos que estés muy bien. Te recordamos con gusto tu cita de {{service_name}} con {{doctor_name}} el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}}',
+    subject: '⏰ Recordatorio de tu cita · {{code}}',
+    body: [
+      '⏰ ¡Hola, {{patient_name}}!',
+      'Te recordamos tu cita 😊',
+      '',
+      '🩺 {{service_name}}',
+      '👩‍⚕️ {{doctor_name}}',
+      '📅 {{date}}',
+      '🕐 {{time}}',
+      '📍 {{clinic_name}}',
+      '🎟️ Folio: {{code}}',
+      '',
+      '💬 ¿Necesitas cancelar o reagendar?',
+      'Escríbenos por Messenger y te ayudamos 😊',
+      '',
+      '¡Te esperamos! 🌸',
+    ].join('\n'),
   },
   appointment_cancelled: {
-    subject: 'Tu cita fue cancelada · {{code}}',
-    body: 'Hola {{patient_name}}, lamentamos avisarte que tu cita del {{date}} a las {{time}} en {{clinic_name}} (folio {{code}}) fue cancelada. Esperamos verte pronto; cuando quieras, puedes agendar de nuevo aquí: {{booking_url}}',
+    subject: '❌ Tu cita fue cancelada · {{code}}',
+    body: [
+      '❌ Hola, {{patient_name}}.',
+      'Tu cita fue cancelada.',
+      '',
+      '📅 {{date}}',
+      '🕐 {{time}}',
+      '📍 {{clinic_name}}',
+      '🎟️ Folio: {{code}}',
+      '',
+      '💬 Cuando quieras agendar otra,',
+      'escríbenos por Messenger 😊',
+    ].join('\n'),
   },
   appointment_rescheduled: {
-    subject: 'Tu cita tiene un nuevo horario · {{code}}',
-    body: 'Hola {{patient_name}}, gracias por tu paciencia. Tu cita de {{service_name}} con {{doctor_name}} ahora es el {{date}} a las {{time}} en {{clinic_name}}. Tu folio es {{code}}. Si necesitas cancelar o reagendar, usa tu enlace seguro más reciente; si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio. Para agendar otra cita: {{booking_url}}',
+    subject: '🔄 Tu cita cambió de horario · {{code}}',
+    body: [
+      '🔄 ¡Hola, {{patient_name}}!',
+      'Tu cita tiene un nuevo horario 😊',
+      '',
+      '🩺 {{service_name}}',
+      '👩‍⚕️ {{doctor_name}}',
+      '📅 {{date}}',
+      '🕐 {{time}}',
+      '📍 {{clinic_name}}',
+      '🎟️ Folio: {{code}}',
+      '',
+      '💬 ¿Necesitas cancelar o reagendar?',
+      'Escríbenos por Messenger y te ayudamos 😊',
+      '',
+      '¡Te esperamos! 🌸',
+    ].join('\n'),
   },
   waitlist_available: {
-    subject: 'Se liberó un espacio — {{clinic_name}}',
-    body: 'Hola {{patient_name}}, se liberó un espacio para {{service_name}} en {{clinic_name}}. Si te conviene, puedes agendar aquí: {{booking_url}}',
+    subject: '🌸 Se liberó un espacio — {{clinic_name}}',
+    body: [
+      '🌸 ¡Hola, {{patient_name}}!',
+      'Se liberó un espacio 😊',
+      '',
+      '🩺 {{service_name}}',
+      '📍 {{clinic_name}}',
+      '',
+      '🔗 Agenda aquí:',
+      '{{booking_url}}',
+    ].join('\n'),
   },
 };
 

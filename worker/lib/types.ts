@@ -41,6 +41,8 @@ export interface Env {
   TURNSTILE_SITE_KEY?: string;
   // Secrets opcionales
   SESSION_SECRET?: string;
+  /** Solo para el setup único del primer superadmin; borrar tras usarlo. */
+  ADMIN_SETUP_TOKEN?: string;
   DEEPSEEK_API_KEY?: string;
   META_PAGE_ACCESS_TOKEN?: string;
   META_APP_SECRET?: string;
@@ -52,6 +54,9 @@ export interface Env {
   GOOGLE_REDIRECT_URI?: string;
   TOKEN_ENCRYPTION_KEY?: string;
   META_PAGE_ID?: string;
+  ZAPIER_BRIDGE_SECRET?: string;
+  ZAPIER_OUTBOUND_WEBHOOK_URL?: string;
+  MESSENGER_TEST_PSID?: string;
   RESEND_FROM_EMAIL?: string;
   APP_BASE_URL?: string;
   DEEPSEEK_MODEL?: string;

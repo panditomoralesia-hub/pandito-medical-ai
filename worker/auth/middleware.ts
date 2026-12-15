@@ -118,9 +118,21 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
  *
  * La SPA es same-origin, así que ningún flujo legítimo se rompe. Montarlo
  * solo en /api/auth y /api/admin (ver cabecera del archivo).
+ *
+ * Única excepción: POST /api/auth/setup-admin exacto. Su página se sirve
+ * con Referrer-Policy: no-referrer y Chrome serializa entonces el Origin
+ * del formulario como "null", así que exigir same-origin lo bloqueaba en
+ * el navegador real. No queda desprotegido: ese POST exige el secreto
+ * ADMIN_SETUP_TOKEN (comparación en tiempo constante + rate limit en la
+ * ruta), que un sitio cross-site no conoce; el token hace de credencial
+ * anti-CSRF. Ninguna otra ruta ni método se exime.
  */
 export const requireSameOrigin = createMiddleware<AppEnv>(async (c, next) => {
   if (SAFE_METHODS.has(c.req.method.toUpperCase())) {
+    await next();
+    return;
+  }
+  if (c.req.method.toUpperCase() === 'POST' && c.req.path === '/api/auth/setup-admin') {
     await next();
     return;
   }
