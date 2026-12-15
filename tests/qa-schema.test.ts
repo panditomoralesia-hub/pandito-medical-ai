@@ -210,22 +210,24 @@ describe('QA esquema D1 (cierre)', () => {
     expect(seedSql.match(/\('bh-demo-\d'/g) ?? []).toHaveLength(5);
   });
 
-  it('integraciones desconectadas en el seed e IA apagada', () => {
+  it('integraciones en el seed: Google conectado (prueba controlada), resto sin configurar e IA apagada', () => {
     const expected: Array<[string, string, string]> = [
       ['int-demo-messenger', 'meta_messenger', 'not_configured'],
       ['int-demo-deepseek', 'deepseek', 'not_configured'],
       ['int-demo-resend', 'resend', 'not_configured'],
       ['int-demo-turnstile', 'turnstile', 'not_configured'],
-      ['int-demo-google', 'google_calendar', 'disconnected'],
+      ['int-demo-google', 'google_calendar', 'connected'],
     ];
     for (const [id, provider, status] of expected) {
       expect(seedSql.includes(`('${id}', 'tenant-demo', '${provider}', '${status}',`),
         `Integración ${provider} debe quedar ${status} en el seed`).toBe(true);
     }
-    expect(/'(connected|configured)'/.test(seedSql),
-      'Ninguna integración del seed puede quedar connected/configured').toBe(false);
     expect(/INSERT INTO google_calendar_connections/i.test(seedSql),
-      'Sin fila de conexión Google en el seed (espejo sin conectar)').toBe(false);
+      'El seed no crea la fila OAuth: la conexión real vive en la DB, sin tokens en el seed').toBe(false);
+    expect(seedSql).toContain('"googleMirrorConnected": true');
+    expect(seedSql).toContain('"availabilityDemo": false');
+    expect(seedSql).toContain('Dra.Blanca Carranza');
+    expect(seedSql).toContain('GINECOLOGIA INTEGRAL');
     expect(seedSql.includes(
       'INSERT OR IGNORE INTO integrations (id, tenant_id, provider, status, config_json)',
     ), 'El seed no inserta encrypted_config (sin tokens)').toBe(true);
@@ -480,11 +482,11 @@ describe('QA esquema D1 (cierre)', () => {
   it('seed automations/inclusiones/dirección/correo-contacto/is_demo/celdas exactos', () => {
     // Automations vigentes (insert fresco + parche de upgrade = 2 veces
     // cada línea): confirmación y recordatorio 24 h SOLO Messenger,
-    // 2 h apagado sin canales, correo y canal prohibido apagados.
+    // 2 h encendido solo Messenger, correo y canal prohibido apagados.
     for (const [line, veces] of [
       ['"confirmation": {"enabled": true, "channels": ["messenger"], "onScreenReceipt": true}', 2],
       ['"reminder24h": {"enabled": true, "channels": ["messenger"]}', 2],
-      ['"reminder2h": {"enabled": false, "channels": []}', 2],
+      ['"reminder2h": {"enabled": true, "channels": ["messenger"]}', 3],
       // Correo x3: fresco + parche automations + parche email suelto.
       ['"email": {"enabled": false, "provider": "resend", "status": "not_configured", ' +
         '"accountOpened": true, "apiKeyConfigured": false, "domainVerified": false,', 3],
@@ -493,10 +495,13 @@ describe('QA esquema D1 (cierre)', () => {
       expect(seedSql.split(line).length - 1,
         `Automations vigente x${veces} (fresco + upgrade): ${line}`).toBe(veces);
     }
-    // Ningún channels vigente lleva correo ni el canal prohibido (el
-    // valor viejo del parche va fragmentado 'em' || 'ail' como guarda).
-    expect(new RegExp(`"channels": \\[[^\\]]*"(email|${CANAL_PROHIBIDO})"`).test(seedSql),
-      'channels de automations: solo messenger o vacío').toBe(false);
+    // Correo ACTIVO (2026-12-15, parche final json_set): channels
+    // email+messenger; el canal prohibido nunca entra a channels.
+    expect(seedSql).toContain("'$.confirmation.channels', json('[\"email\",\"messenger\"]')");
+    expect(seedSql).toContain("'$.reminder24h.channels', json('[\"email\",\"messenger\"]')");
+    expect(seedSql).toContain("'$.reminder2h.channels', json('[\"email\",\"messenger\"]')");
+    expect(new RegExp(`"channels": \\[[^\\]]*"${CANAL_PROHIBIDO}"`).test(seedSql),
+      'channels de automations: nunca el canal prohibido').toBe(false);
     // Inclusiones exactas del chequeo (descripción pública y
     // featuredService) y precio permanente, sin vigencia.
     expect(seedSql.includes(

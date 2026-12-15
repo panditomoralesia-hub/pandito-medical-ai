@@ -408,9 +408,10 @@ describe('DeepSeek runtime: system prompt', () => {
       expect(result.reply).toMatch(/chequeo/i);
       expect(result.reply).toMatch(/1,?200/);
       expect(result.reply).toMatch(/permanente/i);
-      // WhatsApp solo como contacto humano confirmado, sin automatización.
-      expect(result.reply).toContain('956 509 1964');
-      expect(result.reply).toMatch(/solo para atención humana/i);
+      // Fallback máximo dos frases, sin folleto ni teléfono.
+      expect(result.reply.length).toBeLessThan(260);
+      expect(result.reply).not.toContain('956 509 1964');
+      expect(result.reply).not.toMatch(/Papanicolaou|ultrasonido/i);
       expect(result.reply).not.toMatch(
         /recordatorio[^.]*whatsapp|confirmación[^.]*whatsapp|vigencia[^.]*por confirmar|quedan \d+ lugares|aparta ya/i,
       );
@@ -429,7 +430,7 @@ describe('DeepSeek runtime: system prompt', () => {
     ).toBe(true);
   });
 
-  it('WhatsApp solo contacto humano: prompt y fallback dan 956 509 1964 sin automatización', async () => {
+  it('WhatsApp solo contacto humano en prompt; fallback corto sin teléfono', async () => {
     const body = await capturePrompt('¿Por dónde les escribo?');
     const prompt = body.messages[0].content ?? '';
     expect(prompt).toContain('956 509 1964');
@@ -437,8 +438,8 @@ describe('DeepSeek runtime: system prompt', () => {
     expect(prompt).toMatch(/automatización es solo por Messenger/i);
     expect(prompt).toMatch(/nunca prometas confirmaciones, recordatorios/i);
     const result = await runAssistant(env(), CTX, '¿Por dónde les escribo?');
-    expect(result.reply).toContain('956 509 1964');
-    expect(result.reply).toMatch(/solo para atención humana/i);
+    expect(result.reply).not.toContain('956 509 1964');
+    expect(result.reply.length).toBeLessThan(260);
     expect(result.reply).not.toMatch(/te (mandamos|enviamos|confirmamos)[^.]*whatsapp/i);
   });
 
@@ -894,11 +895,12 @@ describe('Tools de la recepcionista', () => {
     expect(TOOL_NAMES.join(' ')).not.toMatch(/whatsapp|pay|diagnos|prescri|delete|refund/i);
   });
 
-  it('descripciones: precios/disponibilidad solo de tools; reservar exige pila + consentimiento', () => {
+  it('descripciones: precios/disponibilidad solo de tools; reservar exige nombre completo + teléfono + correo + consentimiento', () => {
     const byName = new Map(DEEPSEEK_TOOLS.map((t) => [t.function.name, t.function]));
     expect(byName.get('get_service_prices')?.description).toMatch(/Única fuente/i);
     expect(byName.get('get_available_slots')?.description).toMatch(/Única fuente/i);
-    expect(byName.get('request_appointment')?.description).toMatch(/nombre de pila/i);
+    expect(byName.get('request_appointment')?.description).toMatch(/NOMBRE COMPLETO/);
+    expect(byName.get('request_appointment')?.description).toMatch(/TELÉFONO/);
     expect(byName.get('request_appointment')?.description).toMatch(/aviso de privacidad/i);
     const params = byName.get('request_appointment')?.parameters as {
       required: string[];
@@ -1014,7 +1016,7 @@ describe('Tools de la recepcionista', () => {
       if (sql.includes('FROM settings')) return { first: { value: '[]' } };
       return {};
     });
-    const result = (await executeTool(env({ DB: db }), CTX, 'get_faq', {})) as {
+    const result = (await executeTool(env({ DB: db }), CTX, 'get_faq', { query: 'chequeo precio' })) as {
       faq: { title: string }[];
     };
     expect(result.faq[0].title).toMatch(/oferta principal/i);
@@ -1032,6 +1034,45 @@ describe('Tools de la recepcionista', () => {
     });
     await executeTool(env({ DB: db }), CTX, 'get_faq', {});
     expect(calls[0].sql).toMatch(/\bcontent\b/);
+  });
+
+  it('get_faq con query: solo relevantes y content largo completo, sin truncar a 1000', async () => {
+    const longRule = `Regla de disponibilidad. ${'detalle '.repeat(180)}FINAL: ofrecer solo horarios de get_available_slots.`;
+    const { db } = stubDb((sql) => {
+      if (sql.includes('knowledge_base')) {
+        return {
+          all: [
+            {
+              category: 'Citas', title: 'Disponibilidad de horarios',
+              question: '¿Tienen disponibilidad?', answer: 'Lo reviso en el sistema.',
+              content: longRule, tags_json: '["disponibilidad","horario"]', sort_order: 31,
+            },
+            {
+              category: 'Pagos', title: 'Formas de pago', question: '¿Aceptan tarjeta?',
+              answer: 'Por confirmar.', content: 'Escalar.', tags_json: '["pago"]', sort_order: 60,
+            },
+          ],
+        };
+      }
+      if (sql.includes('FROM settings')) {
+        return { first: { value: JSON.stringify([
+          { question: '¿Cuál es el horario?', answer: 'Lunes a viernes.' },
+          { question: '¿Dónde están?', answer: 'Guanajuato.' },
+        ]) } };
+      }
+      return {};
+    });
+    const result = (await executeTool(env({ DB: db }), CTX, 'get_faq', {
+      query: 'disponibilidad de horarios',
+    })) as { faq: { title: string; content: string }[]; settingsFaq: unknown[] };
+    expect(result.faq).toHaveLength(1);
+    expect(result.faq[0].title).toMatch(/Disponibilidad/);
+    expect(result.faq[0].content.length).toBeGreaterThan(1000);
+    expect(result.faq[0].content).toContain('FINAL: ofrecer solo horarios');
+    expect(result.settingsFaq).toHaveLength(1);
+    // La definición exige query para no mandar toda la KB truncada.
+    const faqTool = DEEPSEEK_TOOLS.find((t) => t.function.name === 'get_faq');
+    expect(faqTool?.function.parameters.required).toContain('query');
   });
 
   it('get_available_slots con fecha inválida: error claro, no inventa horarios', async () => {
@@ -1203,14 +1244,14 @@ describe('Validador de salida: teléfono, WhatsApp, horario/precio en palabra, c
     expect(safe.note).not.toContain('477 123 4567');
   });
 
-  it('fallback con rules del tenant que declaran el teléfono lo incluye como humano', () => {
+  it('fallback corto no incluye teléfono aunque rules lo declaren', () => {
     const msg = offerFallbackMessage('https://clinica.example/?reservar=1&tenant=demo', {
       enabled: false,
       rules: 'Contacto humano 956 509 1964, solo atención humana.',
       mainOffer: { name: 'Chequeo ginecológico completo', priceLabel: '$1,200 MXN' },
     });
-    expect(msg).toContain('956 509 1964');
-    expect(msg).toMatch(/solo para atención humana/i);
+    expect(msg).not.toContain('956 509 1964');
+    expect(msg.length).toBeLessThan(260);
   });
 
   it('historial clínico/emergencia no se reenvía a DeepSeek', async () => {
@@ -1240,7 +1281,7 @@ describe('Validador de salida: teléfono, WhatsApp, horario/precio en palabra, c
       consentConfirmed: true,
     })) as { created: boolean; error: string };
     expect(result.created).toBe(false);
-    expect(result.error).toMatch(/nombre de pila/i);
+    expect(result.error).toMatch(/nombre completo/i);
     expect(calls).toHaveLength(0);
   });
 });
@@ -1483,7 +1524,7 @@ describe('Cierre estado DeepSeek: cuenta con saldo, sin clave cargada', () => {
     expect(result.reply).toMatch(/chequeo ginecológico completo/i);
     expect(result.reply).toContain('$1,200');
     expect(result.reply).toMatch(/precio permanente/i);
-    expect(result.reply).toContain('956 509 1964');
+    expect(result.reply).not.toContain('956 509 1964');
     expect(result.reply).toContain('911');
   });
 
@@ -2464,8 +2505,50 @@ describe('Invención de precios y horarios en la salida', () => {
     expect(result.reply).not.toContain('11:00');
     expect(result.reply).toContain('$1,200');
     expect(result.reply).toMatch(/precio permanente/i);
-    expect(result.reply).toContain('16:40');
-    expect(result.reply).toContain('20:00');
+    expect(result.reply).not.toContain('16:40');
+    expect(result.reply).not.toContain('20:00');
     expect(result.reply).toContain('911');
+    expect(result.reply.length).toBeLessThan(260);
+  });
+});
+
+
+describe('Cancelación breve sin folio', () => {
+  const appt = {
+    id: 'appt-1', code: 'PM-TEST1', status: 'reserved',
+    starts_at: '2099-01-04T22:40:00.000Z', ends_at: '2099-01-04T23:20:00.000Z',
+    clinic_id: 'clinic-demo', doctor_id: 'doctor-demo', service_id: 'service-chequeo-completo',
+    patient_id: 'patient-1', messenger_psid: 'psid-12345',
+  };
+  it('quiero cancelar: ubica cita por PSID y confirma breve sin llamar IA', async () => {
+    const calls = mockDeepSeek([]);
+    const { db } = stubDb((sql) => sql.includes('p.messenger_psid = ?') ? { all: [appt] } : {});
+    const result = await runAssistant(
+      env({ DB: db, DEEPSEEK_API_KEY: 'clave-falsa', DEMO_MODE: 'false', APP_ENV: 'production' }),
+      { ...CTX, psid: 'psid-12345' },
+      'Quiero cancelar',
+    );
+    expect(calls).toHaveLength(0);
+    expect(result.reply).toMatch(/¿Cancelo tu cita/);
+    expect(result.reply).not.toMatch(/Papanicolaou|956 509 1964|reservar=1/);
+    expect(result.reply.length).toBeLessThan(180);
+  });
+  it('sí tras confirmación: cancela sin folio y responde breve', async () => {
+    const calls = mockDeepSeek([]);
+    const { db, calls: dbCalls } = stubDb((sql) => {
+      if (sql.includes('p.messenger_psid = ?')) return { all: [appt] };
+      if (sql.includes('FROM appointments a JOIN patients')) return { first: appt };
+      return {};
+    });
+    const result = await runAssistant(
+      env({ DB: db, DEEPSEEK_API_KEY: 'clave-falsa', DEMO_MODE: 'false', APP_ENV: 'production' }),
+      { ...CTX, psid: 'psid-12345' },
+      'Sí',
+      [{ role: 'assistant', content: 'Claro 😊 ¿Cancelo tu cita del lunes?' }],
+    );
+    expect(calls).toHaveLength(0);
+    expect(result.toolsUsed).toEqual(['cancel_appointment']);
+    expect(result.reply).toMatch(/quedó cancelada/);
+    expect(dbCalls.some((c) => c.sql === 'BATCH')).toBe(true);
   });
 });

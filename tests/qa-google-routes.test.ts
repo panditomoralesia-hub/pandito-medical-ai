@@ -125,6 +125,14 @@ class FakeD1 {
     if (sql.includes('FROM appointments')) {
       return this.appointments.find((a) => a.id === args[0]) ?? null;
     }
+    if (sql.includes('FROM patients')) {
+      return {
+        full_name: 'Ana María López García',
+        phone: '4771234567',
+        email: 'ana@example.com',
+        messenger_psid: 'psid-ana',
+      };
+    }
     if (sql.includes('FROM services')) return { name: 'Chequeo ginecológico completo' };
     throw new Error(`FakeD1.first sin soporte: ${sql}`);
   }
@@ -303,7 +311,8 @@ function mockGoogleFetch(opts: {
   refreshToken?: boolean;
   freeBusyStatus?: number;
   /** Scope reportado por el token endpoint (consent granular). */
-  tokenScope?: string;
+  /** null = omitir scope en la respuesta (OAuth: mismos pedidos). */
+  tokenScope?: string | null;
   /** Cuerpo freeBusy a devolver tal cual. */
   freeBusyBody?: unknown;
   /** Statuses sucesivos para llamadas de eventos (PATCH/POST/DELETE). */
@@ -347,9 +356,13 @@ function mockGoogleFetch(opts: {
                 opts.tokenRefreshSequence?.[tokenCalls - 1] ?? REFRESH_TOKEN,
             }),
         expires_in: 3600,
-        scope:
-          opts.tokenScope ??
-          'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.freebusy',
+        ...(opts.tokenScope === null
+          ? {}
+          : {
+              scope:
+                opts.tokenScope ??
+                'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.freebusy https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+            }),
       });
     }
     if (url.includes('oauth2.googleapis.com/revoke')) return json({});
@@ -495,6 +508,7 @@ async function makeWorld(envOverrides: Partial<Env> = {}) {
       ends_at: new Date(starts.getTime() + 40 * 60 * 1000).toISOString(),
       status: 'confirmed',
       google_event_id: null,
+      source: 'messenger',
       notes: 'Paciente Secreto no debe salir',
     });
   }
@@ -585,6 +599,7 @@ describe('GET /api/admin/google/status', () => {
     expect(body.scopes).toEqual([
       'https://www.googleapis.com/auth/calendar.events',
       'https://www.googleapis.com/auth/calendar.freebusy',
+      'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
     ]);
     expect(body.doctors).toHaveLength(3);
     expect(body.doctors[0]).toMatchObject({
@@ -767,7 +782,7 @@ describe('POST /api/admin/google/connect', () => {
     expect(url.origin + url.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
     expect(url.searchParams.get('redirect_uri')).toBe(`${HOST}/api/admin/google/callback`);
     expect(url.searchParams.get('scope')).toBe(
-      'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.freebusy',
+      'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.freebusy https://www.googleapis.com/auth/calendar.calendarlist.readonly',
     );
     expect(url.searchParams.get('access_type')).toBe('offline');
     const state = url.searchParams.get('state');
@@ -1431,6 +1446,24 @@ describe('cierre adaptador Google (scopes, resurrección, purga, freno sistémic
     expect(w.db.connections.size).toBe(0);
   });
 
+  it('scope omitido en token: se asumen los pedidos, incl. calendarlist', async () => {
+    const w = await makeWorld();
+    mockGoogleFetch({ tokenScope: null });
+    const connected = await connectGoogleCalendar(
+      w.env,
+      { tenantId: 'tenant-a', doctorId: 'doctor-1' },
+      'codigo-valido',
+    );
+    expect(connected.status).toBe('synced');
+    const scopes = JSON.parse(
+      String(w.db.connections.get('tenant-a:doctor-1')?.scopes),
+    ) as string[];
+    expect(scopes).toContain(
+      'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+    );
+    expect(scopes).toHaveLength(3);
+  });
+
   it('doctora desactivada entre connect y callback: doctor_not_found, cero intercambio', async () => {
     const w = await makeWorld();
     const calls = mockGoogleFetch();
@@ -1469,7 +1502,12 @@ describe('cierre adaptador Google (scopes, resurrección, purga, freno sistémic
     const eventCalls = calls.filter((c) => c.url.includes('/events'));
     expect(eventCalls.map((c) => c.method)).toEqual(['PATCH', 'POST', 'PATCH']);
     for (const call of eventCalls) {
-      expect(JSON.parse(call.body).status).toBe('confirmed');
+      const body = JSON.parse(call.body);
+      expect(body.status).toBe('confirmed');
+      expect(body.summary).toMatch(
+        /^\d{1,2}:\d{2} [ap]m Ana María López García \/Messenger\/ana@example\.com\/Paquete Promoción$/,
+      );
+      expect(body.description).toContain('Teléfono: 4771234567');
       expect(call.body).not.toContain('Paciente Secreto');
     }
     // Idempotencia: el google_event_id guardado es el del cuerpo.

@@ -1,7 +1,10 @@
 // QA Agente 8 — servicios prohibidos y botones muertos.
 // Prohibidos en esta entrega: WhatsApp como automatización (Cloud API,
 // webhook, canal de notificaciones, variables WHATSAPP_*), Calendly,
-// ManyChat, GoHighLevel, Make/Zapier/n8n como motor. EXCEPCIÓN autorizada
+// ManyChat, GoHighLevel, Make/n8n como motor. Zapier: SOLO puente
+// Messenger autorizado por Pandito el 2026-12-14 (ver
+// docs/CONECTAR-ZAPIER-MESSENGER.md); el motor sigue siendo propio.
+// EXCEPCIÓN autorizada
 // por Pandito (2026-12-07): teléfono/WhatsApp 956 509 1964 SOLO como
 // contacto visible humano (tel:/https://wa.me/19565091964; en
 // SiteEditor ese contacto es editable y whatsappUrl se sincroniza del
@@ -206,7 +209,7 @@ describe('QA servicios prohibidos', () => {
     ).toBe(false);
   });
 
-  it('sin Calendly / ManyChat / GoHighLevel / Make / Zapier / n8n funcionales', () => {
+  it('sin Calendly / ManyChat / GoHighLevel / Make / n8n funcionales (Zapier solo puente Messenger)', () => {
     // Make se busca por dominio/producto (make.com, hook.*.make.com,
     // Integromat): la palabra suelta "make" es inglés común y daría
     // falsos positivos. Superficies: código + dependencias + scripts +
@@ -219,7 +222,7 @@ describe('QA servicios prohibidos', () => {
         .map((p) => join(ROOT, p)).filter((p) => existsSync(p)),
     ];
     const hits = functionalHits(
-      /calendly|many[\s-]?chat|go[\s-]?high[\s-]?level|zapier|\bn8n\b|make\.com|integromat/i,
+      /calendly|many[\s-]?chat|go[\s-]?high[\s-]?level|\bn8n\b|make\.com|integromat/i,
       undefined,
       surfaces,
     );

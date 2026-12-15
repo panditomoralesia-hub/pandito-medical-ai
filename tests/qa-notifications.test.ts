@@ -370,9 +370,11 @@ describe('saneo de manage token', () => {
     // Sin reply_to desde clinics.email: el contacto no es reply_to hoy.
     expect(notifications).not.toContain('replyTo,');
     expect(notifications).not.toContain('const replyTo');
-    // Copy honesto: ningún default usa {{manage_url}} ni promete gestionar
-    // con el enlace genérico; deriva al enlace seguro más reciente
-    // y {{booking_url}} solo sirve para agendar otra cita.
+    // Copy honesto y ordenado (2026-12-15): ningún default usa
+    // {{manage_url}} ni promete gestionar con el enlace genérico;
+    // confirmación/recordatorio/cancelación/reagendado sin
+    // {{booking_url}} largo innecesario ni "(Mensaje demo)"; solo
+    // lista de espera conserva el enlace porque ahí es la acción.
     for (const [key, tpl] of Object.entries(DEFAULT_TEMPLATES)) {
       expect(tpl.subject, `${key}: subject con manage_url`).not.toContain('{{manage_url}}');
       expect(tpl.body, `${key}: body con manage_url`).not.toContain('{{manage_url}}');
@@ -380,17 +382,22 @@ describe('saneo de manage token', () => {
         'Gestiona tu cita aquí',
       );
     }
-    expect(DEFAULT_TEMPLATES.appointment_confirmation.body).toContain(
-      'tu enlace seguro más reciente',
-    );
-    expect(DEFAULT_TEMPLATES.appointment_confirmation.body).toContain(
-      'Para agendar otra cita: {{booking_url}}',
-    );
-    expect(DEFAULT_TEMPLATES.appointment_reminder.body).toContain(
-      'tu enlace seguro más reciente',
-    );
-    expect(DEFAULT_TEMPLATES.appointment_reminder.body).toContain(
-      'Para agendar otra cita: {{booking_url}}',
+    for (const key of [
+      'appointment_confirmation',
+      'appointment_reminder',
+      'appointment_cancelled',
+      'appointment_rescheduled',
+    ]) {
+      expect(DEFAULT_TEMPLATES[key].body, `${key}: sin link largo`).not.toContain(
+        '{{booking_url}}',
+      );
+      expect(DEFAULT_TEMPLATES[key].body, `${key}: sin demo`).not.toContain(
+        'Mensaje demo',
+      );
+      expect(DEFAULT_TEMPLATES[key].body, `${key}: líneas cortas`).toContain('\n📅');
+    }
+    expect(DEFAULT_TEMPLATES.waitlist_available.body).toContain(
+      '🔗 Agenda aquí:\n{{booking_url}}',
     );
 
     // Resend fail-closed (N-04): sin key, o con key pero sin remitente válido
@@ -778,7 +785,10 @@ describe('procesador: envío honesto y revalidación', () => {
     expect(body.text).toContain('Ana Ficha');
     expect(body.text).not.toContain('Ana Payload');
     expect(body.text).not.toContain('SECRETO');
-    expect(body.text).toContain('tenant=clinica-1');
+    // Sin link largo innecesario en la confirmación (2026-12-15).
+    expect(body.text).not.toContain('tenant=clinica-1');
+    expect(body.text).toContain('✅ ¡Listo, Ana Ficha!');
+    expect(body.text).toContain('🎟️ Folio:');
     expect(logs[0][9]).toBe('sent');
     expect(logs[0][11]).not.toBeNull();
     expect(finishes[0][0]).toBe('sent');
@@ -1448,9 +1458,10 @@ describe('QA enlace seguro / dedupe / demo cero envíos / plantilla cálida', ()
     for (const [key, tpl] of Object.entries(rendered)) {
       expect(tpl.subject.missing, `${key}: subject incompleto`).toEqual([]);
       expect(tpl.body.missing, `${key}: body incompleto`).toEqual([]);
-      expect(tpl.body.text, `${key}: saludo cálido`).toMatch(
-        /^Hola María Fernanda,/,
+      expect(tpl.body.text, `${key}: saludo cálido con emoji`).toMatch(
+        /María Fernanda/,
       );
+      expect(tpl.body.text, `${key}: ordenado en líneas`).toContain('\n');
       expect(tpl.body.text, `${key}: sin placeholders`).not.toMatch(/\{\{/);
       expect(tpl.body.text, `${key}: sin tono frío ni datos clínicos`).not.toMatch(
         /Estimada paciente|Gestiona tu cita aquí|diagnóstico|resultados|tratamiento/i,
@@ -1471,52 +1482,59 @@ describe('QA enlace seguro / dedupe / demo cero envíos / plantilla cálida', ()
     }
 
     expect(rendered.appointment_confirmation.subject.text).toBe(
-      '¡Listo! Tu cita quedó reservada · PM-ABC123',
+      '✅ Tu cita quedó reservada · PM-ABC123',
     );
     expect(rendered.appointment_confirmation.body.text).toBe(
-      'Hola María Fernanda, ¡qué gusto saludarte! Tu cita de Chequeo ' +
-        'ginecológico con Dra. Ejemplo quedó reservada para el miércoles 6 ' +
-        'de enero a las 4:40 p.m. en Consultorio Ejemplo. Tu folio es ' +
-        'PM-ABC123. Te esperamos con gusto. Si necesitas cancelar o ' +
-        'reagendar, usa tu enlace seguro más reciente; si no lo tienes a ' +
-        'la mano, no te preocupes: el consultorio te ayuda ' +
-        'con tu folio. Para agendar otra cita: ' +
-        'https://clinica.example/?reservar=1&tenant=clinica-1',
+      [
+        '✅ ¡Listo, María Fernanda!',
+        'Tu cita quedó reservada 😊',
+        '',
+        '🩺 Chequeo ginecológico',
+        '👩‍⚕️ Dra. Ejemplo',
+        '📅 miércoles 6 de enero',
+        '🕐 4:40 p.m.',
+        '📍 Consultorio Ejemplo',
+        '🎟️ Folio: PM-ABC123',
+        '',
+        '💬 ¿Necesitas cancelar o reagendar?',
+        'Escríbenos por Messenger y te ayudamos 😊',
+        '',
+        '¡Te esperamos! 🌸',
+      ].join('\n'),
     );
     expect(rendered.appointment_reminder.subject.text).toBe(
-      'Recordatorio amable de tu cita · PM-ABC123',
+      '⏰ Recordatorio de tu cita · PM-ABC123',
     );
     expect(rendered.appointment_reminder.body.text).toContain(
-      'esperamos que estés muy bien. Te recordamos con gusto tu cita de ' +
-        'Chequeo ginecológico con Dra. Ejemplo el miércoles 6 de enero',
+      '⏰ ¡Hola, María Fernanda!\nTe recordamos tu cita 😊',
     );
     expect(rendered.appointment_reminder.body.text).toContain(
-      'Si necesitas cancelar o reagendar',
-    );
-    expect(rendered.appointment_reminder.body.text).toContain(
-      'si no lo tienes a la mano, no te preocupes: el consultorio te ayuda con tu folio',
+      '💬 ¿Necesitas cancelar o reagendar?',
     );
     expect(rendered.appointment_rescheduled.subject.text).toBe(
-      'Tu cita tiene un nuevo horario · PM-ABC123',
+      '🔄 Tu cita cambió de horario · PM-ABC123',
     );
     expect(rendered.appointment_rescheduled.body.text).toContain(
-      'gracias por tu paciencia. Tu cita de Chequeo ginecológico con ' +
-        'Dra. Ejemplo ahora es el miércoles 6 de enero',
+      '🔄 ¡Hola, María Fernanda!\nTu cita tiene un nuevo horario 😊',
+    );
+    expect(rendered.appointment_cancelled.subject.text).toBe(
+      '❌ Tu cita fue cancelada · PM-ABC123',
     );
     expect(rendered.appointment_cancelled.body.text).toContain(
-      'lamentamos avisarte que tu cita del miércoles 6 de enero a las ' +
-        '4:40 p.m. en Consultorio Ejemplo (folio PM-ABC123) fue cancelada',
+      '❌ Hola, María Fernanda.\nTu cita fue cancelada.',
     );
     expect(rendered.appointment_cancelled.body.text).toContain(
-      'Esperamos verte pronto; cuando quieras, puedes agendar de nuevo aquí:',
+      '💬 Cuando quieras agendar otra,\nescríbenos por Messenger 😊',
     );
     expect(rendered.waitlist_available.subject.text).toBe(
-      'Se liberó un espacio — Consultorio Ejemplo',
+      '🌸 Se liberó un espacio — Consultorio Ejemplo',
     );
     expect(rendered.waitlist_available.body.text).toContain(
-      'se liberó un espacio para Chequeo ginecológico en Consultorio Ejemplo',
+      '🌸 ¡Hola, María Fernanda!\nSe liberó un espacio 😊',
     );
-    expect(rendered.waitlist_available.body.text).toContain('Si te conviene');
+    expect(rendered.waitlist_available.body.text).toContain(
+      '🔗 Agenda aquí:\nhttps://clinica.example/?reservar=1&tenant=clinica-1',
+    );
   });
 
   it('variables de correo: alias y contacto salen de la ficha actual, no del payload viejo', async () => {

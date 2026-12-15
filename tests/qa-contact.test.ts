@@ -270,8 +270,8 @@ describe('QA contacto: correo y teléfono confirmados en seed y settings', () =>
     expect(note).toMatch(/solo como contacto visible/);
     expect(note).toMatch(/automatización es solo por Messenger/);
     expect(note).toMatch(/sin WhatsApp Cloud API/);
-    // El correo sigue sin ser envío automático: Resend en modo prueba.
-    expect(note).toMatch(/modo prueba, sin clave ni dominio verificado de Resend/);
+    // El correo sigue sin ser envío automático: dominio Resend verificado, sin clave/remitente.
+    expect(note).toMatch(/dominio verificado pero aún sin clave ni remitente/);
     expect(note).toMatch(/no se promete confirmación ni recordatorio por correo/);
     const pending = site.pendingConfirmation as string[];
     expect(pending).not.toContain('teléfono');
@@ -303,7 +303,7 @@ describe('QA contacto: correo y teléfono confirmados en seed y settings', () =>
     expect(kb).toMatch(/automatización sigue solo por Messenger/);
     expect(kb).toMatch(/sin WhatsApp Cloud API/);
     expect(kb).toMatch(/no remitente automático/);
-    expect(kb).toMatch(/Resend en modo prueba sin clave ni dominio verificado/);
+    expect(kb).toMatch(/Resend con dominio verificado pero sin clave ni remitente/);
     expect(kb).not.toMatch(/Todavía no tengo confirmado un teléfono/);
     expectOnlyAuthorizedPhones('seed KB contacto', kb);
     // Reglas del asistente (ai-settings): correo y teléfono compartibles,
@@ -312,8 +312,8 @@ describe('QA contacto: correo y teléfono confirmados en seed y settings', () =>
     expect(seed).toMatch(
       /Teléfono\/WhatsApp confirmado y publicable de la Dra\. Blanca Carranza: 956 509 1964 \(tel:\+19565091964 · https:\/\/wa\.me\/19565091964\), solo como contacto visible/,
     );
-    expect(seed).toMatch(/NO inventes cédula profesional, formas de pago/);
-    expect(seed).not.toMatch(/NO inventes cédula profesional, teléfono/);
+    expect(seed).toMatch(/Cédula confirmada de la Dra\. Blanca Carranza Sánchez[^"]*Céd\. Prof\. 979408, Céd\. Esp\. 3273113, SSG 7413/);
+    expect(seed).toMatch(/NO inventes formas de pago/);
     expect(seed).toMatch(/Canal de automatización: solo Messenger/);
     expect(seed).toMatch(/Sin WhatsApp Cloud API ni canal de notificaciones por WhatsApp/);
     expect(seed).toMatch(/no es remitente de correos automáticos/);
@@ -837,7 +837,7 @@ describe('QA contacto: nunca como RESEND_FROM_EMAIL', () => {
     expect(replyHits, `reply_to retirado/no usado:\n${replyHits.join('\n')}`).toEqual([]);
   });
 
-  it('único Gmail en seed/settings/docs/código es el confirmado; el correo descartado no reaparece', () => {
+  it('únicos Gmail en seed/settings/docs/código: contacto confirmado y dueño; el correo descartado no reaparece', () => {
     const surfaces = repo.filter((f) => !f.rel.startsWith('docs/REVIEW'));
     // Username de la página descartada, partido para no reintroducir el dato.
     const discardedUsername = new RegExp('ginecointegral' + 'delamujer', 'i');
@@ -847,7 +847,8 @@ describe('QA contacto: nunca como RESEND_FROM_EMAIL', () => {
       expect(f.text, `${f.rel}: correo descartado de otra cuenta`).not.toMatch(/FOTOGRAFOOSCARMORALES/i);
       expect(f.text, `${f.rel}: username de la página descartada`).not.toMatch(discardedUsername);
     }
-    expect([...gmails]).toEqual([CONTACT_EMAIL]);
+    // Contacto de la clínica + correo del dueño (setup superadmin/docs Meta).
+    expect([...gmails].sort()).toEqual([CONTACT_EMAIL, 'panditomoralesia@gmail.com'].sort());
     // Donde los docs advierten de la otra página, el username va redactado.
     expect(readme).toContain('@[username de otra página, descartado]');
     expect(phasesDoc).toContain('@[username de otra página, descartado]');

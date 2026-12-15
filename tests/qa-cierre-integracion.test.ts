@@ -29,7 +29,7 @@
 //    sin llamada en vivo): DeepSeek con saldo sin clave y Resend sin
 //    clave/dominio se reportan not_configured con el motivo exacto del
 //    servidor (correo de contacto nunca remitente ni reply_to,
-//    funcional), Google primary fijo no conectado, foto
+//    funcional), Google multi-calendario no conectado, foto
 //    tombstone/noindex, mark-read POST existente sin uso front,
 //    teléfono solo contacto, automatización solo Messenger y
 //    chequeo/horario del seed e index sin vigencia.
@@ -112,6 +112,7 @@ function backendRoutes(): Set<string> {
     '/api/admin/google googleRouter',
     '/api/admin adminRouter',
     '/api/webhooks webhooksRouter',
+    '/ legalRouter',
   ]);
   const firstRoute = index.indexOf('app.route(');
   for (const csrf of ["app.use('/api/auth/*'", "app.use('/api/admin/*'"]) {
@@ -179,7 +180,7 @@ function frontCalls(): FrontCall[] {
       calls.push({ method, path, where: `${rel(f)}:${lineOf(text, m.index!)}` });
     }
     // googlePath('status'|'connect'|'sync'|'disconnect') con su apiXxx.
-    for (const m of text.matchAll(/api(Get|Post|Put|Patch|Delete)\b[^;]{0,200}?googlePath\('([a-z-]+)'\)/g)) {
+    for (const m of text.matchAll(/api(Get|Post|Put|Patch|Delete)\b(?:(?!api(?:Get|Post|Put|Patch|Delete)\b)[\s\S]){0,300}?googlePath\('([a-z-]+)'\)/g)) {
       calls.push({
         method: methodOf(m[1]),
         path: `/api/admin/google/${m[2]}`,
@@ -195,11 +196,12 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
   const front = frontCalls();
 
   it('hay rutas y llamadas que cruzar (sin falsos verdes por vacío)', () => {
-    // Contrato cerrado 2026-12-07: 62 rutas método+path exactas
-    // (44 admin + 3 auth + 5 google + 7 public + 2 webhooks + health).
+    // Contrato cerrado 2026-12-07, +1 puente Zapier, +2 multi-calendario
+    // y +2 setup admin 2026-12-14: 67 rutas método+path exactas
+    // (44 admin + 5 auth + 7 google + 7 public + 3 webhooks + health).
     // Una ruta nueva o borrada debe actualizar este conteo a propósito,
     // no colarse con un umbral flojo.
-    expect(backend.size).toBe(62);
+    expect(backend.size).toBe(67);
     expect(front.length).toBeGreaterThan(40);
   });
 
@@ -216,6 +218,12 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
       // Webhook Messenger: lo llama Meta, no la SPA.
       'GET /api/webhooks/messenger',
       'POST /api/webhooks/messenger',
+      // Puente Zapier: lo llama el Zap entrante, no la SPA.
+      'POST /api/webhooks/zapier/messenger',
+      // Setup único del primer superadmin: página/formulario servidos por
+      // el Worker, no fetch de la SPA; inerte sin secreto o con usuario real.
+      'GET /api/auth/setup-admin',
+      'POST /api/auth/setup-admin',
       // Callback OAuth: vuelta de Google por redirect, no fetch.
       'GET /api/admin/google/callback',
       // mark-read: gesto explícito alternativo; la UI ya limpia el
@@ -697,12 +705,12 @@ describe('QA cierre: DeepSeek/Resend/Google/correo/mark-read/teléfono/foto', ()
     expect(admin).toContain("'Sin RESEND_API_KEY cargada ni dominio propio verificado.");
     expect(admin).toMatch(/los correos quedan en cola de prueba sin envío real/);
     expect(admin).not.toContain("status: 'connected'");
-    // Seed: integraciones not_configured, Resend sin clave ni dominio.
+    // Seed: Resend not_configured, dominio verificado pero sin clave.
     const s = seed();
     expect(s).toMatch(/'int-demo-deepseek', 'tenant-demo', 'deepseek', 'not_configured'/);
     expect(s).toMatch(/'int-demo-resend', 'tenant-demo', 'resend', 'not_configured'/);
     expect(s).toContain('"apiKeyConfigured": false');
-    expect(s).toContain('"domainVerified": false');
+    expect(s).toContain('"domainVerified": true');
   });
 
   it('correo de contacto nunca remitente ni reply_to (funcional, sin red)', async () => {
@@ -749,18 +757,21 @@ describe('QA cierre: DeepSeek/Resend/Google/correo/mark-read/teléfono/foto', ()
     }
   });
 
-  it('Google primary fijo y no conectado: espejo opcional, plataforma manda', () => {
+  it('Google multi-calendario conectado en prueba controlada: bloquean ambos, plataforma manda', () => {
     const s = seed();
-    expect(s).toMatch(/'int-demo-google', 'tenant-demo', 'google_calendar', 'disconnected'/);
-    expect(s).toContain('"googleMirrorConnected": false');
-    expect(s).toContain('"availabilityDemo": true');
+    expect(s).toMatch(/'int-demo-google', 'tenant-demo', 'google_calendar', 'connected'/);
+    expect(s).toContain('"googleMirrorConnected": true');
+    expect(s).toContain('"availabilityDemo": false');
+    expect(s).toContain('Google Calendar de la doctora ya está conectado');
+    expect(s).toContain('prueba controlada solo con Pandito');
     expect(s, 'El seed no crea conexión Google real').not.toMatch(/INSERT(?: OR IGNORE)? INTO google_calendar_connections/);
     expect(system()).toMatch(/Google Calendar \(espejo opcional\)/);
     expect(system()).toMatch(/está desconectado: la plataforma es la fuente de verdad/);
-    // v1 = primary fijo en adaptador y rutas; el cliente no elige calendario.
-    expect(read('worker/integrations/google-calendar.ts')).toContain("calendarId: 'primary'");
-    expect(read('worker/routes/google.ts')).toContain("calendarId: 'primary'");
-    expect(read('worker/routes/google.ts')).not.toMatch(/\b(?:body|b|input)\.calendarId\b/);
+    // Sin selección guardada manda primary; la selección multi-calendario
+    // se valida en servidor contra la cuenta real (GET/POST /calendars).
+    expect(read('worker/integrations/google-calendar.ts')).toContain("'primary'");
+    expect(read('worker/routes/google.ts')).toMatch(/googleRouter\.get\('\/calendars', requireAuth, tenantScope/);
+    expect(read('worker/routes/google.ts')).toMatch(/googleRouter\.post\('\/calendars', requireAuth, tenantScope/);
   });
 
   it('mark-read: POST existente documentado, front abre el hilo y no lo llama', () => {
@@ -801,10 +812,15 @@ describe('QA cierre: DeepSeek/Resend/Google/correo/mark-read/teléfono/foto', ()
       .map((m) => m[1]);
     expect(checks.length).toBeGreaterThan(0);
     for (const c of checks) expect(c).toBe("'email','messenger','both'");
-    // Único webhook: Messenger. Seed: WhatsApp apagado sin automatización.
+    // Webhooks: Messenger directo (legado) + puente Zapier autorizado
+    // 2026-12-14, ambos Messenger. Seed: WhatsApp apagado sin automatización.
     const webhookPaths = [...read('worker/routes/webhooks.ts').matchAll(/webhooksRouter\.(get|post)\(\s*'([^']+)'/g)]
       .map((m) => `${m[1].toUpperCase()} ${m[2]}`);
-    expect(webhookPaths.sort()).toEqual(['GET /messenger', 'POST /messenger']);
+    expect(webhookPaths.sort()).toEqual([
+      'GET /messenger',
+      'POST /messenger',
+      'POST /zapier/messenger',
+    ]);
     expect(seed()).toContain('"whatsapp": {"enabled": false, "automation": false');
   });
 

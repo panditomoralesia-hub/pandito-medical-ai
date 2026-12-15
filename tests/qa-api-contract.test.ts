@@ -87,6 +87,9 @@ const EXPECTED_WORKER_ROUTES = [
   'POST /api/auth/login',
   'POST /api/auth/logout',
   'GET /api/auth/me',
+  // Setup único del primer superadmin (inerte sin secreto/usuario real)
+  'GET /api/auth/setup-admin',
+  'POST /api/auth/setup-admin',
   // Admin
   'GET /api/admin/dashboard',
   'GET /api/admin/meta',
@@ -134,13 +137,16 @@ const EXPECTED_WORKER_ROUTES = [
   'DELETE /api/admin/knowledge-base/:id',
   // Google Calendar (espejo opcional)
   'GET /api/admin/google/status',
+  'GET /api/admin/google/calendars',
+  'POST /api/admin/google/calendars',
   'POST /api/admin/google/connect',
   'GET /api/admin/google/callback',
   'POST /api/admin/google/disconnect',
   'POST /api/admin/google/sync',
-  // Webhook: solo Messenger
+  // Webhooks: Messenger directo + puente Zapier autorizado 2026-12-14
   'GET /api/webhooks/messenger',
   'POST /api/webhooks/messenger',
+  'POST /api/webhooks/zapier/messenger',
 ].sort();
 
 /* ------------------------------------------------------------------ */
@@ -163,7 +169,7 @@ function frontCalls(): { calls: string[]; raw: number; parsed: number } {
   let parsed = 0;
   // apiGet<T>('/api/…'), apiPost(`…${encodeURIComponent(id)}/…`),
   // apiGet(googlePath('status')) — el genérico va en una sola línea.
-  const callRe = /\bapi(Get|Post|Put|Patch|Delete)(?:<[^\n]{0,300}?>)?\s*\(\s*(?:(['"`])(\/api\/[^'"`\n]*)\2|googlePath\(\s*'([a-z-]+)'\s*\))/g;
+  const callRe = /\bapi(Get|Post|Put|Patch|Delete)(?:<[^\n]{0,300}?>)?\s*\(\s*(?:(['"`])(\/api\/[^'"`\n]*)\2|googlePath\(\s*'([a-z-]+)'\s*\)|`\$\{googlePath\(\s*'([a-z-]+)'\s*\)\}[^`]*`)/g;
   const rawRe = /\bapi(?:Get|Post|Put|Patch|Delete)(?:<[^\n]{0,300}?>)?\s*\(/g;
   for (const rel of walkSrc('src')) {
     const src = read(rel);
@@ -171,7 +177,7 @@ function frontCalls(): { calls: string[]; raw: number; parsed: number } {
     for (const m of src.matchAll(callRe)) {
       parsed += 1;
       const method = m[1].toUpperCase();
-      let path = m[4] ? `/api/admin/google/${m[4]}` : m[3];
+      let path = m[4] || m[5] ? `/api/admin/google/${m[4] ?? m[5]}` : m[3];
       // ${qs({...})} / ${qs} siempre es sufijo de query;
       // ${encodeURIComponent(x)} es un parámetro de ruta.
       path = path
@@ -190,9 +196,10 @@ function frontCalls(): { calls: string[]; raw: number; parsed: number } {
 
 describe('QA contrato front↔worker (método HTTP + ruta)', () => {
   it('el worker declara exactamente las rutas del contrato, con su método', () => {
-    // Set exacto de 62 rutas método+ruta (cierre 2026-12-07):
-    // 44 admin + 7 pública + 5 google + 3 auth + 2 webhooks + health.
-    expect(EXPECTED_WORKER_ROUTES).toHaveLength(62);
+    // Set exacto de 67 rutas método+ruta (cierre 2026-12-07 + puente
+    // Zapier, multi-calendario y setup admin 2026-12-14): 44 admin +
+    // 7 pública + 7 google + 5 auth + 3 webhooks + health.
+    expect(EXPECTED_WORKER_ROUTES).toHaveLength(67);
     const bucket = (route: string) => {
       const path = route.split(' ')[1];
       if (path === '/api/health') return 'health';
@@ -204,7 +211,7 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       return acc;
     }, {});
     expect(counts).toEqual({
-      admin: 44, public: 7, google: 5, auth: 3, webhooks: 2, health: 1,
+      admin: 44, public: 7, google: 7, auth: 5, webhooks: 3, health: 1,
     });
     expect(workerRoutes()).toEqual(EXPECTED_WORKER_ROUTES);
   });
@@ -239,6 +246,9 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       'GET /api/admin/google/callback', // vuelta top-level de Google, no fetch
       'GET /api/webhooks/messenger', // verificación de Meta
       'POST /api/webhooks/messenger', // eventos de Meta
+      'POST /api/webhooks/zapier/messenger', // Zap entrante
+      'GET /api/auth/setup-admin', // página setup único, no fetch de la SPA
+      'POST /api/auth/setup-admin', // formulario setup único, no fetch de la SPA
       // mark-read es el gesto explícito alternativo; la UI limpia el badge
       // abriendo el hilo (GET …/messages, que el servidor marca leído) y
       // no llama ambos para no restar dos veces el unread observado. La

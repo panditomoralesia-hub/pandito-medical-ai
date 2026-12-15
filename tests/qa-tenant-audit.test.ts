@@ -520,11 +520,12 @@ describe('QA tenant-audit: clasificación de autorización de cada ruta', () => 
       .toBeLessThan(adminSrc.indexOf("adminRouter.get('/dashboard'"));
   });
 
-  it('google (5), pública (7) y auth (3) coinciden con el contrato', () => {
+  it('google (7), pública (7) y auth (5) coinciden con el contrato', () => {
     const google = routeRegs('worker/routes/google.ts', 'googleRouter')
       .map((r) => `${r.method} ${r.path} ${/requireAuth, tenantScope/.test(r.mw) ? 'auth+tenant' : 'propio'}`);
     expect(google.sort()).toEqual([
       'GET /callback propio', // check de sesión propio + state HMAC (contrato)
+      'GET /calendars auth+tenant', 'POST /calendars auth+tenant',
       'GET /status auth+tenant', 'POST /connect auth+tenant',
       'POST /disconnect auth+tenant', 'POST /sync auth+tenant',
     ].sort());
@@ -537,7 +538,7 @@ describe('QA tenant-audit: clasificación de autorización de cada ruta', () => 
     ].sort());
     const auth = routeRegs('worker/routes/auth.ts', 'authRouter')
       .map((r) => `${r.method} ${r.path}`).sort();
-    expect(auth).toEqual(['GET /me', 'POST /login', 'POST /logout'].sort());
+    expect(auth).toEqual(['GET /me', 'GET /setup-admin', 'POST /login', 'POST /logout', 'POST /setup-admin'].sort());
   });
 });
 
