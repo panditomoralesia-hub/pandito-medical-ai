@@ -1380,7 +1380,7 @@ describe('Validador de salida: teléfono, WhatsApp, horario/precio en palabra, c
     expect(privacy).toContain('miércoles 16 de diciembre a las 7:20 p.m.');
     expect(privacy).not.toMatch(/nombre completo|teléfono|correo|RED MEDICA|recurrente o/);
 
-    // Si DeepSeek falla en ese turno, el fallback tampoco reinicia.
+    // Cobertura clara se resuelve determinista sin depender de DeepSeek.
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => new Response('error', { status: 500 })),
@@ -1395,7 +1395,7 @@ describe('Validador de salida: teléfono, WhatsApp, horario/precio en palabra, c
       'Particular',
       history,
     );
-    expect(result.status).toBe('fallback');
+    expect(result.status).toBe('ok');
     expect(result.reply).toContain('¿Es paciente recurrente o es su primera vez?');
     expect(result.reply).not.toMatch(/Hola|Soy Inés|\$1,200|reservar=1|911|Puedes|llama/);
 

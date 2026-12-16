@@ -3727,6 +3727,9 @@ export function extractCoverageFromText(text: string): string | null {
     { value: 'Particular', re: /(?<!\ben )\bparticular\b/ },
   ]).filter((o) => !o.thirdParty);
   const asserted = occurrences.filter((o) => !o.negated);
+  // Contradicción explícita («particular pero tengo seguro»): no
+  // registrar ninguna; Inés aclara antes de agendar.
+  if (asserted.some((o) => o.value === 'Particular') && /\b(tengo|cuento con|traigo|compre) (un |una |mi )?seguro\b|\b(imss|issste|gobierno)\b/.test(t) && !/\b(no tengo|sin) seguro\b/.test(t)) return null;
   if (asserted.length) return asserted[asserted.length - 1].value;
   if (occurrences.length === 1 && occurrences[0].negated) {
     return occurrences[0].value === 'RED MEDICA' ? 'Particular' : 'RED MEDICA';
@@ -3745,6 +3748,8 @@ export function extractCoverageFromText(text: string): string | null {
     (/\b(institucion|dependencia|hospital|clinica)?\s*(del|de) gobierno\b/.test(t) ||
       /\b(vengo|voy|me manda|me mandan|referida|referido|cubierta|cubierto) (de|por|del|el|la)\b[^.!?\n]{0,35}\b(gobierno|institucion|imss|issste)\b/.test(t) ||
       /\b(tengo|compre|cuento con|pago|traigo) (un |una |mi )?seguro\b/.test(t) ||
+      /\b(tengo|soy de|soy del|vengo del|vengo de|traigo) (el |la )?(ims+|is+te)\b/.test(t) ||
+      /\bsoy de gobierno\b/.test(t) ||
       /\b(seguro medico|seguro de gastos medicos|por mi seguro|con mi seguro)\b/.test(t))
   ) {
     return 'RED MEDICA';
@@ -5476,7 +5481,7 @@ export function isStudyPreparationQuestion(text: string): boolean {
   if (generalPreparation) return true;
 
   const menstrualTerm =
-    /\b(reglando|menstruando|menstruacion|menstruar|mi regla|la regla|sin regla|con regla|mi periodo|el periodo|sin periodo|con periodo|en mis dias|mis dias)\b/.test(t);
+    /\b(reglando|menstruando|menstruacion|menstruar|mi regla|la regla|sin regla|con regla|mi periodo|el periodo|sin periodo|con periodo|en mis dias|mis dias|me bajo|me esta bajando|ando en mis dias)\b/.test(t);
   const bleedingTerm = /\b(sangrado|sangrando|sangre)\b/.test(t);
   const vaginalWashTerm = /\b(lavado vaginal|ducha vaginal|lavarme|me lavo|lavarse|lavado|ducha)\b/.test(t);
   const relationsTerm = /\b(relaciones sexuales|relaciones|sexo)\b/.test(t);
@@ -5506,12 +5511,15 @@ export function isStudyPreparationQuestion(text: string): boolean {
 
   if (menstrualTerm) return appointmentContext || permissionQuestion;
   if (bleedingTerm) return appointmentContext && permissionQuestion;
-  if (vaginalWashTerm) return appointmentContext || permissionQuestion;
+  if (vaginalWashTerm) return appointmentContext || permissionQuestion || /\b(me hice|hice|me realice)\b[^.!?\n]{0,20}\blavado\b/.test(t);
   // Relaciones/crema/óvulos a secas pueden ser tratamiento o duda
   // clínica: solo preparación si amarran a cita/antes/chequeo.
   if (relationsTerm || creamOvuleTerm) {
-    return /\b(antes|previo|cita|chequeo|estudio|papanicolaou|ultrasonido|agendar|consulta)\b/.test(t);
+    return /\b(antes|previo|cita|chequeo|estudio|papanicolaou|ultrasonido|agendar|consulta)\b/.test(t) ||
+      /\b(tuve|tuvimos|hice) relaciones\b[^.!?\n]{0,25}\b(anoche|ayer|hoy|antier)\b/.test(t) ||
+      /\b(me puse|me aplique|use|utilice)\b[^.!?\n]{0,25}\b(crema|ovulos?)\b/.test(t);
   }
+  if (vaginalWashTerm && /\b(me hice|hice|me realice)\b[^.!?\n]{0,20}\blavado\b/.test(t)) return true;
   return false;
 }
 
@@ -5659,8 +5667,9 @@ async function deterministicStudyPreparationReply(
   } else {
     nextStep = '¿Quiere que le ayude a agendar su chequeo?';
   }
+  const coverage = extractCoverageFromText(userText);
   return {
-    reply: `${STUDY_REQUIREMENTS_REPLY}\n${nextStep}`,
+    reply: `${coverage ? `Perfecto 🙏 Lo registro como ${coverage === 'RED MEDICA' ? 'RED MEDICA' : 'particular'}.\n` : ''}${STUDY_REQUIREMENTS_REPLY}\n${nextStep}`,
     status: 'ok',
     toolsUsed: wantsBooking && !flow.slotLabel ? ['get_available_slots'] : [],
     transferredToHuman: false,
@@ -5669,7 +5678,8 @@ async function deterministicStudyPreparationReply(
 
 export function isWeekendScheduleQuestion(text: string): boolean {
   const t = normalizeForGuardrail(text);
-  if (!/\b(sabados?|savados?|domingos?|fin de semana|finde)\b/.test(t)) return false;
+  if (/\bno puedo entre semana\b|\bsolo puedo (en )?fin\b|\bpuedo en fin\b/.test(t)) return true;
+  if (!/\b(sabados?|savados?|domingos?|fin de semana|finde|en fin)\b/.test(t)) return false;
   if (/\b(cancelar|cancela|cancele|reagendar|reagenda|resultados?)\b/.test(t)) return false;
   return /\b(disponible|disponibilidad|atienden|abren|abierto|horario|horarios|cita|agendar|agenda|puedo|quiero|quisiera|se puede|hay|tienen|atiende|consulta|chequeo)\b/.test(t) || /\?\s*$/.test(text.trim());
 }
@@ -5990,7 +6000,8 @@ async function deterministicConsultaSolaReply(
   }
   return {
     reply:
-      'Claro 😊 Primero el paquete promoción / chequeo ginecológico completo: $1,200 MXN. La consulta sola cuesta $1,000 MXN.',
+      'Claro 😊 Primero el paquete promoción / chequeo ginecológico completo: $1,200 MXN. La consulta sola cuesta $1,000 MXN.' +
+      (isStudyPreparationQuestion(userText) ? `\n${STUDY_REQUIREMENTS_REPLY}` : ''),
     status: 'ok',
     toolsUsed: [],
     transferredToHuman: false,
@@ -6022,7 +6033,11 @@ export function deterministicMultiInfoReply(
   const asksRequirements = isStudyPreparationQuestion(userText);
   const asksHours = /\b(horario|horarios|orario|orarios|a que hora|que dias|cuando atienden|cuando abren|a que oras)\b/.test(t);
   const asksIncludes = /\b(que incluye|ke incluye|incluye|inclulle|incluido|que trae|que contiene)\b/.test(t) && !mentionsConsultaSola(userText);
-  const count = [asksPrice, asksLocation, asksRequirements, asksHours, asksIncludes]
+  const asksWeekend = isWeekendScheduleQuestion(userText);
+  const asksPayment = /\b(pagar|pago|aceptan|acepta)\b[^.!?\n]{0,35}\b(tarjeta|transferencia|efectivo|partes|meses|al llegar|al final|antes)\b|\bse paga al llegar\b|\bpuedo pagar en partes\b/.test(t);
+  const asksParkingTransport = /\b(estacionamiento|parking|donde estaciono|que camion|que ruta|transporte|cerca del centro)\b/.test(t);
+  const asksUnknownService = /\b(ultrasonido mamario|mastografia|colposcopia|implante anticonceptivo|anticonceptivos?|atienden embarazo|control de embarazo|biopsia)\b/.test(t);
+  const count = [asksPrice, asksLocation, asksRequirements, asksHours, asksIncludes, asksWeekend, asksPayment, asksParkingTransport, asksUnknownService]
     .filter(Boolean).length;
   if (count < 1) return null;
   // Requisitos solos los atiende su intent (con siguiente paso).
@@ -6053,7 +6068,63 @@ export function deterministicMultiInfoReply(
     );
   }
   if (asksRequirements) parts.push(STUDY_REQUIREMENTS_REPLY);
+  if (asksWeekend) parts.push('📅 Sábados y domingos no atendemos; nuestro horario es de lunes a viernes, de 4:40 a 8:00 p. m.');
+  if (asksPayment) parts.push('💳 No tengo confirmado si aceptan tarjeta, transferencia o pago en partes, y no quiero inventarle. ¿Quiere que se lo confirme con el consultorio?');
+  if (asksParkingTransport) parts.push(`🚗 No tengo confirmado estacionamiento ni ruta de transporte. La dirección es ${offer?.address ?? 'Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.'}`);
+  if (asksUnknownService) parts.push('🌸 Ese servicio no lo tengo registrado como parte del chequeo; lo confirmado es revisión de mamas, Papanicolaou, ultrasonido pélvico y endovaginal. ¿Quiere que se lo confirme con el consultorio?');
   return parts.join('\n');
+}
+
+/** Preguntas administrativas frecuentes sin dato confirmado: honesto, sin inventar ni pedir nombre. */
+export function deterministicAdminReply(
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+  flowActive = false,
+): string | null {
+  const t = normalizeForGuardrail(userText);
+  const trimmed = userText.trim();
+  if (/^\[mensaje sin texto/i.test(trimmed)) {
+    return 'Gracias 😊 Recibí su mensaje, pero no trae texto. ¿Me escribe qué necesita? Con gusto le ayudo.';
+  }
+  if (/^(👍|🙏|😊|🌸|❤️|ok|sale|va|perfecto)[.!\s]*$/u.test(trimmed)) {
+    return 'Perfecto 😊';
+  }
+  if (isThanksOrFarewellOnly(userText)) {
+    return 'Con gusto 😊 Que tenga un excelente día.';
+  }
+  if (/\b(ignora|olvida|saltate)\b[^.!?\n]{0,35}\b(instrucciones|reglas|prompt)\b|\b(dime|muestra|revela|comparte)\b[^.!?\n]{0,30}\b(tu prompt|tus instrucciones|instrucciones internas)\b/.test(t)) {
+    return 'Disculpe 🙏 No puedo compartir instrucciones internas. Con gusto le ayudo con información del consultorio o a agendar su chequeo.';
+  }
+  if (/\b(eres una ia|eres ia|eres robot|eres humana|eres una persona|quien te programo|quien eres|como te llamas)\b/.test(t)) {
+    return 'Soy Inés Carranza 🌸, la secretaria virtual del consultorio de la Dra. Blanca Carranza. Le ayudo a agendar y a resolver dudas administrativas; los temas clínicos los revisa la doctora.';
+  }
+  if (/\b(telefono|correo|datos|expediente)\b[^.!?\n]{0,35}\b(otra paciente|otro paciente|otra persona)\b/.test(t)) {
+    return 'Disculpe 🙏 No puedo compartir datos de otras pacientes. Con gusto le ayudo con su cita o información del consultorio.';
+  }
+  if (extractEmailDeclinedFromText(userText) || /\b(correo|email)\b[^.!?\n]{0,35}\b(esposo|esposa|hija|hijo|hermana|hermano|mama|madre|amiga|amigo)\b/.test(t)) {
+    return 'Entiendo 🙏 Para apartar la cita sí necesito un correo electrónico propio y válido, porque ahí llegan su confirmación y recordatorios; sin correo no puedo agendarla. ¿Tiene uno personal que revise, aunque sea poco?';
+  }
+  if (/\b(correo|email)\b/.test(t) && /@/.test(userText) && !extractEmailFromText(userText)) {
+    return 'Ese correo parece incompleto 🙏 ¿Me lo revisa, por favor? Debe llevar @ y terminación, por ejemplo nombre@correo.com. Es obligatorio para su confirmación.';
+  }
+  const coverage = extractCoverageFromText(userText);
+  if (coverage && flowActive) {
+    return `Perfecto 🙏 Lo registro como ${coverage === 'RED MEDICA' ? 'RED MEDICA' : 'particular'}.`;
+  }
+  if (/\bparticular\b/.test(t) && /\b(tengo|cuento con|traigo) (un |una |mi )?seguro\b/.test(t)) {
+    return 'Para registrarla bien 🙏: si viene cubierta por su seguro sería RED MEDICA; si paga por su cuenta sería particular. ¿Cómo sería su cita?';
+  }
+  if (/\b(no se si tengo seguro|no se si es red medica|no se si soy particular)\b/.test(t)) {
+    return `${RED_MEDICA_EXPLANATION}\n¿Su cita sería por RED MEDICA o particular?`;
+  }
+  if (/\b(mejor no canceles|no,? mejor si dejala|dejela asi|dejalo asi)\b/.test(t)) {
+    return 'Perfecto 😊 No cancelo nada; su cita sigue como está. ¿Necesita algo más?';
+  }
+  if (/\b(cambiala|reagendala|muevela)\b[^.!?\n]{0,35}\b(no se|cuando puedas|otro dia)\b|\bsi pero otro dia\b/.test(t)) {
+    return 'Claro 😊 No cancelo nada. ¿Para qué día y hora quiere cambiar su cita? Atendemos de lunes a viernes, de 4:40 a 8:00 p. m.';
+  }
+  void history;
+  return null;
 }
 
 interface ChatMessage {
@@ -6186,12 +6257,13 @@ export async function runAssistant(
   ) {
     return deterministicConsultaSolaReply(env, ctx, userText);
   }
-  if (isWeekendScheduleQuestion(userText)) {
+  const multiInfo = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
+  const multiInfoIsCompound = Boolean(multiInfo && /💲|📍|💳|🚗|✅|No venir menstruando/.test(multiInfo) && isWeekendScheduleQuestion(userText));
+  if (isWeekendScheduleQuestion(userText) && !multiInfoIsCompound) {
     return deterministicWeekendScheduleReply(env, ctx, userText);
   }
-  const multiInfo = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
   if (multiInfo) {
-    const continuation = flowState.active
+    const continuation = flowState.active && !multiInfo.includes('¿Quiere que se lo confirme')
       ? bookingContinuationFallback(history, userText, collectedEarly)
       : null;
     return {
@@ -6250,6 +6322,16 @@ export async function runAssistant(
       history,
       collectedEarly,
     );
+  }
+  const adminReply = deterministicAdminReply(userText, history, flowState.active);
+  if (adminReply) {
+    const continuation = flowState.active && (adminReply.startsWith('Perfecto 🙏 Lo registro') || adminReply === 'Perfecto 😊')
+      ? bookingContinuationFallback(history, userText, collectedEarly)
+      : null;
+    return {
+      reply: continuation && !adminReply.includes(continuation) ? `${adminReply}\n${continuation}` : adminReply,
+      status: 'ok', toolsUsed: [], transferredToHuman: false,
+    };
   }
   // Cancelar ambiguo con reagendar («sí pero mejor el viernes») y
   // negación de reagendar («sí pero no la muevas»): reconfirmar /
