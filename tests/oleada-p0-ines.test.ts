@@ -250,7 +250,7 @@ describe('5 resultados / clínico duro', () => {
 });
 
 describe('6 adjunto + texto agendar', () => {
-  it('acuse+cola sin pausar, no fallback comercial', async () => {
+  it('flyer/publicación no es archivo clínico: acuse neutro sin cola', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     const { env, calls } = fakeEnv();
@@ -258,11 +258,11 @@ describe('6 adjunto + texto agendar', () => {
       env, { ...ctx, hasAttachment: true }, 'quiero agendar una cita',
     );
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(result.needsHumanQueue).toBe(true);
+    expect(result.needsHumanQueue).not.toBe(true);
     expect(result.transferredToHuman).not.toBe(true);
-    expect(result.reply).toMatch(/archivo|registrado/i);
-    expect(result.reply).not.toMatch(/puede agendar aquí|precio permanente/i);
-    expect(calls.some((c) => /status\s*=\s*'pending'/.test(c.sql) && !/ai_paused\s*=\s*1/.test(c.sql))).toBe(true);
+    expect(result.reply).toMatch(/recibí su mensaje/i);
+    expect(result.reply).not.toMatch(/archivo|interpretarlo|revisión del equipo/i);
+    expect(calls.some((c) => /status\s*=\s*'pending'/.test(c.sql))).toBe(false);
   });
 });
 

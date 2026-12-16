@@ -3383,6 +3383,14 @@ const NAME_BANNED = new Set([
   'sabado', 'domingo', 'semana', 'mes', 'requisitos', 'resultados',
   'estudio', 'biopsia', 'vph', 'nic', 'persona', 'humano', 'robot',
   'queja', 'gracias', 'hasta', 'luego', 'adios', 'eso', 'todo',
+  // Preguntas/frases comunes y contexto publicación: nunca nombre
+  // («Alguna recomendación», «¿alguna promoción?», flyer/anuncio).
+  'alguna', 'algun', 'alguno', 'recomendacion', 'recomienda',
+  'recomiendas', 'promocion', 'publicacion', 'flyer', 'anuncio',
+  'foto', 'imagen', 'archivo', 'antes', 'despues', 'para', 'porque',
+  'pero', 'como', 'cuando', 'donde', 'cual', 'quien', 'puedes',
+  'podrias', 'quiero', 'necesito', 'tienen', 'hay', 'viene', 'voy',
+  'ir', 'hacer', 'hacen', 'sirve', 'incluye', 'ofrecen', 'dan',
 ]);
 
 function cleanFullName(raw: string): string | null {
@@ -3439,6 +3447,14 @@ function cleanFullName(raw: string): string | null {
 export function extractFullNameFromText(text: string): string | null {
   // «¿Puedo ir reglando?» es preparación, nunca nombre de la paciente.
   if (isStudyPreparationQuestion(text)) return null;
+  // Una pregunta sin disparador explícito de nombre nunca es identidad
+  // («¿Alguna recomendación?» se guardó como nombre falso 2026-12-15).
+  if (
+    /[?¿]/.test(text) &&
+    !/\b(me llamo|mi nombre(?: completo)? es|nombre completo\s*[:\-]|nombre\s*[:\-])\b/i.test(text)
+  ) {
+    return null;
+  }
   const withoutEmail = normalizeObfuscatedEmail(text).replace(
     EMAIL_IN_TEXT_RE,
     ' ',
@@ -3529,6 +3545,22 @@ export function extractFullNameFromText(text: string): string | null {
     .replace(/\s+/g, ' ')
     .trim();
   if (/^[\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){1,7}$/u.test(bare)) {
+    // Nombre suelto sin disparador/contacto: debe parecer nombre
+    // propio (cada palabra significativa Capitalizada o MAYÚSCULAS)
+    // o venir completo en minúsculas con 3+ palabras. Una frase de
+    // dos palabras tipo «Alguna recomendación» no pasa; Inés vuelve
+    // a pedir el nombre amablemente en vez de guardar basura.
+    const words = bare.split(' ');
+    const meaningful = words.filter(
+      (w) => !NAME_PARTICLES.has(normalizeForGuardrail(w)),
+    );
+    const proper = meaningful.every(
+      (w) => w === w.toUpperCase() || /^\p{Lu}/u.test(w),
+    );
+    const lowerComplete =
+      meaningful.length >= 3 &&
+      meaningful.every((w) => w === w.toLowerCase());
+    if (!proper && !lowerComplete) return null;
     return cleanFullName(bare);
   }
   return null;
@@ -6057,9 +6089,39 @@ export async function runAssistant(
     return deterministicHumanTransferReply(env, ctx);
   }
   const resultsKind = classifyResultsRequest(userText);
-  // Adjunto + cualquier texto (también «quiero agendar»): acuse +
-  // cola sin pausar, nunca fallback comercial ni análisis.
+  // Adjunto: solo es archivo clínico si el texto/contexto habla de
+  // resultados/estudio. Responder a una publicación/flyer o mandar
+  // una foto sin contexto NO se trata como estudio ni va a cola
+  // clínica (2026-12-15): acuse neutro y seguir el flujo.
   if (ctx.hasAttachment) {
+    const recentContext = normalizeForGuardrail(
+      [...history.slice(-4).map((h) => h.content), userText].join(' '),
+    );
+    const clinicalAttachment =
+      Boolean(resultsKind) ||
+      /\b(resultados?|estudio|biopsia|papanicolaou|ultrasonido|analisis|laboratorio|receta|diagnostico)\b/.test(
+        recentContext,
+      );
+    if (!clinicalAttachment) {
+      const collected = await collectedWithKnownPatient(
+        env,
+        ctx,
+        userText,
+      ).catch(() => null);
+      const continuation = bookingContinuationFallback(
+        history,
+        userText,
+        collected,
+      );
+      return {
+        reply: continuation
+          ? `Gracias 😊 Recibí su mensaje.\n${continuation}`
+          : 'Gracias 😊 Recibí su mensaje. ¿Me cuenta qué necesita? Con gusto le ayudo con información o a agendar su chequeo.',
+        status: 'ok',
+        toolsUsed: [],
+        transferredToHuman: false,
+      };
+    }
     return deterministicResultsOrAttachmentReply(
       env,
       ctx,

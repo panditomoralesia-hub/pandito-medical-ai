@@ -77,6 +77,8 @@ import {
   isExplicitHumanRequest,
   isHardClinicalQueueRequest,
   isStudyPreparationQuestion,
+  isWeekendScheduleQuestion,
+  isRedMedicaDefinitionQuestion,
   isThanksOrFarewellOnly,
   loadAiSettings,
   mentionsConsultaSola,
@@ -130,6 +132,54 @@ webhooksRouter.onError((err, c) => {
 /** Tope duro del cuerpo: 1 MiB exacto (1024 * 1024 bytes). */
 export const MAX_WEBHOOK_BODY_BYTES = 1024 * 1024;
 const MAX_WEBHOOK_EVENTS = 100;
+
+function normalizeReplyForDedupe(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function bookingQuestionIntent(value: string): string | null {
+  const text = normalizeReplyForDedupe(value);
+  if (/red medica/.test(text) && /particular/.test(text)) return 'coverage';
+  if (/recurrente/.test(text) && /primera vez/.test(text)) return 'recurrence';
+  if (/nombre completo/.test(text)) return 'full_name';
+  if (/(telefono|whatsapp|celular)/.test(text) && /\?/.test(value)) return 'phone';
+  if (/correo electronico/.test(text) && /\?/.test(value)) return 'email';
+  if (/(confirm|acuerdo)/.test(text) && /(jueves|viernes|lunes|martes|miercoles)/.test(text)) return 'booking_confirmation';
+  if (/aviso de privacidad/.test(text) && /(confirm|acuerdo|acepta)/.test(text)) return 'booking_confirmation';
+  return null;
+}
+
+/**
+ * Anti-duplicado de respuestas consecutivas (2026-12-15): dos salientes
+ * seguidos no deben repetir el mismo texto ni la misma pregunta de
+ * agendado con otra redacción (p. ej. RED MEDICA/particular dos veces).
+ * Si la paciente pide repetir o dice que no entendió, sí se permite.
+ */
+export function isConsecutiveDuplicateReply(
+  previous: string,
+  reply: string,
+  previousAt: string,
+  now = new Date(),
+  inboundText = '',
+): boolean {
+  const inbound = normalizeReplyForDedupe(inboundText);
+  if (/\b(repite|repetir|no entendi|no entiendo|que es eso|como es eso|otra vez)\b/.test(inbound)) {
+    return false;
+  }
+  const previousTime = Date.parse(previousAt);
+  if (!Number.isFinite(previousTime)) return false;
+  const ageMs = now.getTime() - previousTime;
+  if (ageMs < 0 || ageMs > 10 * 60 * 1000) return false;
+  if (normalizeReplyForDedupe(previous) === normalizeReplyForDedupe(reply)) return true;
+  const previousIntent = bookingQuestionIntent(previous);
+  return previousIntent !== null && previousIntent === bookingQuestionIntent(reply);
+}
 
 /**
  * Lee el cuerpo por stream con tope duro: nunca acumula más de
@@ -682,6 +732,8 @@ async function processEvent(
             isHardClinicalQueueRequest(text) ||
             mentionsConsultaSola(text) ||
             isThanksOrFarewellOnly(text) ||
+            isWeekendScheduleQuestion(text) ||
+            isRedMedicaDefinitionQuestion(text) ||
             deterministicMultiInfoReply(text, aiSettings)),
       );
     // Requisitos/preparación («¿ir reglando o sin reglar?»): respuesta
@@ -837,6 +889,33 @@ async function processEvent(
         current &&
         (current.ai_paused === 1 ||
           (senderType === 'ai' && current.ai_enabled !== 1))
+      ) {
+        reply = null;
+      }
+    }
+
+    if (reply && !replyGuardrail && !transferredToHuman) {
+      // Dedupe semántico: si el último saliente ya hizo esta misma
+      // pregunta hace minutos, no se repite aunque cambie la redacción.
+      // Guardrail/derivación quedan exentos (deben salir una vez).
+      const lastOutbound = await env.DB.prepare(
+        `SELECT body, created_at FROM messages
+          WHERE tenant_id = ? AND conversation_id = ?
+            AND direction = 'outbound' AND status = 'sent'
+          ORDER BY created_at DESC LIMIT 1`,
+      )
+        .bind(tenant.id, conversation.id)
+        .first<{ body: string; created_at: string }>()
+        .catch(() => null);
+      if (
+        lastOutbound &&
+        isConsecutiveDuplicateReply(
+          lastOutbound.body,
+          reply,
+          lastOutbound.created_at,
+          new Date(),
+          text ?? '',
+        )
       ) {
         reply = null;
       }
