@@ -277,8 +277,9 @@ describe('DeepSeek runtime: system prompt', () => {
     expect(prompt).toMatch(/No pidas datos sensibles/i);
     expect(prompt).toMatch(/transfer_to_human/);
     expect(body.tool_choice).toBe('auto');
-    expect(body.temperature).toBeLessThanOrEqual(0.3);
-    expect(body.thinking).toEqual({ type: 'disabled' });
+    expect(body.temperature).toBeUndefined();
+    expect(body.thinking).toEqual({ type: 'enabled' });
+    expect(body.reasoning_effort).toBe('low');
     expect(body.tools.map((t) => t.function.name)).toEqual(TOOL_NAMES);
   });
 
@@ -1225,19 +1226,34 @@ describe('Tools de la recepcionista', () => {
     expect(result.reply).toContain('una persona');
   });
 
-  it('razonamiento adaptativo: simple sin thinking, agendar con thinking low y salida amplia', () => {
+  it('razonamiento fuerte adaptativo: simple low, complejo high, delicado max', () => {
     expect(resolveDeepSeekReasoning('Hola, ¿cuánto cuesta?')).toEqual({
-      thinking: { type: 'disabled' }, max_tokens: 600, temperature: 0.2,
+      thinking: { type: 'enabled' },
+      reasoning_effort: 'low',
+      max_tokens: 1400,
+      timeout_ms: 20_000,
     });
-    const booking = resolveDeepSeekReasoning('Quiero agendar una cita el viernes');
-    expect(booking.thinking).toEqual({ type: 'enabled' });
-    expect(booking.reasoning_effort).toBe('low');
-    expect(booking.max_tokens).toBeGreaterThanOrEqual(2000);
-    expect(booking.temperature).toBeUndefined();
-    const hard = resolveDeepSeekReasoning('Perdí mis resultados y quiero agendar cita para el diagnóstico');
-    expect(hard.reasoning_effort).toBe('high');
+    expect(resolveDeepSeekReasoning('¿Cuál es la diferencia entre consulta sola y paquete?').reasoning_effort).toBe('high');
+    expect(resolveDeepSeekReasoning('kuanto kuesta y onde estan').reasoning_effort).toBe('high');
+    for (const text of [
+      'Quiero agendar una cita el viernes',
+      'kiero sita',
+      'No cancele, mejor no',
+      'Sí, pero no la muevas',
+      'Perdí mis resultados y quiero agendar cita para el diagnóstico',
+      'tengo seguro, ¿eso es RED MEDICA o particular?',
+      '¿se puede el sábado o mejor entre semana?',
+      'quiero cita pero no tengo correo',
+    ]) {
+      const cfg = resolveDeepSeekReasoning(text);
+      expect(cfg.reasoning_effort, text).toBe('max');
+      expect(cfg.max_tokens).toBe(6144);
+      expect(cfg.timeout_ms).toBe(40_000);
+    }
+    expect(resolveDeepSeekReasoning('particular', [
+      { role: 'assistant', content: '¿Es paciente de RED MEDICA o particular?' },
+    ]).reasoning_effort).toBe('max');
   });
-
   it('transferencia innecesaria no pausa: resultados + agendar sigue con Inés', async () => {
     expect(transferToHumanAllowed('Perdí mis resultados y quiero agendar cita')).toBe(false);
     expect(transferToHumanAllowed('Quiero hablar con una persona')).toBe(true);

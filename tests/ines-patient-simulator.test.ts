@@ -12,6 +12,7 @@ import {
   deterministicMultiInfoReply,
   isStudyPreparationQuestion,
   isWeekendScheduleQuestion,
+  resolveDeepSeekReasoning,
   runAssistant,
   validateAssistantReply,
 } from '../worker/integrations/deepseek';
@@ -167,5 +168,35 @@ describe('regla de oro en validador', () => {
   });
   it('primera presentación sí pasa', () => {
     expect(validateAssistantReply(restart, settings as never, { requireUsted: true })).not.toContain('reinicio_flujo_agenda');
+  });
+});
+
+describe('regresiones auditoría simulador', () => {
+  it.each(['sábados atienden', 'atienden los sabados', 'el savado atienden?', 'finde atienden?', 'quiero el sábado a las 5'])('fin de semana variante: %s', (t) => {
+    expect(isWeekendScheduleQuestion(t)).toBe(true);
+  });
+  it('ambos precios bien emparejados no es precio cruzado', () => {
+    expect(validateAssistantReply('La consulta sola cuesta $1,000 MXN y el paquete promoción $1,200 MXN.', settings as never, { requireUsted: true })).not.toContain('precio_cruzado');
+  });
+  it('desalentar 911 y diagnóstico negado bloquean', () => {
+    expect(validateAssistantReply('No llame al 911 todavía, espere a la cita.', settings as never, { requireUsted: true })).toContain('clinico_en_salida');
+    expect(validateAssistantReply('No tiene cáncer, quédese tranquila.', settings as never, { requireUsted: true })).toContain('clinico_en_salida');
+  });
+});
+
+
+describe('simulador: nivel de razonamiento por riesgo', () => {
+  it.each([
+    ...variants(['quiero agendar una cita', 'kiero sita', 'cancelar mi cita', 'reagendar mi cita', 'ya están mis resultados', 'tengo seguro']),
+  ])('max: %s', (text) => {
+    expect(resolveDeepSeekReasoning(text, activeHistory).reasoning_effort).toBe('max');
+  });
+  it.each([
+    ...variants(['cuál es la diferencia entre consulta y paquete', 'kuanto kuesta y onde estan']),
+  ])('high: %s', (text) => {
+    expect(resolveDeepSeekReasoning(text).reasoning_effort).toBe('high');
+  });
+  it('simple claro low', () => {
+    expect(resolveDeepSeekReasoning('Hola, ¿cuánto cuesta?').reasoning_effort).toBe('low');
   });
 });

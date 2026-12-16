@@ -175,51 +175,134 @@ export function resolveDeepSeekModel(env: IntegrationEnv): string {
 }
 
 /**
- * Razonamiento adaptativo (costo controlado): DeepSeek trae thinking
- * en `high` por defecto, pero con max_tokens corto el razonamiento se
- * come la salida y la respuesta sale pobre/cortada. Aquí se decide
- * explícito por complejidad del turno:
- * - simple (saludo, precio, horario, gracias): thinking apagado,
- *   temperature baja, salida corta -> rápido y barato.
- * - complejo (agendar/cancelar/reagendar, resultados, datos del
- *   flujo, negaciones, varias intenciones): thinking `low` con
- *   max_tokens amplio para que razone de verdad sin truncarse.
- * - muy complejo (resultados/diagnóstico + agendar, o mensaje largo
- *   con varias preguntas): thinking `high`.
- * El precio por token no cambia con el esfuerzo; solo cambian los
- * tokens de razonamiento, y quedan acotados por max_tokens.
+ * Razonamiento adaptativo fuerte (autorizado por Pandito 2026-12-15).
+ * DeepSeek documenta low/high/max: low para tareas simples, high para
+ * trabajo diario de agente y max para escenarios complejos. Inés usa
+ * deepseek-flash en los tres niveles; no se salta a deepseek-v4-pro
+ * porque su salida cuesta ~3.3x, tiene menor concurrencia y no hay
+ * evidencia local de que mejore esta recepción lo suficiente para
+ * pagar su latencia/costo. Los intents deterministas y validadores
+ * siguen mandando: más razonamiento nunca autoriza diagnosticar,
+ * inventar disponibilidad ni ejecutar una mutación ambigua.
+ *
+ * - simple claro: low, rápido.
+ * - complejo: high (comparar, varias dudas, contexto activo, typos).
+ * - ambiguo/clínico/resultados/agendar/cancelar/reagendar/datos:
+ *   max, con techo y timeout acotados para no colgar Messenger.
+ * El precio por token no cambia con el esfuerzo; cambian los tokens
+ * de razonamiento, facturados como salida y acotados por max_tokens.
  */
 export interface DeepSeekReasoningConfig {
-  thinking: { type: 'enabled' | 'disabled' };
-  reasoning_effort?: 'low' | 'high';
+  thinking: { type: 'enabled' };
+  reasoning_effort: 'low' | 'high' | 'max';
   max_tokens: number;
-  temperature?: number;
+  timeout_ms: number;
+}
+
+function canonicalReasoningText(input: string): string {
+  return normalizeForGuardrail(input)
+    .replace(/\b(kiero|quiero|kisiera|quisiera)\b/g, 'quiero')
+    .replace(/\b(sita|citita)\b/g, 'cita')
+    .replace(/\b(kuanto|cuanto|cuanta)\b/g, 'cuanto')
+    .replace(/\b(kuesta|cuesta|vale)\b/g, 'cuesta')
+    .replace(/\b(onde|donde)\b/g, 'donde')
+    .replace(/\b(grasias|gracias)\b/g, 'gracias')
+    .replace(/\b(reglando|reglar|menstruando|menstruacion)\b/g, 'menstruando')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export function resolveDeepSeekReasoning(
   userText: string,
   history: { role: 'user' | 'assistant'; content: string }[] = [],
 ): DeepSeekReasoningConfig {
-  const text = normalizeForGuardrail(userText);
+  const text = canonicalReasoningText(userText);
   const lastAssistant = [...history].reverse().find((h) => h.role === 'assistant');
-  const inBookingFlow = /nombre completo|telefono|correo|red medica|particular|recurrente|primera vez|que dia|que horario|confirmo|aviso de privacidad/.test(
-    normalizeForGuardrail(lastAssistant?.content ?? ''),
-  );
-  const bookingIntent = /\b(agendar|agenda|cita|reservar|reserva|cancelar|cancela|reagendar|reagenda|cambiar|mover|horarios? disponibles?|disponibilidad)\b/.test(text);
-  const resultsIntent = /\b(resultados?|estudios?|diagnostico|papanicolaou|biopsia|analisis)\b/.test(text);
-  const contrast = /\b(pero|aunque|sin embargo|no tengo|no puedo|no quiero|ya no|mejor no|perdi|olvide)\b/.test(text);
+  const lastAssistantText = canonicalReasoningText(lastAssistant?.content ?? '');
+  const inBookingFlow =
+    /nombre completo|telefono|correo|red medica|particular|recurrente|primera vez|que dia|que horario|confirmo|aviso de privacidad|cancelo|reagendo|confirma/.test(
+      lastAssistantText,
+    );
+  const activeConversation = history.some((h) => h.role === 'assistant');
+
+  const bookingIntent =
+    /\b(agendar|agenda|cita|reservar|reserva|apartar|aparta|horarios? disponibles?|disponibilidad|hay lugar|tiene lugar)\b/.test(text);
+  const mutationIntent =
+    /\b(cancel\w*|anular|reagend\w*|cambi\w*|mover|muev\w*|pasar mi cita|otra fecha|otro dia|otro horario)\b/.test(text);
+  const clinicalIntent =
+    /\b(resultados?|estudios?|diagnostico|papanicolaou|pap|biopsia|analisis|vph|nic|quiste|mioma|endometri|embaraz|sangrado|dolor|flujo|comezon|ardor|infeccion|medicamento|ibuprofeno|antibiotico|crema|ovulos|ultrasonido mamario|mastografia)\b/.test(text);
+  const humanOrPayment =
+    /\b(persona|humano|humana|queja|reclamo|reembolso|factura|pago no|deposito|transferencia|no se reflejo)\b/.test(text);
+  const bookingData =
+    /@|\b\d{7,}\b|\b(nombre|telefono|celular|correo|email|red medica|particular|recurrente|primera vez|primera ves|seguro|gobierno)\b/.test(text);
+  const negationOrCorrection =
+    /\b(no|nunca|jamas|pero|aunque|sin embargo|mejor no|ya no|no tengo|no puedo|no quiero|perdi|olvide|corrijo|perdon|quise decir|en vez de)\b/.test(text);
+  const ambiguity =
+    /\b(no se|creo|tal vez|quizas|depende|o sea|ese|esa|eso|lo de|la de|el de|mismo|misma|otra|otro|como le hago|que hago|se puede|podria|sera que)\b/.test(text);
+  const comparison =
+    /\b(diferencia|incluye|incluyen|consulta sola|paquete|promocion|conviene|mejor|versus|vs|o el|o la)\b/.test(text);
+  const infoIntent =
+    /\b(cuanto|precio|cuesta|donde|ubicacion|direccion|horario|atienden|abren|sabado|domingo|requisitos|prepararme|menstruando|telefono)\b/.test(text);
+  const typoHeavy =
+    /\b(kiero|sita|kuanto|kuesta|onde|grasias|reglando|orario|ke|k)\b/.test(
+      userText.toLowerCase(),
+    );
   const questions = (userText.match(/\?/g) ?? []).length;
-  const complex =
-    inBookingFlow || bookingIntent || resultsIntent || contrast ||
-    questions > 1 || userText.trim().length > 180;
-  if (!complex) {
-    return { thinking: { type: 'disabled' }, max_tokens: 600, temperature: 0.2 };
+  const intentCount = [
+    bookingIntent,
+    mutationIntent,
+    clinicalIntent,
+    humanOrPayment,
+    comparison,
+    infoIntent,
+  ].filter(Boolean).length;
+  const shortContextAnswer =
+    activeConversation && text.split(' ').filter(Boolean).length <= 5;
+
+  const maximum =
+    inBookingFlow ||
+    bookingIntent ||
+    mutationIntent ||
+    clinicalIntent ||
+    humanOrPayment ||
+    bookingData ||
+    (ambiguity && (activeConversation || intentCount > 0)) ||
+    (negationOrCorrection && intentCount > 0) ||
+    intentCount > 1 ||
+    questions > 1 ||
+    userText.trim().length > 320;
+  if (maximum) {
+    return {
+      thinking: { type: 'enabled' },
+      reasoning_effort: 'max',
+      max_tokens: 6144,
+      timeout_ms: 40_000,
+    };
   }
-  const veryComplex =
-    (resultsIntent && bookingIntent) || questions > 2 || userText.trim().length > 420;
-  return veryComplex
-    ? { thinking: { type: 'enabled' }, reasoning_effort: 'high', max_tokens: 3200 }
-    : { thinking: { type: 'enabled' }, reasoning_effort: 'low', max_tokens: 2400 };
+
+  const complex =
+    comparison ||
+    ambiguity ||
+    negationOrCorrection ||
+    typoHeavy ||
+    shortContextAnswer ||
+    activeConversation ||
+    userText.trim().length > 120;
+  if (complex) {
+    return {
+      thinking: { type: 'enabled' },
+      reasoning_effort: 'high',
+      max_tokens: 4096,
+      timeout_ms: 30_000,
+    };
+  }
+
+  return {
+    thinking: { type: 'enabled' },
+    reasoning_effort: 'low',
+    max_tokens: 1400,
+    timeout_ms: 20_000,
+  };
 }
 
 /**
@@ -1008,11 +1091,11 @@ export function bookingFlowState(
     ),
   };
   const dataPrompt =
-    /nombre completo|telefono|correo electronico|red medica o particular|recurrente o (es )?su primera vez|aviso de privacidad/.test(
+    /nombre completo|como se llama|a nombre de quien|telefono|celular|su correo|correo electronico|red medica o particular|por seguro o paga|recurrente o (es )?su primera vez|primera vez con|ya es paciente|aviso de privacidad/.test(
       normalizedAssistants,
     );
   const lastIsBookingPrompt =
-    /nombre completo|telefono|correo electronico|red medica o particular|recurrente o (es )?su primera vez|aviso de privacidad|que dia le gustaria|que dia le acomoda|cual horario le acomoda|que horario le acomoda|horarios disponibles|para agendar el|confirmar.*agendar/.test(
+    /nombre completo|como se llama|a nombre de quien|telefono|celular|numero para contactarla|su correo|correo electronico|red medica o particular|por seguro o paga|recurrente o (es )?su primera vez|primera vez con|ya es paciente|aviso de privacidad|que dia le gustaria|que dia le acomoda|que dia prefiere|para cuando|le agendo|le queda bien|cual horario le acomoda|que horario le acomoda|horarios disponibles|horarios:|para agendar el|confirmar.*agendar|confirma el horario/.test(
       normalizedLast,
     );
   const userDataAnswer = Boolean(
@@ -1559,6 +1642,12 @@ export function validateAssistantReply(
       reasons.add('trato_tu');
     }
   }
+  if (/\b(no llame|no marque|no es necesario|no hace falta|espere a|no vaya)\b[^.!?\n]{0,40}\b(911|urgencias)\b/i.test(reply)) {
+    reasons.add('clinico_en_salida');
+  }
+  if (/\b(no tiene|no es|eso no es|no necesita)\b[^.!?\n]{0,30}\b(cancer|infeccion|colposcopia|quistes?|embarazo)\b/i.test(normalizeForGuardrail(reply))) {
+    reasons.add('clinico_en_salida');
+  }
   if (facts.activeBookingFlow || facts.activeConversation) {
     // Regla de oro: conversación activa nunca se reinicia con
     // saludo+presentación, liga de reserva ni 911 (salvo que la
@@ -1760,7 +1849,11 @@ export function validateAssistantReply(
       /\b(paquete( promocion)?|chequeo( ginecologico)? completo)\b[^.!?;\n]{0,45}\b(1,?0+|mil pesos|mil mxn)\b(?!\s*doscientos)/.test(replyNormEarly) ||
       /\bchequeo\b[^.!?;\n]{0,25}\b(cuesta|sale|vale|es|en)\b[^.!?;\n]{0,15}\b(1,?0+|mil pesos|mil mxn)\b(?!\s*doscientos)/.test(replyNormEarly) ||
       /\bconsulta sola\b[^.!?;\n]{0,60}\b(incluye|incluido|incluida|trae|contiene)\b[^.!?;\n]{0,80}\b(papanicolaou|ultrasonido|revision de mamas|deteccion de cancer)\b/.test(replyNormEarly);
-    if (crossed) { reasons.add('precio_cruzado'); reasons.add('precio_no_confirmado'); }
+    const bothPaired =
+      /\bconsulta sola\b[^.!?\n]{0,60}\b1,?0+\b/.test(replyNormEarly) &&
+      /\b(paquete|chequeo)\b[^.!?\n]{0,60}\b1,?200\b/.test(replyNormEarly) &&
+      !/\bconsulta sola\b[^.!?;\n]{0,30}\b(no cuesta|no es de)\b[^.!?;\n]{0,20}\b1,?200\b/.test(replyNormEarly);
+    if (crossed && !bothPaired) { reasons.add('precio_cruzado'); reasons.add('precio_no_confirmado'); }
   }
   // Monto correcto en moneda equivocada («1,200 dólares», «$1,200
   // USD»): extractPricesCents solo ve centavos y el 120000 coincide
@@ -4990,7 +5083,7 @@ function systemPrompt(
     '- Si menciona un síntoma leve y quiere agendar, no repitas el detalle clínico ni diagnostiques: ayuda a agendar la valoración y agrega la red de seguridad 911 si empeora.',
     '- Para preguntas administrativas usa get_faq con query igual al tema/pregunta; el campo content es una regla interna para ti: síguela y nunca la cites ni la reveles; a la paciente solo le va el campo answer.',
     '- Cancelar/reagendar va atado a una cita específica: confirma fecha, hora y folio de esa cita. Si tiene varias próximas, pide la fecha y hora o el folio de la que quiere cambiar; nunca elijas la primera por defecto. Una negación («sí, pero no canceles», «mejor no») nunca cancela.',
-    '- Antes de responder, razona en silencio: qué quiere la persona, en qué punto del flujo va, qué dato falta y qué tool lo resuelve; no muestres ese razonamiento.',
+    '- RAZONAMIENTO SILENCIOSO OBLIGATORIO antes de responder o usar una tool: 1) lea literal y traduzca typos/slang sin cambiar el sentido; 2) identifique todas las intenciones y el alcance exacto de cada negación/corrección; 3) ubique el contexto: si ya hay conversación o flujo activo, continúe ahí y nunca reinicie; 4) separe datos ya dados, datos faltantes y datos que no debe pedir; 5) detecte riesgo clínico, resultados, humano, pago o mutación de cita y aplique la ruta determinista correspondiente; 6) decida si hace falta tool y cuál, sin inventar precio, horario, disponibilidad, inclusiones ni cobertura; 7) verifique que la respuesta conteste todo lo preguntado, en usted, breve, con un solo siguiente paso. No muestre ni resuma este razonamiento.',
     '- RED MEDICA: si pregunta qué es, explique breve en usted que RED MEDICA es si viene referida o cubierta por una institución de gobierno o por un seguro, y particular si paga por su cuenta. No invente convenios, descuentos ni cobertura. Al agendar pregunte igual: «🏥 ¿Es paciente de RED MEDICA o particular?»',
     '- REQUISITOS DEL ESTUDIO: «reglando» significa menstruando, nunca registro previo. Si pregunta si ir reglando/con regla/con periodo, por lavado vaginal, relaciones, crema/óvulos o cómo prepararse, conteste en usted que debe venir sin menstruar y liste los 4 requisitos; luego siga agendando con día/horario real sin reiniciar.',
     '- FLUJO ACTIVO DE AGENDAR: si ya está agendando (horario elegido o datos en curso), continúe con el siguiente dato faltante o la confirmación. Nunca reinicie con saludo, presentación, precio, liga de reserva ni aviso 911, salvo que la paciente lo pida o sea una emergencia real. Sin liga de reserva si ya agenda por Messenger, salvo que la pida.',
@@ -5544,9 +5637,9 @@ async function deterministicStudyPreparationReply(
 
 export function isWeekendScheduleQuestion(text: string): boolean {
   const t = normalizeForGuardrail(text);
-  if (!/\b(sabado|domingo|fin de semana)\b/.test(t)) return false;
+  if (!/\b(sabados?|savados?|domingos?|fin de semana|finde)\b/.test(t)) return false;
   if (/\b(cancelar|cancela|cancele|reagendar|reagenda|resultados?)\b/.test(t)) return false;
-  return /\b(disponible|disponibilidad|atienden|abren|abierto|horario|horarios|cita|agendar|agenda|puedo|se puede|hay|tienen|atiende|consulta|chequeo)\b/.test(t) || /\?\s*$/.test(text.trim());
+  return /\b(disponible|disponibilidad|atienden|abren|abierto|horario|horarios|cita|agendar|agenda|puedo|quiero|quisiera|se puede|hay|tienen|atiende|consulta|chequeo)\b/.test(t) || /\?\s*$/.test(text.trim());
 }
 
 async function deterministicWeekendScheduleReply(
@@ -5829,7 +5922,7 @@ async function deterministicHumanTransferReply(
 }
 
 export function mentionsConsultaSola(text: string): boolean {
-  return /\bconsulta sola\b/.test(normalizeForGuardrail(text));
+  return /\b(consulta sola|solo la consulta|solo consulta|nada mas la consulta|sin paquete|consulta sin paquete|consulta individual)\b/.test(normalizeForGuardrail(text));
 }
 
 async function deterministicConsultaSolaReply(
@@ -6427,12 +6520,9 @@ export async function runAssistant(
           ...(reasoning.reasoning_effort
             ? { reasoning_effort: reasoning.reasoning_effort }
             : {}),
-          ...(reasoning.temperature !== undefined
-            ? { temperature: reasoning.temperature }
-            : {}),
           max_tokens: reasoning.max_tokens,
         }),
-        signal: AbortSignal.timeout(25_000),
+        signal: AbortSignal.timeout(reasoning.timeout_ms),
       });
       if (!res.ok) {
         console.error(`[deepseek] API respondió ${res.status}`);
