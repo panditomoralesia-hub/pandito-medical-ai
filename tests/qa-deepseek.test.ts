@@ -2661,7 +2661,7 @@ describe('Invención de precios y horarios en la salida', () => {
     });
   }
 
-  it('precio y horario inventados juntos se sustituyen por fallback confirmado', async () => {
+  it('precio y horario: respuesta determinista confirmada, modelo inventado no llega', async () => {
     mockDeepSeek([
       {
         role: 'assistant',
@@ -2673,15 +2673,14 @@ describe('Invención de precios y horarios en la salida', () => {
       CTX,
       '¿Cuánto cuesta y a qué hora puedo ir?',
     );
-    expect(result.status).toBe('fallback');
+    // Multi-pregunta precio+horario se resuelve determinista (oleada
+    // P0 2026-12-15): el $900/11:00 del modelo nunca llega a la paciente.
+    expect(result.status).toBe('ok');
     expect(result.reply).not.toContain('$900');
     expect(result.reply).not.toContain('11:00');
     expect(result.reply).toContain('$1,200');
-    expect(result.reply).toMatch(/precio permanente/i);
-    expect(result.reply).not.toContain('16:40');
-    expect(result.reply).not.toContain('20:00');
-    expect(result.reply).toContain('911');
-    expect(result.reply.length).toBeLessThan(260);
+    expect(result.reply).toContain('$1,000');
+    expect(result.reply).toMatch(/16:40|4:40/);
   });
 });
 

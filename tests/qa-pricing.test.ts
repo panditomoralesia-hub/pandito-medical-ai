@@ -90,6 +90,7 @@ function scan(
           // "vigente" ajeno al precio (versión/caché del service worker)
           // no es vigencia comercial: solo cuenta con contexto de
           // promoción/precio/chequeo o con fecha ("vigente hasta").
+          if (label === 'vigente' && /enlace vigente/i.test(line)) continue;
           if (label === 'vigente' && !/promoci|precio|oferta|chequeo|\$|vigente\s+hasta/i.test(line)) continue;
           // Describir la limpieza de un dato viejo no es afirmarlo
           // ("quitar el sábado de ejemplo viejo").
@@ -150,8 +151,11 @@ describe('QA precio: chequeo $1,200 / 40 min en seed', () => {
         expect(m[1].replace(/_/g, ''), `${f.rel}: CHEQUEO_CENTS debe ser 120000`).toBe('120000');
       }
     }
-    // En la KB todo monto en pesos es el chequeo: solo $1,200.
-    const montosKb = [...kb.matchAll(/\$[\d,]+(?:\.\d{2})?/g)].map((m) => m[0]).filter((v) => v !== '$1,200');
+    // Precios distinguidos (Pandito 2026-12-15): paquete/chequeo $1,200
+    // y consulta sola $1,000; ningún otro monto en la KB.
+    const montosKb = [...kb.matchAll(/\$[\d,]+(?:\.\d{2})?/g)].map((m) => m[0])
+      .filter((v) => v !== '$1,200' && v !== '$1,000');
+    expect(kb).toMatch(/consulta sola[^\n]*\$1,000/i);
     expect(montosKb, `Montos en docs/KB-FAQ.md distintos de $1,200: ${montosKb.join(', ')}`).toEqual([]);
     expect(kb).toMatch(/\$1,200 MXN[^\n]*permanente|permanente[^\n]*\$1,200/i);
     expect(kb).toMatch(/40 minutos/);
@@ -237,6 +241,8 @@ describe('QA precio: chequeo $1,200 / 40 min en seed', () => {
           // admin ($1,000,000), no el precio citado del chequeo.
           const before = line.slice(Math.max(0, (m.index ?? 0) - 40), m.index ?? 0);
           if (/m[áa]ximo|tope/i.test(before)) continue;
+          // $1,000 solo como consulta sola distinguida en la misma línea.
+          if (m[0] === '$1,000' && /consulta sola/i.test(line)) continue;
           if (m[0] !== '$1,200' && m[0] !== '$0') malos.push(`${f.rel}:${i + 1} ${m[0]} ${line.trim().slice(0, 120)}`);
         }
         for (const m of line.matchAll(/amountPesos:\s*'(\d+)'/g)) {

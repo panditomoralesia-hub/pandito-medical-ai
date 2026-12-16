@@ -143,6 +143,12 @@ describe('QA pública: hero chequeo $1,200 precio permanente', () => {
       const montos = [...f.text.matchAll(/\$[\d,]+(?:\.\d{2})?/g)]
         .filter((m) => {
           if (m[0] === '$1,200') return false;
+          // $1,000 solo como consulta sola distinguida (Pandito 2026-12-15).
+          if (m[0] === '$1,000') {
+            const ls = f.text.lastIndexOf('\n', m.index ?? 0) + 1;
+            const le = f.text.indexOf('\n', m.index ?? 0);
+            if (/consulta sola/i.test(f.text.slice(ls, le === -1 ? undefined : le))) return false;
+          }
           const idx = m.index ?? 0;
           const lineStart = f.text.lastIndexOf('\n', idx) + 1;
           const lineEnd = f.text.indexOf('\n', idx);
@@ -2367,7 +2373,7 @@ describe('QA pública: banner DEMO condicionado a tenant.isDemo (is_demo)', () =
   });
 
   it('PublicApp/ManageView solo ocultan el banner con isDemo=false y enlazan legales', () => {
-    expect(publicApp).toContain('const showDemo = site.isDemo !== false');
+    expect(publicApp).toContain('const showDemo = site.isDemo === true');
     expect(publicApp).toContain('{showDemo && <DemoBanner');
     expect(publicApp).toContain('href="/privacidad"');
     expect(publicApp).toContain('href="/eliminar-datos"');
@@ -2436,8 +2442,10 @@ describe('QA tenant real slug-agnóstico (previo a conversión, candado intacto)
       publicApp.indexOf('const doctor = site.doctors[0]'),
     );
     expect(loading).not.toContain('<DemoBanner');
-    expect(manageView).toContain('const showDemoBanner = data');
-    expect(manageView).toContain(': !!error;');
+    // Enlace inválido/error sin datos en producción NO muestra demo:
+    // solo isDemo=true explícito (P0 Pandito 2026-12-15).
+    expect(manageView).toContain('const showDemoBanner = tenantIsDemo === true || tenantIsDemo === 1;');
+    expect(manageView).not.toContain(': !!error;');
   });
 
   it('workers.dev sin slug demo cae al único tenant activo (slug real)', async () => {

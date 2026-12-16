@@ -146,16 +146,15 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
     </div>}
   </div> : null;
 
-  // Honestidad de confirmación: en tenant DEMO, sin
-  // availabilityDemo=false explícito (espejo conectado) todo se trata
-  // como demo y no se promete ningún mensaje real. En tenant REAL
+  // Honestidad de confirmación: solo en tenant DEMO explícito
+  // (isDemo=true) sin availabilityDemo=false se trata como demo y no
+  // se promete ningún mensaje real. Desconocido/producción no es demo. En tenant REAL
   // (isDemo=false) el espejo de Google solo matiza la disponibilidad:
   // la confirmación y los recordatorios por correo y Messenger ya
   // operan y se afirman, sin garantizar entrega (el código en pantalla
   // sigue siendo la constancia de respaldo).
-  const realTenant = site.isDemo === false;
-  const demoAvailability = !realTenant && availabilityDemo !== false;
-  const availabilityCaveat = realTenant && availabilityDemo !== false;
+  const demoAvailability = site.isDemo === true && availabilityDemo !== false;
+  const availabilityCaveat = !demoAvailability && availabilityDemo !== false;
   const channelLabel = channel === 'email' ? 'correo electrónico'
     : channel === 'messenger' ? 'Messenger (solo si ya escribiste a la página del consultorio)'
     : 'correo electrónico y Messenger (Messenger solo si ya escribiste a la página del consultorio)';
@@ -499,12 +498,12 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
     {step === 2 && <div>
       <h3 ref={headingRef} tabIndex={-1} className="flex items-center gap-2 font-serif text-2xl [overflow-wrap:anywhere] focus:outline-none"><CalendarDays aria-hidden className="size-6 shrink-0 text-[var(--site-primary-strong,#a55e6a)]" /> <span className="min-w-0">Elige fecha y hora</span></h3>
       {availabilityDemo !== false && <div className="mt-4 flex items-start gap-3 rounded-3xl border border-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_30%,white)] bg-gradient-to-r from-[var(--site-soft,#f6e8ea)] via-white to-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_12%,white)] px-4 py-3.5 shadow-[0_8px_20px_-12px_color-mix(in_srgb,var(--site-primary,#b76e79)_40%,transparent)] sm:px-5"
-        role="note" aria-label={realTenant ? 'Aviso sobre la disponibilidad en línea' : 'Aviso sobre la disponibilidad en esta demostración'}>
+        role="note" aria-label={!demoAvailability ? 'Aviso sobre la disponibilidad en línea' : 'Aviso sobre la disponibilidad en esta demostración'}>
         <span className="mt-0.5 grid size-9 shrink-0 place-items-center rounded-full bg-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_16%,white)] text-[var(--site-accent-strong,#7a5aa0)]">
           <CalendarDays className="size-5" aria-hidden="true" />
         </span>
         <p className="min-w-0 text-sm leading-relaxed text-ink/70">
-          {realTenant ? <>
+          {!demoAvailability ? <>
             <strong className="font-semibold text-[var(--site-primary-strong,#8a4b58)]">Disponibilidad en línea.</strong>{' '}
             Puede no reflejar citas agendadas fuera de esta página; el horario que elijas queda sujeto a confirmación
             del consultorio. Tu confirmación y tus recordatorios te llegan por correo y por Messenger cuando ese canal

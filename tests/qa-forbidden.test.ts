@@ -198,7 +198,16 @@ describe('QA servicios prohibidos', () => {
       // WhatsApp solo para reconocer la petición y mandarla a cola
       // humana sin enviar nada por ese canal.
       || (file === 'worker/integrations/deepseek.ts'
-        && line.includes("(por correo|por email|por whatsapp|a mi correo|entrega|recoger|listos?)"));
+        && line.includes("(por correo|por email|por whatsapp|a mi correo|entrega|recoger|listos?)"))
+      // Detector de última pregunta (oleada P0 2026-12-15): reconoce que
+      // Inés pidió «teléfono/WhatsApp/celular» para no repreguntarlo; el
+      // dato de contacto no es canal de automatización.
+      || (file === 'worker/integrations/deepseek.ts'
+        && line.includes('/telefono|whatsapp|celular/.test(lastAskedText)'))
+      // Validador anti-entrega de resultados: nombra WhatsApp solo para
+      // BLOQUEAR que el modelo prometa entregar resultados por ahí.
+      || (file === 'worker/integrations/deepseek.ts'
+        && line.includes('(por correo|por whatsapp|por email|a su correo|a tu correo)'));
     for (const f of codeFiles) {
       readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
         // Comentarios de exclusión no son uso funcional: p. ej.

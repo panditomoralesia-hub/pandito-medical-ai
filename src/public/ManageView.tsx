@@ -143,17 +143,13 @@ export default function ManageView({ token }: { token: string }) {
   // publica contacto ajeno.
   const demoTenant = !tenantSlug
     || isBlancaTenant({ id: data?.tenant?.id, slug: tenantSlug });
-  // Banner DEMO: el payload de manage trae tenant.isDemo (is_demo de la
-  // cita); solo un false explícito lo retira y sin el dato se queda
-  // visible (fail-closed), nunca se infiere del slug. Durante la carga
-  // inicial no se muestra: aún no se conoce isDemo y un tenant real no
-  // debe parpadear como demo. Con error y sin datos sí se muestra
-  // (desconocido = demo, fail-closed).
+  // Banner DEMO: solo con tenant.isDemo=true explícito del payload de
+  // manage. Sin datos (carga, error o enlace inválido en producción) no
+  // se afirma demo: un enlace roto del consultorio real no puede decir
+  // «automatización en prueba» (P0 Pandito 2026-12-15).
   const tenantIsDemo = (data?.tenant as Record<string, unknown> | undefined)?.isDemo
     ?? (data?.tenant as Record<string, unknown> | undefined)?.is_demo;
-  const showDemoBanner = data
-    ? !(tenantIsDemo === false || tenantIsDemo === 0)
-    : !!error;
+  const showDemoBanner = tenantIsDemo === true || tenantIsDemo === 1;
   // Tenant real: la falta de espejo de Google solo matiza la
   // disponibilidad; no vuelve demo la cita ni niega los avisos por
   // correo y Messenger, que ya operan.
@@ -326,11 +322,11 @@ export default function ManageView({ token }: { token: string }) {
 
       {loading ? <Spinner label="Cargando tu cita…" />
         : error && !data ? <div className="space-y-4">
-            <EmptyState title="No encontramos tu cita" description={`${error} Revisa que el enlace esté completo o agenda una cita nueva.${contactPhone ? ` Si necesitas ayuda, contáctanos al ${contactPhone}` : ''}${contactEmail ? `${contactPhone ? ' o' : ' Si necesitas ayuda, contáctanos'} a ${contactEmail}` : ''}${contactPhone || contactEmail ? '.' : ''}`}
+            <EmptyState title="No encontramos su cita" description={`${error} Revise que el enlace esté completo, sin recortes. Si ya no funciona, por seguridad no podemos mostrar su cita sin un enlace válido: escríbanos por Messenger o pida que le reenviemos su confirmación por correo con un enlace vigente, y con gusto le ayudamos a cancelar o reagendar.${contactPhone ? ` También puede contactarnos al ${contactPhone}` : ''}${contactEmail ? `${contactPhone ? ' o' : ' También puede escribirnos'} a ${contactEmail}` : ''}${contactPhone || contactEmail ? '.' : ''}`}
               action={<div className="flex w-[calc(100vw-5rem)] max-w-xs flex-col gap-3 min-[420px]:w-auto min-[420px]:max-w-none min-[420px]:flex-row"><Button variant="outline" className="w-full hover:brightness-95 min-[420px]:w-auto" style={SITE_BTN_OUTLINE} onClick={() => void load()}><RefreshCw className="size-4 shrink-0" aria-hidden /> Reintentar</Button>
               <Button className="w-full hover:brightness-95 min-[420px]:w-auto" onClick={() => { location.href = bookingHref; }}>Agendar cita</Button></div>} />
           </div>
-        : !appt ? <div className="[overflow-wrap:anywhere]"><EmptyState title="No encontramos tu cita" description={`La respuesta del servidor no trajo una cita. Revisa que el enlace esté completo${contactPhone ? ` o contáctanos al ${contactPhone}` : ''}${contactEmail ? ` o a ${contactEmail}` : ''}.`}
+        : !appt ? <div className="[overflow-wrap:anywhere]"><EmptyState title="No encontramos su cita" description={`La respuesta del servidor no trajo una cita. Revise que el enlace esté completo, sin recortes; si ya no funciona, escríbanos por Messenger o pida que le reenviemos su confirmación por correo con un enlace vigente${contactPhone ? `, o contáctenos al ${contactPhone}` : ''}${contactEmail ? ` o a ${contactEmail}` : ''}.`}
             action={<div className="flex w-[calc(100vw-5rem)] max-w-xs flex-col gap-3 min-[420px]:w-auto min-[420px]:max-w-none min-[420px]:flex-row"><Button variant="outline" className="w-full hover:brightness-95 min-[420px]:w-auto" style={SITE_BTN_OUTLINE} onClick={() => void load()}><RefreshCw className="size-4 shrink-0" aria-hidden /> Reintentar</Button>
             <Button className="w-full hover:brightness-95 min-[420px]:w-auto" onClick={() => { location.href = bookingHref; }}>Agendar cita</Button></div>} /></div>
         : <div className="space-y-5">
