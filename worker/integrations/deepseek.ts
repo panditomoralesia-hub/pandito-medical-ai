@@ -6289,6 +6289,104 @@ async function deterministicHumanTransferReply(
       };
 }
 
+/**
+ * Disponibilidad del paquete/promoción («Este paquete sigue
+ * disponible», captura 2026-12-16): intent administrativo
+ * determinista. Antes dependía del modelo/fallback y, con historial,
+ * Inés pedía repetir la pregunta en vez de contestar sí + $1,200.
+ */
+export function isPackageAvailabilityQuestion(text: string): boolean {
+  const t = normalizeForGuardrail(text);
+  if (!t.trim() || mentionsConsultaSola(text)) return false;
+  if (/\b(cancelar|cancela|resultados?|reagendar)\b/.test(t)) return false;
+  const subject = /\b(paquete|promocion|promo)\b/.test(t);
+  if (!subject) return false;
+  return (
+    /\b(paquete|promocion|promo)\b[^.!?\n]{0,45}\b(sigue|todavia|aun|esta|hay|tienen|tiene|disponible|vigente)\b/.test(t) ||
+    /\b(sigue|todavia|aun|esta|hay|tienen|tiene)\b[^.!?\n]{0,45}\b(paquete|promocion|promo)\b/.test(t) ||
+    /\b(disponible|vigente)\b[^.!?\n]{0,30}\b(paquete|promocion|promo)\b/.test(t)
+  );
+}
+
+async function deterministicPackageAvailabilityReply(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[],
+  settings: AiSettings | null,
+): Promise<AssistantReply | null> {
+  const offer = effectiveMainOffer(settings);
+  if (!isConfirmedClinicOffer(settings, offer)) return null;
+  const collected = await collectedWithKnownPatient(env, ctx, userText).catch(
+    () => null,
+  );
+  const continuation = bookingContinuationFallback(
+    history,
+    userText,
+    collected,
+    localDateOf(new Date(), tenantTimezone(env)),
+  );
+  const base =
+    'Sí 😊 El paquete promoción / chequeo ginecológico completo sigue disponible por $1,200 MXN, precio permanente.';
+  const weekend = isWeekendScheduleQuestion(userText)
+    ? '\n📅 Sábados y domingos no atendemos; nuestro horario es de lunes a viernes, de 4:40 a 8:00 p. m.'
+    : '';
+  if (continuation) {
+    return {
+      reply: `${base}${weekend}\n${continuation}`,
+      status: 'ok',
+      toolsUsed: [],
+      transferredToHuman: false,
+    };
+  }
+  const slots = await nextRealSlotOffer(env, ctx, userText);
+  return {
+    reply: `${base}${weekend}\n${slots}`,
+    status: 'ok',
+    toolsUsed: ['get_available_slots'],
+    transferredToHuman: false,
+  };
+}
+
+/**
+ * Un adjunto solo es archivo clínico si LA PACIENTE lo presenta
+ * explícitamente como resultado/estudio (texto actual o su mensaje
+ * inmediatamente anterior: «te mando mis resultados» + foto).
+ * Nunca por palabras clínicas en mensajes de Inés: su oferta nombra
+ * Papanicolaou/ultrasonido y eso convertía el flyer del anuncio en
+ * «archivo para revisión» (captura 2026-12-16). Flyer/anuncio/
+ * paquete/precio sin pedido de resultados = no clínico.
+ */
+export function isClinicalAttachmentContext(
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+): boolean {
+  if (classifyResultsRequest(userText)) return true;
+  const clinicalNoun =
+    /\b(resultados?|estudios?|biopsia|papanicolaou|ultrasonido|analisis|laboratorio|receta|diagnostico)\b/;
+  const adContext =
+    /\b(anuncio|flyer|publicacion|paquete|promocion|promo|chequeo|precio|cuesta|incluye|disponible)\b/;
+  const explicitSend =
+    /\b(mando|envio|envie|adjunto|comparto|subo|aqui esta|este es|esta es|revisen|revise|interpret\w*)\b/;
+  const possessiveClinical =
+    /\b(mi|mis)\s+(resultados?|estudios?|biopsia|papanicolaou|ultrasonido|analisis|receta|diagnostico)\b/;
+  const current = normalizeForGuardrail(userText);
+  if (current.trim()) {
+    if (possessiveClinical.test(current)) return true;
+    if (clinicalNoun.test(current) && explicitSend.test(current)) return true;
+    if (clinicalNoun.test(current) && !adContext.test(current)) return true;
+    return false;
+  }
+  const lastUser = [...history].reverse().find((h) => h.role === 'user');
+  if (!lastUser) return false;
+  if (classifyResultsRequest(lastUser.content)) return true;
+  const previous = normalizeForGuardrail(lastUser.content);
+  return (
+    possessiveClinical.test(previous) &&
+    (explicitSend.test(previous) || /\b(foto|imagen|archivo|documento)\b/.test(previous))
+  ) || (clinicalNoun.test(previous) && explicitSend.test(previous));
+}
+
 export function mentionsConsultaSola(text: string): boolean {
   return /\b(consulta sola|solo la consulta|solo consulta|nada mas la consulta|sin paquete|consulta sin paquete|consulta individual)\b/.test(normalizeForGuardrail(text));
 }
@@ -6491,14 +6589,24 @@ export async function runAssistant(
   // una foto sin contexto NO se trata como estudio ni va a cola
   // clínica (2026-12-15): acuse neutro y seguir el flujo.
   if (ctx.hasAttachment) {
-    const recentContext = normalizeForGuardrail(
-      [...history.slice(-4).map((h) => h.content), userText].join(' '),
-    );
-    const clinicalAttachment =
-      Boolean(resultsKind) ||
-      /\b(resultados?|estudio|biopsia|papanicolaou|ultrasonido|analisis|laboratorio|receta|diagnostico)\b/.test(
-        recentContext,
+    // Flyer/anuncio con pregunta de paquete: contestar el paquete,
+    // nunca tratar la imagen como archivo clínico.
+    if (isPackageAvailabilityQuestion(userText) && !resultsKind) {
+      const settings = normalizeAiSettings(
+        ctx.aiSettings !== undefined
+          ? ctx.aiSettings
+          : await loadAiSettings(env, ctx.tenantId),
       );
+      const packageReply = await deterministicPackageAvailabilityReply(
+        env,
+        ctx,
+        userText,
+        history,
+        settings,
+      );
+      if (packageReply) return packageReply;
+    }
+    const clinicalAttachment = isClinicalAttachmentContext(userText, history);
     if (!clinicalAttachment) {
       const collected = await collectedWithKnownPatient(
         env,
@@ -6514,7 +6622,7 @@ export async function runAssistant(
       return {
         reply: continuation
           ? `Gracias 😊 Recibí su mensaje.\n${continuation}`
-          : 'Gracias 😊 Recibí su mensaje. ¿Me cuenta qué necesita? Con gusto le ayudo con información o a agendar su chequeo.',
+          : 'Gracias 😊 Recibí su mensaje. ¿Quiere información del paquete o agendar su chequeo?',
         status: 'ok',
         toolsUsed: [],
         transferredToHuman: false,
@@ -6593,6 +6701,16 @@ export async function runAssistant(
     isConfirmedClinicOffer(settings, effectiveMainOffer(settings))
   ) {
     return deterministicConsultaSolaReply(env, ctx, userText);
+  }
+  if (isPackageAvailabilityQuestion(userText)) {
+    const packageReply = await deterministicPackageAvailabilityReply(
+      env,
+      ctx,
+      userText,
+      history,
+      settings,
+    );
+    if (packageReply) return packageReply;
   }
   const multiInfo = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
   const multiInfoIsCompound = Boolean(multiInfo && /💲|📍|💳|🚗|✅|No venir menstruando/.test(multiInfo) && isWeekendScheduleQuestion(userText));

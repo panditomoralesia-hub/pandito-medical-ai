@@ -76,6 +76,7 @@ import {
   isDeepSeekConfigured,
   isExplicitHumanRequest,
   isHardClinicalQueueRequest,
+  isPackageAvailabilityQuestion,
   isStudyPreparationQuestion,
   isWeekendScheduleQuestion,
   isRedMedicaDefinitionQuestion,
@@ -752,6 +753,7 @@ async function processEvent(
           (isExplicitHumanRequest(text) ||
             isHardClinicalQueueRequest(text) ||
             mentionsConsultaSola(text) ||
+            isPackageAvailabilityQuestion(text) ||
             isThanksOrFarewellOnly(text) ||
             isWeekendScheduleQuestion(text) ||
             isRedMedicaDefinitionQuestion(text) ||
