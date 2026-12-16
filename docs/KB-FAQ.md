@@ -104,7 +104,14 @@
    página: es el único correo que puede compartirse, tal cual; si se
    edita ahí, manda el editado y hay que actualizar esta KB, la FAQ y
    las respuestas rápidas. Nunca es remitente de Resend ni `reply_to`.
-4. El precio del chequeo (**$1,200 MXN**) es **permanente y sin fecha de
+4. **Precios distinguidos (Pandito, 2026-12-15):** paquete promoción /
+   chequeo ginecológico completo **$1,200 MXN** primero en pregunta
+   general; **consulta sola $1,000 MXN** solo si la piden o comparan.
+   Nunca cruzarlos. De la consulta sola no inventar qué incluye,
+   duración ni requisitos, ni atribuirle las inclusiones del paquete.
+   No es servicio activado: si quiere agendarla, confirmar el precio y
+   escalar al consultorio sin agendar el chequeo en silencio.
+5. El precio del chequeo (**$1,200 MXN**) es **permanente y sin fecha de
    término**: responderlo directo, sin escalar y sin presentarlo como oferta
    por tiempo limitado ni presionar por tiempo o cupos. Es editable en el
    panel admin; si el precio del admin difiere, manda el admin y hay que

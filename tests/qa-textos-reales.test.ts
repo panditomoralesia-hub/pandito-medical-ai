@@ -114,9 +114,9 @@ describe('Punto 2: tenant real sin textos demo ni negación de correo', () => {
     const publicApp = read('src/public/PublicApp.tsx');
     const booking = read('src/public/BookingFlow.tsx');
     const manage = read('src/public/ManageView.tsx');
-    expect(publicApp).toContain('const realTenant = site.isDemo === false');
+    expect(publicApp).toContain('const showDemo = site.isDemo === true');
     expect(publicApp).toContain('Disponibilidad en línea:');
-    expect(booking).toContain('const demoAvailability = !realTenant && availabilityDemo !== false');
+    expect(booking).toContain('const demoAvailability = site.isDemo === true && availabilityDemo !== false');
     expect(booking).toContain('availabilityCaveat');
     expect(manage).toContain('const realTenant = tenantIsDemo === false || tenantIsDemo === 0');
     expect(manage).toContain('Disponibilidad en línea:');
