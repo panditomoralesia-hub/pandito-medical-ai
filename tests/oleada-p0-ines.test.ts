@@ -223,6 +223,23 @@ describe('5 resultados / clínico duro', () => {
   it('pregunta de servicio VPH no se secuestra', () => {
     expect(classifyResultsRequest('¿hacen prueba de VPH?')).toBeNull();
   });
+  it('resultados Papanicolaou: humano, equipo avisa, sin 911 ni vender cita', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const { env, calls } = fakeEnv();
+    const result = await runAssistant(
+      env,
+      ctx,
+      'Hola buen día hablo para ver si ya tienen los resultados de mi Papanicolaou el 17 de noviembre fui a chequeo con la doctora',
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.needsHumanQueue).toBe(true);
+    expect(result.transferredToHuman).not.toBe(true);
+    expect(result.reply).toMatch(/registrado para revisión del equipo/i);
+    expect(result.reply).toMatch(/equipo revisa si ya están y le avisamos/i);
+    expect(result.reply).not.toMatch(/911|diagnóstic|tratamiento|dosis|agendar|valoración|chequeo/i);
+    expect(calls.some((c) => /status\s*=\s*'pending'/.test(c.sql) && !/ai_paused\s*=\s*1/.test(c.sql))).toBe(true);
+  });
   it.each([
     '¿puedo tomar ibuprofeno?', '¿qué dosis de ibuprofeno tomo?',
   ])('clínico duro acuse+cola pending sin pausar: %s', async (text) => {

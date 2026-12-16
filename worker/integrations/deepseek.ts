@@ -1222,6 +1222,35 @@ export function offerFallbackMessage(
   );
 }
 
+export const PRIVACY_NOTICE_URL = 'https://recepcionmedica.com/privacidad';
+
+/**
+ * Pregunta sobre el aviso (no aceptación): «¿Cuál es el aviso de
+ * privacidad?» a mitad de agendar dejaba a Abril sin respuesta el
+ * 2026-12-16 porque dependía del modelo y el dedupe podía suprimir
+ * la explicación como si repitiera la confirmación anterior.
+ */
+export function isPrivacyNoticeQuestion(text: string): boolean {
+  const t = normalizeForGuardrail(text);
+  if (!/\b(aviso de privacidad|privacidad)\b/.test(t)) return false;
+  if (/\b(acepto|acepta|de acuerdo|confirmo|confirmado)\b/.test(t) &&
+      !/\b(cual|que|donde|como|link|liga|enlace|ver|leer|manda|pasa|explica)\b/.test(t)) {
+    return false;
+  }
+  return /\b(cual es|que es|que dice|donde esta|donde puedo|como puedo|puedo ver|quiero ver|mandame|pasame|comparteme|link|liga|enlace|no entiendo|explicame|explica|en que consiste|para que es)\b/.test(t) ||
+    /^\s*(el\s+)?aviso de privacidad\s*\??\s*$/.test(t);
+}
+
+export function privacyNoticeExplanationReply(slotLabel?: string | null): string {
+  const next = slotLabel
+    ? `Seguimos con su cita del ${slotLabel}. ¿Acepta el aviso de privacidad para apartarla?`
+    : '¿Acepta el aviso de privacidad para continuar?';
+  return (
+    'Claro 😊 En resumen, su nombre, teléfono, correo y datos de la cita se usan solo para apartarla, enviarle confirmación y recordatorios, y darle atención administrativa. No vendemos sus datos ni los usamos para publicidad de terceros.\n' +
+    `📄 Aviso completo: ${PRIVACY_NOTICE_URL}\n${next}`
+  );
+}
+
 export interface BookingCollectedState {
   fullName?: string | null;
   phone?: string | null;
@@ -1390,6 +1419,9 @@ export function bookingContinuationFallback(
   todayLocal?: string,
 ): string | null {
   const state = bookingFlowState(history, userText, collected, todayLocal);
+  if (isPrivacyNoticeQuestion(userText)) {
+    return privacyNoticeExplanationReply(state.slotLabel);
+  }
   if (!state.active) return null;
   const normalizedUser = normalizeForGuardrail(userText);
   if (
@@ -1485,6 +1517,7 @@ export async function contextualFallbackMessage(
   }
   const continuation = bookingContinuationFallback(history, userText, collected, localDateOf(new Date(), tenantTimezone(env)));
   if (continuation) return continuation;
+  if (isPrivacyNoticeQuestion(userText)) return privacyNoticeExplanationReply();
   const info = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
   if (info) return info;
   if (history.some((h) => h.role === 'assistant')) {
@@ -5697,6 +5730,13 @@ export function classifyResultsRequest(
     /\b(ya estan|ya salieron|estan listos|estan mis|entregan mis|entrega de|recoger mis|recojo mis|enviar mis|envien mis|mandar mis|manden mis|enviarme|mandarme)\b/.test(
       t,
     ) ||
+    // Caso real 2026-12-16: «hablo para ver si ya tienen los
+    // resultados de mi Papanicolaou… fui a chequeo». Sin esto caía
+    // al clínico genérico (diagnóstico/911/agendar valoración).
+    /\b(ya )?(tienen|tiene|tendran)\b[^.!?\n]{0,35}\b(resultados?|estudios?|analisis)\b/.test(
+      t,
+    ) ||
+    /\b(resultados?|estudios?|analisis) de (mi|mis)\b/.test(t) ||
     /\b(resultados?|estudios?|analisis)\b[^.!?\n]{0,45}\b(por correo|por email|por whatsapp|a mi correo|entrega|recoger|listos?)\b/.test(
       t,
     );
@@ -6143,12 +6183,14 @@ async function deterministicResultsOrAttachmentReply(
   const queueSentence = queued
     ? 'Quedó registrado para revisión del equipo.'
     : 'Disculpe, no pude registrarlo en cola ahorita.';
+  // Resultados: registrar a humano y avisar, sin 911 (salvo
+  // emergencia real, ruta aparte) y sin vender cita/chequeo.
   const base =
     kind === 'attachment'
-      ? `Gracias 🙏 Recibí su archivo. ${queueSentence} Por este medio no puedo analizarlo ni interpretarlo; debe revisarlo la doctora en consulta.`
+      ? `Gracias 🙏 Recibí su archivo. ${queueSentence}${queued ? ' El equipo lo revisa y le avisamos por aquí.' : ''}`
       : kind === 'interpretation'
-        ? `Gracias 🙏 ${queueSentence} Por este medio no puedo interpretar estudios ni resultados; eso debe revisarlo la doctora en consulta.`
-        : `Gracias 🙏 ${queueSentence} Por este medio no puedo confirmar la entrega ni enviar resultados; debe revisarse en su expediente.`;
+        ? `Gracias 🙏 ${queueSentence}${queued ? ' El equipo lo revisa y le avisamos por aquí.' : ''}`
+        : `Gracias 🙏 ${queueSentence}${queued ? ' El equipo revisa si ya están y le avisamos por aquí.' : ''}`;
   const wantsBooking =
     /\b(agendar|agenda|agende|cita|reservar|reserva|kiero sita|quiero cita)\b/.test(
       normalizeForGuardrail(userText),
@@ -6157,9 +6199,9 @@ async function deterministicResultsOrAttachmentReply(
     ? continuation
     : wantsBooking
       ? await nextRealSlotOffer(env, ctx, userText)
-      : '¿Quiere que le ayude a agendar su chequeo?';
+      : '';
   return {
-    reply: `${base}\n${nextStep}`,
+    reply: nextStep ? `${base}\n${nextStep}` : base,
     status: 'ok',
     toolsUsed: wantsBooking && !continuation ? ['get_available_slots'] : [],
     needsHumanQueue: true,
@@ -6533,6 +6575,16 @@ export async function runAssistant(
   const cancelNegation = isCancelNegation(normalizedUser);
   const wantsCancel = wantsCancelIntent(normalizedUser);
   const wantsReschedule = /\b(reagendar|reagenda|cambiar|mover)\b[^.!?\n]{0,30}\bcita\b|\bcita\b[^.!?\n]{0,30}\b(reagendar|reagenda|cambiar|mover)\b/.test(normalizedUser);
+  // Aviso de privacidad: explicación breve + liga + aceptación,
+  // sin perder horario/datos ya recolectados ni depender del modelo.
+  if (isPrivacyNoticeQuestion(userText)) {
+    return {
+      reply: privacyNoticeExplanationReply(flowState.slotLabel),
+      status: 'ok',
+      toolsUsed: [],
+      transferredToHuman: false,
+    };
+  }
   // Consulta sola / multi-info / gracias: deterministas, sin modelo
   // y sin pedir datos. Gracias solo fuera de flujo activo (a mitad
   // de agendar la continuación manda).
@@ -6901,7 +6953,7 @@ export async function runAssistant(
   const seenPricesCents = new Set<number>();
   const seenTimesMinutes = new Set<number>();
   const seenDurationsMinutes = new Set<number>();
-  const seenToolTexts: string[] = [link];
+  const seenToolTexts: string[] = [link, PRIVACY_NOTICE_URL];
   let appointmentActionConfirmed = false;
   let transferredToHuman = false;
   let availabilityChecked = false;

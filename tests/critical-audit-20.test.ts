@@ -155,6 +155,7 @@ describe('auditoría 20: resultados deterministas sin DeepSeek', () => {
     ['¿Me interpreta mi estudio?', 'interpretation'],
     ['¿Cuándo entregan mis resultados?', 'delivery_status'],
     ['¿Ya están mis resultados?', 'delivery_status'],
+    ['Hola buen día hablo para ver si ya tienen los resultados de mi Papanicolaou el 17 de noviembre fui a chequeo con la doctora', 'delivery_status'],
     ['¿Cómo recojo mis resultados?', 'delivery_status'],
     ['¿Me pueden enviar mis resultados por correo?', 'delivery_status'],
     ['Quiero agendar cita para revisar mis resultados', null],
@@ -315,7 +316,8 @@ describe('auditoría 20: correo obligatorio, ficha y tercero', () => {
     expect(result.needsHumanQueue).toBe(true);
     expect(result.transferredToHuman).not.toBe(true);
     expect(result.reply).toMatch(/archivo|registrado|revisión/i);
-    expect(result.reply).toMatch(/chequeo/i);
+    expect(result.reply).toMatch(/equipo lo revisa y le avisamos/i);
+    expect(result.reply).not.toMatch(/911|agendar|chequeo/i);
     expect(calls.some((c) => /status\s*=\s*'pending'/.test(c.sql) && !/ai_paused\s*=\s*1/.test(c.sql))).toBe(true);
     vi.unstubAllGlobals();
   });
