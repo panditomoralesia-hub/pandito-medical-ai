@@ -184,6 +184,20 @@ export function isConsecutiveDuplicateReply(
   const ageMs = now.getTime() - previousTime;
   if (ageMs < 0 || ageMs > 10 * 60 * 1000) return false;
   if (normalizeReplyForDedupe(previous) === normalizeReplyForDedupe(reply)) return true;
+  // Una respuesta que además contesta info nueva (ubicación, precio,
+  // horario, incluye, requisitos) no es duplicado aunque cierre
+  // repitiendo la pregunta en curso. Caso 2026-12-16: pidió teléfono,
+  // la paciente preguntó ubicación y la respuesta ubicación+teléfono
+  // se suprimió por compartir intención «phone», dejándola en silencio.
+  const infoAnswer =
+    /(plaza de la paz|estamos en|cuesta|precio|incluye|no venir menstruando|atendemos de lunes|consultorio 14)/;
+  const normalizedReply = normalizeReplyForDedupe(reply);
+  if (
+    infoAnswer.test(normalizedReply) &&
+    !infoAnswer.test(normalizeReplyForDedupe(previous))
+  ) {
+    return false;
+  }
   const previousIntent = bookingQuestionIntent(previous);
   return previousIntent !== null && previousIntent === bookingQuestionIntent(reply);
 }

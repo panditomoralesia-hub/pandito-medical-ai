@@ -132,4 +132,31 @@ describe('día de semana determinista (America/Mexico_City)', () => {
     expect(continuation).toContain('miércoles 16 de diciembre');
     expect(continuation).not.toContain('martes 16');
   });
+
+  it('«Hoy a las 8» conserva el horario elegido hoy', () => {
+    const history = [
+      { role: 'assistant' as const, content: 'Para hoy tengo 6:40 p. m. y 8:00 p. m. ¿Cuál le acomoda?' },
+      { role: 'user' as const, content: 'A las 8' },
+      { role: 'assistant' as const, content: 'Le aparto el chequeo de hoy a las 8:00 p. m. ¿Me deja su nombre completo?' },
+      { role: 'user' as const, content: 'Ana Prueba López' },
+      { role: 'assistant' as const, content: '¿Me deja su teléfono de WhatsApp o móvil?' },
+      { role: 'user' as const, content: '4730000000' },
+      { role: 'assistant' as const, content: 'El horario de las 8:00 p. m. sigue disponible. ¿Me deja su correo electrónico?' },
+      { role: 'user' as const, content: 'ana.prueba@example.com' },
+      { role: 'assistant' as const, content: '¿Es paciente de RED MEDICA o particular?' },
+      { role: 'user' as const, content: 'Particular' },
+      { role: 'assistant' as const, content: '¿Es paciente recurrente o es su primera vez?' },
+      { role: 'user' as const, content: 'Primera vez' },
+      { role: 'assistant' as const, content: 'Perfecto 🙏 Ya tengo sus datos. ¿Qué día y horario le acomoda para su chequeo?' },
+    ];
+    const collected = {
+      fullName: 'Ana Prueba López', phone: '4730000000',
+      email: 'ana.prueba@example.com', coverage: 'particular',
+      visitType: 'primera vez',
+    };
+    const state = bookingFlowState(history, 'Hoy a las 8', collected, TODAY);
+    expect(state.slotLabel).toBe('miércoles 16 de diciembre a las 8:00 p.m.');
+    expect(bookingContinuationFallback(history, 'Hoy a las 8', collected, TODAY))
+      .toContain('aviso de privacidad para agendar el miércoles 16 de diciembre a las 8:00 p.m.');
+  });
 });

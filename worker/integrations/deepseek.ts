@@ -1328,6 +1328,43 @@ export function bookingFlowState(
       break;
     }
   }
+  if (!slotLabel) {
+    // «Hoy a las 8» tras ofrecer hoy 6:40/8:00: el slot elegido no
+    // siempre trae «miércoles 16 de diciembre a las 8:00» junto; sin
+    // esto el flujo perdía el horario, volvía a preguntar día/hora y
+    // el dedupe suprimía esa repetición dejando silencio (2026-12-16).
+    const validStarts = new Map([
+      ['4:40', '4:40 p.m.'], ['5:20', '5:20 p.m.'],
+      ['6', '6:00 p.m.'], ['6:00', '6:00 p.m.'],
+      ['6:40', '6:40 p.m.'], ['7:20', '7:20 p.m.'],
+      ['8', '8:00 p.m.'], ['8:00', '8:00 p.m.'],
+    ]);
+    let todayContext = false;
+    let chosenTodayTime: string | null = null;
+    const turns = [
+      ...history,
+      ...(userText ? [{ role: 'user' as const, content: userText }] : []),
+    ];
+    for (const turn of turns) {
+      const normalized = normalizeForGuardrail(turn.content);
+      if (/\bhoy\b/.test(normalized)) todayContext = true;
+      if (!todayContext) continue;
+      const times = [...normalized.matchAll(/\b(4:40|5:20|6(?::00)?|6:40|7:20|8(?::00)?)\b/g)]
+        .map((m) => validStarts.get(m[1]))
+        .filter(Boolean) as string[];
+      const uniqueTimes = [...new Set(times)];
+      const chooses =
+        turn.role === 'user'
+          ? /\b(hoy|a las|las|el de|ese|ese horario)\b/.test(normalized)
+          : /\b(aparto|apartado|queda|seguimos|horario de las|sigue disponible|confirmo el de|le confirmo el de)\b/.test(normalized);
+      if (chooses && uniqueTimes.length === 1) {
+        chosenTodayTime = uniqueTimes[0];
+      }
+    }
+    if (chosenTodayTime) {
+      slotLabel = `${dateLabelEs(todayLocal)} a las ${chosenTodayTime}`;
+    }
+  }
   const privacyAsked = /aviso de privacidad/.test(normalizedAssistants);
   const privacyConfirmed =
     privacyAsked &&
@@ -1356,7 +1393,7 @@ export function bookingContinuationFallback(
   if (!state.active) return null;
   const normalizedUser = normalizeForGuardrail(userText);
   if (
-    /\b(cuanto cuesta|precio|liga|enlace|link|quien eres|como te llamas|tu nombre)\b/.test(
+    /\b(liga|enlace|link|quien eres|como te llamas|tu nombre)\b/.test(
       normalizedUser,
     )
   ) {
@@ -5917,7 +5954,23 @@ async function deterministicWeekendScheduleReply(
   env: IntegrationEnv,
   ctx: ToolContext,
   userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+  collected?: BookingCollectedState | null,
 ): Promise<AssistantReply> {
+  const continuation = bookingContinuationFallback(
+    history,
+    userText,
+    collected,
+    localDateOf(new Date(), tenantTimezone(env)),
+  );
+  if (continuation) {
+    return {
+      reply: `Los sábados y domingos no atendemos 😊 Nuestro horario es de lunes a viernes, de 4:40 a 8:00 p. m.\n${continuation}`,
+      status: 'ok',
+      toolsUsed: [],
+      transferredToHuman: false,
+    };
+  }
   const offer = await nextRealSlotOffer(env, ctx, userText);
   return {
     reply: `Los sábados y domingos no atendemos 😊 Nuestro horario es de lunes a viernes, de 4:40 a 8:00 p. m.\n${offer}`,
@@ -6492,7 +6545,7 @@ export async function runAssistant(
   const multiInfo = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
   const multiInfoIsCompound = Boolean(multiInfo && /💲|📍|💳|🚗|✅|No venir menstruando/.test(multiInfo) && isWeekendScheduleQuestion(userText));
   if (isWeekendScheduleQuestion(userText) && !multiInfoIsCompound) {
-    return deterministicWeekendScheduleReply(env, ctx, userText);
+    return deterministicWeekendScheduleReply(env, ctx, userText, history, collectedEarly);
   }
   if (multiInfo) {
     const continuation = flowState.active && !multiInfo.includes('¿Quiere que se lo confirme')
@@ -6542,7 +6595,7 @@ export async function runAssistant(
   // sin reiniciar el flujo. Va antes de clave/demo/IA apagada porque
   // es información administrativa aprobada, no diagnóstico.
   if (isWeekendScheduleQuestion(userText)) {
-    return deterministicWeekendScheduleReply(env, ctx, userText);
+    return deterministicWeekendScheduleReply(env, ctx, userText, history, collectedEarly);
   }
   if (isStudyPreparationQuestion(userText)) {
     return deterministicStudyPreparationReply(env, ctx, userText, history);
@@ -6933,7 +6986,7 @@ export async function runAssistant(
           allowedTexts: seenToolTexts,
           activeBookingFlow:
             flowState.active &&
-            !/\b(cuanto cuesta|precio|liga|enlace|link|quien eres|como te llamas|tu nombre)\b/.test(
+            !/\b(liga|enlace|link|quien eres|como te llamas|tu nombre)\b/.test(
               normalizedUser,
             ),
           activeConversation:

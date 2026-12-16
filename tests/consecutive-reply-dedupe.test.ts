@@ -82,6 +82,16 @@ describe('dedupe respuestas consecutivas Inés', () => {
     expect(extractFullNameFromText('María López García')).toBe('María López García');
   });
 
+  it('ubicación a mitad de flujo + continuar teléfono no es duplicado', () => {
+    expect(isConsecutiveDuplicateReply(
+      'Gracias 😊 ¿Me deja su teléfono de WhatsApp o móvil?',
+      '📍 Estamos en Plaza de la Paz núm. 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.\nGracias 🙏 Seguimos con el lunes 21 de diciembre a las 6:00 p.m. ¿Me deja su teléfono de WhatsApp o móvil?',
+      justBefore,
+      now,
+      'Por donde queda la ubicación?',
+    )).toBe(false);
+  });
+
   it('no bloquea fuera de la ventana de 10 minutos', () => {
     expect(isConsecutiveDuplicateReply(
       '🏥 ¿Es paciente de RED MEDICA o particular?',

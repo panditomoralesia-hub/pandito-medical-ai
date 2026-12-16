@@ -244,3 +244,85 @@ describe('simulador duro 2026-12-15 noche: fallas reparadas', () => {
     expect(r.reply).toContain('No venir menstruando');
   });
 });
+
+describe('simulador multi-turno fuera de orden (2026-12-16)', () => {
+  const slot = 'lunes 21 de diciembre a las 6:00 p.m.';
+  const stages = [
+    {
+      name: 'nombre',
+      history: [
+        { role: 'assistant' as const, content: `Perfecto, queda el ${slot}. ¿Me deja su nombre completo?` },
+      ],
+      next: /nombre completo/i,
+    },
+    {
+      name: 'teléfono',
+      history: [
+        { role: 'assistant' as const, content: `Perfecto, queda el ${slot}. ¿Me deja su nombre completo?` },
+        { role: 'user' as const, content: 'Ana Prueba López' },
+        { role: 'assistant' as const, content: 'Gracias 😊 ¿Me deja su teléfono de WhatsApp o móvil?' },
+      ],
+      next: /teléfono de WhatsApp/i,
+    },
+    {
+      name: 'correo',
+      history: [
+        { role: 'assistant' as const, content: `Perfecto, queda el ${slot}. ¿Me deja su nombre completo?` },
+        { role: 'user' as const, content: 'Ana Prueba López' },
+        { role: 'assistant' as const, content: '¿Me deja su teléfono de WhatsApp o móvil?' },
+        { role: 'user' as const, content: '4730000000' },
+        { role: 'assistant' as const, content: '¿Me deja su correo electrónico? Es obligatorio.' },
+      ],
+      next: /correo electrónico/i,
+    },
+    {
+      name: 'cobertura',
+      history: [
+        { role: 'assistant' as const, content: `Perfecto, queda el ${slot}. ¿Me deja su nombre completo?` },
+        { role: 'user' as const, content: 'Ana Prueba López 4730000000 ana.prueba@example.com' },
+        { role: 'assistant' as const, content: '¿Es paciente de RED MEDICA o particular?' },
+      ],
+      next: /RED MEDICA o particular/i,
+    },
+    {
+      name: 'visita',
+      history: [
+        { role: 'assistant' as const, content: `Perfecto, queda el ${slot}. ¿Me deja su nombre completo?` },
+        { role: 'user' as const, content: 'Ana Prueba López 4730000000 ana.prueba@example.com particular' },
+        { role: 'assistant' as const, content: '¿Es paciente recurrente o es su primera vez?' },
+      ],
+      next: /recurrente o es su primera vez/i,
+    },
+  ];
+  const intercalated = [
+    ['Por donde queda la ubicación?', /Plaza de la Paz/],
+    ['cuánto cuesta?', /\$1,200/],
+    ['el sábado no atienden?', /[Ss]ábados y domingos no/],
+    ['puedo ir reglando?', /No venir menstruando/],
+  ] as const;
+
+  for (const stage of stages) {
+    for (const [question, answer] of intercalated) {
+      it(`${stage.name} + ${question}`, async () => {
+        const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
+        const r = await runAssistant(fakeEnv(), ctx, question, stage.history);
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(r.reply).toMatch(answer);
+        expect(r.reply).toMatch(stage.next);
+        expect(r.reply).not.toMatch(RESTART);
+      });
+    }
+  }
+
+  it('datos desordenados + ubicación conserva slot y sigue al faltante', async () => {
+    const history = [
+      { role: 'assistant' as const, content: `Perfecto, queda el ${slot}. ¿Me deja su nombre completo?` },
+      { role: 'user' as const, content: 'ana.prueba@example.com, primera vez, particular, 4730000000' },
+      { role: 'assistant' as const, content: 'Gracias 😊 ¿Me deja su nombre completo?' },
+    ];
+    const r = await runAssistant(fakeEnv(), ctx, 'dónde queda?', history);
+    expect(r.reply).toContain('Plaza de la Paz');
+    expect(r.reply).toMatch(/nombre completo/i);
+    expect(r.reply).not.toMatch(RESTART);
+  });
+});
