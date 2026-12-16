@@ -1154,10 +1154,14 @@ export async function contextualFallbackMessage(
       await deterministicRedMedicaReply(env, ctx, userText, history, collected)
     ).reply;
   }
-  return (
-    bookingContinuationFallback(history, userText, collected) ??
-    offerFallbackMessage(bookingLink, settings)
-  );
+  const continuation = bookingContinuationFallback(history, userText, collected);
+  if (continuation) return continuation;
+  const info = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
+  if (info) return info;
+  if (history.some((h) => h.role === 'assistant')) {
+    return 'Disculpe 🙏 ¿Me repite su pregunta para ayudarle bien?';
+  }
+  return offerFallbackMessage(bookingLink, settings);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1515,6 +1519,8 @@ export interface AssistantOutputFacts {
   allowedTexts?: Iterable<string>;
   /** Flujo de agendar activo: no reiniciar con saludo/precio/liga/911. */
   activeBookingFlow?: boolean;
+  /** Conversación ya iniciada: regla de oro, nunca reiniciar. */
+  activeConversation?: boolean;
   /** Trato de usted obligatorio (Inés): bloquear tú claro en salida. */
   requireUsted?: boolean;
   /** Datos ya recolectados en servidor: prohibido volver a pedirlos. */
@@ -1553,10 +1559,13 @@ export function validateAssistantReply(
       reasons.add('trato_tu');
     }
   }
-  if (facts.activeBookingFlow) {
-    // A mitad de agendar nunca se reinicia la conversación.
+  if (facts.activeBookingFlow || facts.activeConversation) {
+    // Regla de oro: conversación activa nunca se reinicia con
+    // saludo+presentación, liga de reserva ni 911 (salvo que la
+    // paciente pida liga/nombre o sea emergencia, casos que no
+    // llegan aquí con activeConversation=true).
     if (
-      /\bhola\b[^.!?\n]{0,80}\bsoy inés carranza\b|\bpuede agendar aquí\b|\bpuedes agendar aquí\b|https?:\/\/[^\s]*reservar=1|\bllame al 911\b|\bllama al 911\b/i.test(
+      /\bhola\b[^.!?\n]{0,80}\bsoy inés carranza\b|\bsoy inés carranza, secretaria personal\b|\bpuede agendar aquí\b|\bpuedes agendar aquí\b|https?:\/\/[^\s]*reservar=1|\bllame al 911\b|\bllama al 911\b/i.test(
         reply,
       )
     ) {
@@ -5581,8 +5590,8 @@ export function isRedMedicaDefinitionQuestion(
   if (term && asksMeaning) return true;
   // Convenio/cobertura sin término RED: no inventar convenio.
   if (
-    /\b(convenio|cobertura|cubre|descuento)\b/.test(t) &&
-    /\b(tienen|tiene|aceptan|hay|aplica|puedo|es|seria|cuanto|que)\b/.test(t) &&
+    /\b(convenio|cobertura|cubre|descuento|seguro)\b/.test(t) &&
+    /\b(tienen|tiene|aceptan|acepta|hay|aplica|puedo|es|seria|cuanto|que)\b/.test(t) &&
     !extractCoverageFromText(text)
   ) {
     return true;
@@ -5872,23 +5881,28 @@ export function isThanksOrFarewellOnly(text: string): boolean {
 /**
  * Multi-pregunta administrativa (precio+ubicación+reglando, etc.):
  * compone TODAS las respuestas confirmadas sin perder ninguna y
- * sin pedir datos. Solo con 2+ intenciones claras.
+ * sin pedir datos. También una sola intención clara (precio,
+ * ubicación, horario, incluye) para no depender del modelo.
  */
 export function deterministicMultiInfoReply(
   userText: string,
   settings: AiSettings | null,
+  opts: { allowSingle?: boolean } = {},
 ): string | null {
   const t = normalizeForGuardrail(userText);
   const offer = effectiveMainOffer(settings);
   if (!isConfirmedClinicOffer(settings, offer)) return null;
-  const asksPrice = /\b(cuanto cuesta|cuanto es|precio|costo|cuesta)\b/.test(t);
-  const asksLocation = /\b(donde estan|donde queda|donde es|ubicacion|direccion|como llego)\b/.test(t);
+  const asksPrice = /\b(cuanto cuesta|kuanto kuesta|cuanto es|precio|presio|costo|cuesta|kuesta|vale)\b/.test(t);
+  const asksLocation = /\b(donde estan|onde estan|donde queda|onde queda|donde es|ubicacion|uvicacion|direccion|direcsion|como llego|domicilio)\b/.test(t);
   const asksRequirements = isStudyPreparationQuestion(userText);
-  const asksHours = /\b(horario|horarios|a que hora|que dias|cuando atienden)\b/.test(t);
-  const asksIncludes = /\b(que incluye|incluye|incluido)\b/.test(t) && !mentionsConsultaSola(userText);
+  const asksHours = /\b(horario|horarios|orario|orarios|a que hora|que dias|cuando atienden|cuando abren|a que oras)\b/.test(t);
+  const asksIncludes = /\b(que incluye|ke incluye|incluye|inclulle|incluido|que trae|que contiene)\b/.test(t) && !mentionsConsultaSola(userText);
   const count = [asksPrice, asksLocation, asksRequirements, asksHours, asksIncludes]
     .filter(Boolean).length;
-  if (count < 2) return null;
+  if (count < 1) return null;
+  // Requisitos solos los atiende su intent (con siguiente paso).
+  if (count === 1 && asksRequirements) return null;
+  if (count === 1 && !opts.allowSingle) return null;
   const parts: string[] = [];
   if (asksPrice) {
     parts.push(
@@ -6017,9 +6031,18 @@ export async function runAssistant(
   ) {
     return deterministicConsultaSolaReply(env, ctx, userText);
   }
-  const multiInfo = deterministicMultiInfoReply(userText, settings);
-  if (multiInfo && !flowState.active) {
-    return { reply: multiInfo, status: 'ok', toolsUsed: [], transferredToHuman: false };
+  if (isWeekendScheduleQuestion(userText)) {
+    return deterministicWeekendScheduleReply(env, ctx, userText);
+  }
+  const multiInfo = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
+  if (multiInfo) {
+    const continuation = flowState.active
+      ? bookingContinuationFallback(history, userText, collectedEarly)
+      : null;
+    return {
+      reply: continuation ? `${multiInfo}\n${continuation}` : multiInfo,
+      status: 'ok', toolsUsed: [], transferredToHuman: false,
+    };
   }
   if (isThanksOrFarewellOnly(userText) && !flowState.active) {
     return {
@@ -6047,6 +6070,11 @@ export async function runAssistant(
     if (continuation) return continuation;
     if (isThanksOrFarewellOnly(userText)) {
       return 'Con gusto 😊 Que tenga un excelente día.';
+    }
+    const info = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
+    if (info) return info;
+    if (history.some((h) => h.role === 'assistant')) {
+      return 'Disculpe 🙏 ¿Me repite su pregunta para ayudarle bien?';
     }
     return offerFallbackMessage(link, settings);
   };
@@ -6438,6 +6466,11 @@ export async function runAssistant(
           activeBookingFlow:
             flowState.active &&
             !/\b(cuanto cuesta|precio|liga|enlace|link|quien eres|como te llamas|tu nombre)\b/.test(
+              normalizedUser,
+            ),
+          activeConversation:
+            history.some((h) => h.role === 'assistant') &&
+            !/\b(liga|enlace|link|quien eres|como te llamas|tu nombre|emergencia|urgencia)\b/.test(
               normalizedUser,
             ),
           // Usted siempre (Punto 3), sin depender del nombre ni de
