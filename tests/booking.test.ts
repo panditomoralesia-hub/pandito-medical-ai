@@ -358,16 +358,16 @@ describe('folio, token y normalización', () => {
   });
 });
 
-describe('planNotificationJobs (confirmación + 24h + 2h)', () => {
+describe('planNotificationJobs (confirmación + mañana mismo día + 2h)', () => {
   it('canal both: 3 momentos x 2 canales, sin WhatsApp', () => {
-    const jobs = planNotificationJobs('2027-01-06T15:00:00.000Z', 'both', NOW);
+    const jobs = planNotificationJobs('2027-01-06T22:40:00.000Z', 'both', NOW); // 4:40 p. m. local
     expect(jobs).toHaveLength(6);
     expect(new Set(jobs.map((j) => j.channel))).toEqual(new Set(['email', 'messenger']));
     expect(jobs.filter((j) => j.kind === 'reminder_24h')[0]?.scheduledAt).toBe(
-      '2027-01-05T15:00:00.000Z',
+      '2027-01-06T15:00:00.000Z', // 9:00 a. m. local del mismo día
     );
     expect(jobs.filter((j) => j.kind === 'reminder_2h')[0]?.scheduledAt).toBe(
-      '2027-01-06T13:00:00.000Z',
+      '2027-01-06T20:40:00.000Z',
     );
     expect(jobs.filter((j) => j.kind === 'confirmation')[0]?.scheduledAt).toBe(
       NOW.toISOString(),
@@ -375,13 +375,13 @@ describe('planNotificationJobs (confirmación + 24h + 2h)', () => {
   });
 
   it('reserva cercana: se omiten recordatorios ya vencidos', () => {
-    // Cita en 3 h: el de 24 h ya pasó, el de 2 h sigue vigente.
+    // Cita en 3 h: el de la mañana ya no aplica, el de 2 h sigue vigente.
     const jobs = planNotificationJobs('2027-01-04T17:00:00.000Z', 'email', NOW);
     expect(jobs.map((j) => j.kind)).toEqual(['confirmation', 'reminder_2h']);
   });
 
   it('reagendar usa plantilla de cambio de horario', () => {
-    const jobs = planNotificationJobs('2027-01-06T15:00:00.000Z', 'messenger', NOW, 'rescheduled');
+    const jobs = planNotificationJobs('2027-01-06T22:40:00.000Z', 'messenger', NOW, 'rescheduled');
     expect(jobs[0]).toMatchObject({
       templateKey: 'appointment_rescheduled',
       kind: 'rescheduled',
@@ -2035,8 +2035,8 @@ describe('cierre final booking: idempotencia, folio, huérfanos, waitlist', () =
 /* ------------------------------------------------------------------ */
 
 describe('notificationJobFilter: filtro antes del batch (crear/cancelar)', () => {
-  // Martes 16:40 local: a >24 h de NOW (lun 08:00), así el plan
-  // completo es confirmación + 24 h + 2 h por canal elegido.
+  // Martes 16:40 local: el plan completo es confirmación +
+  // mañana del mismo día 9:00 + 2 h por canal elegido.
   const FUTURE_START = '2027-01-05T22:40:00.000Z';
   const EXISTING_BOTH = {
     id: 'patient-1',
@@ -2109,7 +2109,7 @@ describe('notificationJobFilter: filtro antes del batch (crear/cancelar)', () =>
     });
   }
 
-  it('sin filtro van todos: confirmación + 24 h + 2 h x email/messenger, pending', async () => {
+  it('sin filtro van todos: confirmación + mañana mismo día + 2 h x email/messenger, pending', async () => {
     const { db, created } = await createBoth();
     expect(created.appointment.startAt).toBe(FUTURE_START);
     expect(jobKindChannels(db)).toEqual([
@@ -2122,9 +2122,9 @@ describe('notificationJobFilter: filtro antes del batch (crear/cancelar)', () =>
     ]);
     const jobs = jobStatementsOf(db);
     for (const st of jobs) expect(st.binds[9]).toBe('pending');
-    // Momentos: confirmación ahora, 24 h y 2 h antes del inicio.
+    // Momentos: confirmación ahora, 9:00 a. m. del día de la cita y 2 h antes.
     expect(jobs[0].binds[8]).toBe(NOW.toISOString());
-    expect(jobs[2].binds[8]).toBe('2027-01-04T22:40:00.000Z');
+    expect(jobs[2].binds[8]).toBe('2027-01-05T15:00:00.000Z');
     expect(jobs[4].binds[8]).toBe('2027-01-05T20:40:00.000Z');
     // Canal solo email/messenger: jamás WhatsApp en el batch.
     const allBinds = db.batchStatements.flatMap((st) => st.binds.map(String));
@@ -2142,7 +2142,7 @@ describe('notificationJobFilter: filtro antes del batch (crear/cancelar)', () =>
     // El predicado vio el plan completo (6) antes de insertar.
     expect(seen).toHaveLength(6);
     expect(seen).toContain('reminder_2h:messenger');
-    // Solo nacen confirmación y recordatorio 24 h por correo: el
+    // Solo nacen confirmación y recordatorio de la mañana por correo: el
     // aviso apagado no existe ni como 'pending' para el cron.
     expect(jobKindChannels(db)).toEqual(['confirmation:email', 'reminder_24h:email']);
     for (const st of jobStatementsOf(db)) {

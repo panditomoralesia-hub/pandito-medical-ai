@@ -74,7 +74,7 @@ describe('Punto 2: tenant real sin textos demo ni negación de correo', () => {
     const confirmFaq = site.faq.find(f => /confirmación o recordatorio/i.test(f.question));
     expect(confirmFaq?.answer).toBe(CONFIRMACION_REAL);
     expect(confirmFaq?.answer).toMatch(/correo electrónico \(obligatorio\)/);
-    expect(confirmFaq?.answer).toMatch(/recordatorios de 24 h y 2 h/);
+    expect(confirmFaq?.answer).toMatch(/recordatorios de las 9:00 a\. m\. del día de tu cita y 2 h antes/);
     expect(confirmFaq?.answer).toMatch(/Messenger cuando ese canal está vinculado/);
     // FAQ de agendar conserva el flujo y ya no niega el correo.
     const agendar = site.faq.find(f => f.question === '¿Cómo agendo?');

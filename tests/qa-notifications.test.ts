@@ -185,20 +185,25 @@ describe('dedupe e idempotencia', () => {
     expect(dedupeJobs([])).toEqual({ kept: [], duplicates: [] });
   });
 
-  it('8. planNotificationJobs: confirmación+24h+2h por canal, omite vencidos; generación evita falso duplicado A→B→A', () => {
+  it('8. planNotificationJobs: confirmación+mañana mismo día+2h por canal, omite vencidos; generación evita falso duplicado A→B→A', () => {
     const now = new Date('2027-01-04T15:00:00.000Z');
-    const jobs = planNotificationJobs('2027-01-06T15:00:00.000Z', 'both', now);
+    const jobs = planNotificationJobs('2027-01-06T22:40:00.000Z', 'both', now); // 4:40 p. m. local
     expect(jobs.map((j) => `${j.kind}:${j.channel}:${j.scheduledAt}`)).toEqual([
       'confirmation:email:2027-01-04T15:00:00.000Z',
       'confirmation:messenger:2027-01-04T15:00:00.000Z',
-      'reminder_24h:email:2027-01-05T15:00:00.000Z',
-      'reminder_24h:messenger:2027-01-05T15:00:00.000Z',
-      'reminder_2h:email:2027-01-06T13:00:00.000Z',
-      'reminder_2h:messenger:2027-01-06T13:00:00.000Z',
+      'reminder_24h:email:2027-01-06T15:00:00.000Z',
+      'reminder_24h:messenger:2027-01-06T15:00:00.000Z',
+      'reminder_2h:email:2027-01-06T20:40:00.000Z',
+      'reminder_2h:messenger:2027-01-06T20:40:00.000Z',
     ]);
-    // Borde: recordatorio exactamente en `now` ya venció (atMs <= now) y se omite.
+    // Borde: agendada el mismo día a las 9:00 a. m. local, el de la
+    // mañana ya venció y solo queda el de 2 h.
     expect(
-      planNotificationJobs('2027-01-05T15:00:00.000Z', 'email', now).map((j) => j.kind),
+      planNotificationJobs(
+        '2027-01-06T22:40:00.000Z',
+        'email',
+        new Date('2027-01-06T15:00:00.000Z'),
+      ).map((j) => j.kind),
     ).toEqual(['confirmation', 'reminder_2h']);
     // Cita en 1 h: solo confirmación.
     expect(

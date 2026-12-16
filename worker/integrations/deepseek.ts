@@ -3110,7 +3110,7 @@ async function enqueueAppointmentNotices(
           channel,
           scheduledAt: now.toISOString(),
         }))
-      : planNotificationJobs(String(appt.starts_at), notifyChannel, now, 'rescheduled');
+      : planNotificationJobs(String(appt.starts_at), notifyChannel, now, 'rescheduled', tenantTimezone(env));
   // Mismo criterio que admin: el aviso transaccional
   // (cancelled/rescheduled) no tiene interruptor, pero los
   // recordatorios 24 h/2 h que acompañan al reagendado sí leen

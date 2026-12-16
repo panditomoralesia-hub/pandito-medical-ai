@@ -92,8 +92,8 @@ de confirmar, y guarda todo en el panel de tu consultorio.</p>
 </div>
 <div class="card">
 <h2>📧 Confirmación y recordatorios</h2>
-<p>Cada cita se confirma por correo y Messenger, con recordatorios 24 horas
-y 2 horas antes, para que tus pacientes no falten ni lleguen sin los
+<p>Cada cita se confirma por correo y Messenger, con recordatorio a las 9:00 a. m. del día de la cita
+y otro 2 horas antes, para que tus pacientes no falten ni lleguen sin los
 requisitos de su estudio.</p>
 </div>
 <div class="card">

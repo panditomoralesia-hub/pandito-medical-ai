@@ -2203,7 +2203,7 @@ describe('Automations DeepSeek: mismo criterio que automationRule del admin', ()
     }
     // En el filtro de jobs: regla sms en todo = no nace ningún aviso.
     const now = new Date();
-    const start = new Date(now.getTime() + 3 * 24 * 60 * 60_000).toISOString();
+    const startDate = new Date(now.getTime() + 3 * 24 * 60 * 60_000); startDate.setUTCHours(22, 40, 0, 0); const start = startDate.toISOString(); // 4:40 p. m. local
     const smsAll = {
       confirmation: { enabled: true, channel: 'sms' },
       reminder24h: { enabled: true, channels: ['sms'] },
@@ -2252,9 +2252,9 @@ describe('Automations DeepSeek: mismo criterio que automationRule del admin', ()
     expect(automationAllowsNotification(off, 'cancelled', 'whatsapp')).toBe(false);
   });
 
-  it('filtro de jobs planeados both: seed deja confirmación+24 h Messenger', () => {
+  it('filtro de jobs planeados both: seed deja confirmación+mañana Messenger', () => {
     const now = new Date();
-    const start = new Date(now.getTime() + 3 * 24 * 60 * 60_000).toISOString();
+    const startDate = new Date(now.getTime() + 3 * 24 * 60 * 60_000); startDate.setUTCHours(22, 40, 0, 0); const start = startDate.toISOString(); // 4:40 p. m. local
     const created = filterNotificationJobsByAutomations(
       planNotificationJobs(start, 'both', now, 'created'),
       SEED_AUTOMATIONS,
@@ -2289,9 +2289,9 @@ describe('Automations DeepSeek: mismo criterio que automationRule del admin', ()
   it('creación vía IA: notificationJobFilter pre-batch, sin cancelación post-commit', () => {
     // El predicado que la recepcionista pasa a createAppointment con su
     // snapshot de automations: canal de la reserva = messenger, seed
-    // deja confirmación + 24 h y apaga el de 2 h antes de insertar.
+    // deja confirmación + mañana y apaga el de 2 h antes de insertar.
     const now = new Date();
-    const start = new Date(now.getTime() + 3 * 24 * 60 * 60_000).toISOString();
+    const startDate = new Date(now.getTime() + 3 * 24 * 60 * 60_000); startDate.setUTCHours(22, 40, 0, 0); const start = startDate.toISOString(); // 4:40 p. m. local
     const planned = planNotificationJobs(start, 'messenger', now, 'created');
     const kept = planned.filter((job) =>
       automationAllowsNotification(SEED_AUTOMATIONS, job.kind, job.channel),

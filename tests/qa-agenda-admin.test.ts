@@ -26,7 +26,7 @@
  *
  * Datos 100% ficticios. Fechas dinámicas: lunes futuro (>= 7 días) en
  * America/Mexico_City, lugares reales 16:40/17:20/… chequeo de 40 min,
- * para que recordatorios 24 h/2 h siempre queden en el futuro y el test
+ * para que recordatorios mañana/2 h siempre queden en el futuro y el test
  * no caduque.
  */
 import { Hono } from 'hono';
@@ -36,7 +36,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { requireSameOrigin } from '../worker/auth/middleware';
 import { hashSessionToken } from '../worker/auth/session';
-import { addDays, zonedTimeToUtc } from '../worker/booking/availability';
+import { addDays, localDateOf, zonedTimeToUtc } from '../worker/booking/availability';
 import type { AppEnv, Env } from '../worker/lib/types';
 import { adminRouter } from '../worker/routes/admin';
 
@@ -325,7 +325,7 @@ async function makeWorld(envOver: Record<string, string | undefined> = {}) {
     if (jobs !== 'none') {
       const plan: [string, string][] = [
         ...(jobs === 'full' ? [['appointment_confirmation', new Date().toISOString()] as [string, string]] : []),
-        ['appointment_reminder', plusMin(startsAt, -24 * 60)],
+        ['appointment_reminder', zonedTimeToUtc(localDateOf(new Date(startsAt), TZ), '09:00', TZ).toISOString()],
         ['appointment_reminder', plusMin(startsAt, -2 * 60)],
       ];
       plan.forEach(([templateKey, scheduledAt], i) => {
@@ -435,7 +435,7 @@ describe('POST /api/admin/appointments (crear)', () => {
     expect(w.slotsOf((await jsonOf(next)).appointment.id)).toHaveLength(8);
   });
 
-  it('A-01: crear genera jobs confirmación + recordatorios 24 h/2 h por correo', async () => {
+  it('A-01: crear genera jobs confirmación + recordatorios mañana mismo día/2 h por correo', async () => {
     const w = await makeWorld();
     const startAt = slot(MON, '16:40');
     const before = Date.now();
@@ -464,7 +464,7 @@ describe('POST /api/admin/appointments (crear)', () => {
     }
     const reminders = jobs.filter((j) => j.template_key === 'appointment_reminder')
       .map((j) => j.scheduled_at).sort();
-    expect(reminders).toEqual([plusMin(startAt, -24 * 60), plusMin(startAt, -2 * 60)]);
+    expect(reminders).toEqual([zonedTimeToUtc(MON, '09:00', TZ).toISOString(), plusMin(startAt, -2 * 60)]);
     const confirmation = jobs.find((j) => j.template_key === 'appointment_confirmation')!;
     expectProcessedDemo(confirmation);
     expect(Date.parse(String(confirmation.scheduled_at))).toBeGreaterThanOrEqual(before - 1000);
@@ -783,7 +783,7 @@ describe('reagendar cita admin (PATCH startAt)', () => {
     expectProcessedDemo(fresh.find((j) => j.template_key === 'appointment_rescheduled')!);
     const reminders = pending.filter((j) => j.template_key === 'appointment_reminder')
       .map((j) => j.scheduled_at).sort();
-    expect(reminders).toEqual([plusMin(newStart, -24 * 60), plusMin(newStart, -2 * 60)]);
+    expect(reminders).toEqual([zonedTimeToUtc(localDateOf(new Date(newStart), TZ), '09:00', TZ).toISOString(), plusMin(newStart, -2 * 60)]);
     for (const job of fresh) {
       // Ningún aviso pendiente puede seguir anunciando la hora vieja como
       // horario de la cita (previousStartsAt sí puede llevarla, como dato).
@@ -816,7 +816,7 @@ describe('reagendar cita admin (PATCH startAt)', () => {
     expect(pending).toHaveLength(2); // solo los recordatorios del horario A
     expect(pending.filter((j) => j.template_key === 'appointment_reminder')
       .map((j) => j.scheduled_at).sort())
-      .toEqual([plusMin(a, -24 * 60), plusMin(a, -2 * 60)]);
+      .toEqual([zonedTimeToUtc(MON, '09:00', TZ).toISOString(), plusMin(a, -2 * 60)]);
     // 9 jobs en total: recordatorios A y B cancelados (4); confirmación y
     // los 2 avisos de reagendado procesados demo, nunca enviados (3).
     expect(w.jobsOf(id)).toHaveLength(9);
@@ -2875,7 +2875,7 @@ describe('notificaciones con automations y canal messenger/both', () => {
     );
 
     // Crear canal both: sin confirmación (automation apagada), sin
-    // recordatorio 2 h, y el de 24 h solo por Messenger (sin correo).
+    // recordatorio 2 h, y el de la mañana solo por Messenger (sin correo).
     const created = await w.req('/api/admin/appointments', {
       user: 'user-admin-a', method: 'POST',
       body: createBody(slot(MON, '16:40'), { notifyChannel: 'both' }),
@@ -2888,7 +2888,7 @@ describe('notificaciones con automations y canal messenger/both', () => {
     expect(createdJobs[0]).toMatchObject({
       template_key: 'appointment_reminder', channel: 'messenger', status: 'pending',
       recipient: '1234567890123456',
-      scheduled_at: plusMin(slot(MON, '16:40'), -24 * 60),
+      scheduled_at: zonedTimeToUtc(MON, '09:00', TZ).toISOString(),
     });
 
     // Cancelar: el aviso de cancelación no tiene clave de automation, sale
@@ -2948,7 +2948,7 @@ describe('notificaciones con automations y canal messenger/both', () => {
     expect(pending).toHaveLength(1);
     expect(pending[0]).toMatchObject({
       channel: 'messenger',
-      scheduled_at: plusMin(slot(MON, '18:00'), -24 * 60),
+      scheduled_at: zonedTimeToUtc(MON, '09:00', TZ).toISOString(),
     });
   });
 });

@@ -327,8 +327,13 @@ class FakeDb {
 const DAY = 86400000;
 const startIn = (days: number) => {
   const d = new Date(Date.now() + days * DAY);
-  d.setMinutes(0, 0, 0);
+  d.setUTCHours(22, 40, 0, 0); // 4:40 p. m. America/Mexico_City
   return d;
+};
+const morningOf = (start: Date) => {
+  const d = new Date(start);
+  d.setUTCHours(15, 0, 0, 0); // 9:00 a. m. local del mismo día
+  return d.toISOString();
 };
 
 function seedPatient(db: FakeDb, over: Row = {}): Row {
@@ -415,7 +420,7 @@ beforeEach(() => {
 /* ------------------------------------------------------------------ */
 
 describe('crear cita desde admin programa jobs', () => {
-  it('email: confirmación + 24 h + 2 h en el batch, sin token manage, Google create', async () => {
+  it('email: confirmación + mañana mismo día + 2 h en el batch, sin token manage, Google create', async () => {
     const db = new FakeDb();
     seedPatient(db);
     const start = startIn(3);
@@ -427,7 +432,7 @@ describe('crear cita desde admin programa jobs', () => {
     expect(json?.notificationsScheduled).toBe(3);
     expect(kinds(db)).toEqual(['confirmation:email', 'reminder_24h:email', 'reminder_2h:email']);
     const byKind = Object.fromEntries(db.jobs.map((j) => [JSON.parse(j.payload_json).kind, j]));
-    expect(byKind.reminder_24h.scheduled_at).toBe(new Date(start.getTime() - DAY).toISOString());
+    expect(byKind.reminder_24h.scheduled_at).toBe(morningOf(start));
     expect(byKind.reminder_2h.scheduled_at).toBe(new Date(start.getTime() - 2 * 3600000).toISOString());
     expect(byKind.confirmation.template_key).toBe('appointment_confirmation');
     for (const j of db.jobs) {
@@ -573,7 +578,7 @@ describe('cancelar, reagendar y cerrar desde admin', () => {
     expect(google.calls.map((x) => x.action)).toEqual(['delete']);
   });
 
-  it('reagendar: cancela recordatorios viejos y programa aviso + 24 h/2 h nuevos, Google update', async () => {
+  it('reagendar: cancela recordatorios viejos y programa aviso + mañana/2 h nuevos, Google update', async () => {
     const db = new FakeDb();
     seedPatient(db);
     seedAppointment(db);
@@ -588,7 +593,7 @@ describe('cancelar, reagendar y cerrar desde admin', () => {
     expect(db.jobs.filter((j) => ['job-1', 'job-2'].includes(j.id)).every((j) => j.status === 'cancelled')).toBe(true);
     expect(kinds(db)).toEqual(['reminder_24h:email', 'reminder_2h:email', 'rescheduled:email']);
     const reminder = db.jobs.find((j) => j.status === 'pending' && JSON.parse(j.payload_json).kind === 'reminder_24h');
-    expect(reminder?.scheduled_at).toBe(new Date(newStart.getTime() - DAY).toISOString());
+    expect(reminder?.scheduled_at).toBe(morningOf(newStart));
     expect(JSON.parse(reminder!.payload_json).startsAt).toBe(newStart.toISOString());
     expect(reminder!.payload_json).not.toMatch(/manage/i);
     expect(google.calls.map((x) => x.action)).toEqual(['update']);

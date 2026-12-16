@@ -106,6 +106,7 @@ import {
   localDateOf,
   parseBookingConfig,
   slotStartsFor,
+  zonedTimeToUtc,
   type BookingConfig,
 } from './availability';
 
@@ -258,7 +259,12 @@ export function isManageTokenExpired(endsAtIso: string, now: Date): boolean {
 export interface PlannedJob {
   /** Clave de plantilla (worker/integrations/templates.ts, agente 7). */
   templateKey: string;
-  /** Momento lógico: distingue recordatorio 24 h vs 2 h (misma plantilla). */
+  /**
+   * Momento lógico: distingue recordatorio de la mañana del mismo día
+   * vs 2 h (misma plantilla). `reminder_24h` se conserva como clave
+   * interna histórica para no romper automatizaciones ya guardadas;
+   * ya NO significa «24 h antes» ni sale la noche anterior.
+   */
   kind: 'confirmation' | 'reminder_24h' | 'reminder_2h' | 'rescheduled' | 'cancelled';
   channel: 'email' | 'messenger';
   scheduledAt: string;
@@ -303,20 +309,79 @@ export function filterPlannedNotificationJobs(
   });
 }
 
+/** Recordatorio principal: 9:00 a. m. local del MISMO día de la cita. */
+export const SAME_DAY_REMINDER_LOCAL_TIME = '09:00';
+/** Ningún recordatorio se programa antes de las 8:00 ni desde las 21:00 local. */
+export const REMINDER_SAFE_START_LOCAL_TIME = '08:00';
+export const REMINDER_SAFE_END_LOCAL_TIME = '21:00';
+
+function validTimeZoneOrDefault(timeZone: string | null | undefined): string {
+  const candidate = typeof timeZone === 'string' ? timeZone.trim() : '';
+  if (!candidate) return DEFAULT_TIMEZONE;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: candidate }).format(new Date(0));
+    return candidate;
+  } catch {
+    return DEFAULT_TIMEZONE;
+  }
+}
+
 /**
- * Jobs de aviso de una cita: confirmación inmediata + recordatorios
- * 24 h y 2 h antes, por cada canal elegido. Recordatorios cuyo momento
- * ya pasó se omiten (ej. reserva para dentro de 3 h: solo el de 2 h).
+ * Momentos de recordatorio (decisión de Pandito, 2026-12-16):
+ * 1) mañana del mismo día, 9:00 a. m. local — nunca la noche anterior;
+ * 2) 2 h antes si todavía sirve y cae en horario decente.
+ * El de la mañana solo nace si aún no pasa, deja >=3 h para prepararse
+ * y no queda pegado al de 2 h (al menos 1 h entre ambos). Para citas
+ * muy temprano/tarde, el de 2 h se acota a 8:00–21:00 local del mismo
+ * día; si al acotarlo ya no deja 15 min, se omite en vez de despertar
+ * a la paciente de madrugada.
+ */
+export function reminderScheduleMs(
+  startsAtIso: string,
+  now: Date,
+  timeZone: string = DEFAULT_TIMEZONE,
+): { morningMs: number | null; twoHoursMs: number | null } {
+  const startMs = new Date(startsAtIso).getTime();
+  if (!Number.isFinite(startMs) || !Number.isFinite(now.getTime())) {
+    return { morningMs: null, twoHoursMs: null };
+  }
+  const tz = validTimeZoneOrDefault(timeZone);
+  const startDate = localDateOf(new Date(startMs), tz);
+  const safeStartMs = zonedTimeToUtc(startDate, REMINDER_SAFE_START_LOCAL_TIME, tz).getTime();
+  const safeEndMs = zonedTimeToUtc(startDate, REMINDER_SAFE_END_LOCAL_TIME, tz).getTime();
+  let twoHoursMs = Math.min(
+    Math.max(startMs - 2 * 60 * MINUTE_MS, safeStartMs),
+    safeEndMs,
+  );
+  if (twoHoursMs <= now.getTime() || startMs - twoHoursMs < 15 * MINUTE_MS) {
+    twoHoursMs = Number.NaN;
+  }
+  const morningMs = zonedTimeToUtc(startDate, SAME_DAY_REMINDER_LOCAL_TIME, tz).getTime();
+  const morningUseful =
+    morningMs > now.getTime() &&
+    startMs - morningMs >= 3 * 60 * MINUTE_MS &&
+    (!Number.isFinite(twoHoursMs) || twoHoursMs - morningMs >= 60 * MINUTE_MS);
+  return {
+    morningMs: morningUseful ? morningMs : null,
+    twoHoursMs: Number.isFinite(twoHoursMs) ? twoHoursMs : null,
+  };
+}
+
+/**
+ * Jobs de aviso de una cita: confirmación inmediata + recordatorio
+ * 9:00 a. m. del mismo día + recordatorio 2 h antes (si aplica), por
+ * cada canal elegido. Ya no hay recordatorio 24 h / noche anterior.
  */
 export function planNotificationJobs(
   startsAtIso: string,
   notifyChannel: NotifyChannel,
   now: Date,
   kind: 'created' | 'rescheduled' = 'created',
+  timeZone: string = DEFAULT_TIMEZONE,
 ): PlannedJob[] {
   const channels: ('email' | 'messenger')[] =
     notifyChannel === 'both' ? ['email', 'messenger'] : [notifyChannel];
-  const startMs = new Date(startsAtIso).getTime();
+  const reminders = reminderScheduleMs(startsAtIso, now, timeZone);
   const plan: { templateKey: string; kind: PlannedJob['kind']; atMs: number }[] = [
     {
       templateKey:
@@ -324,26 +389,29 @@ export function planNotificationJobs(
       kind: kind === 'created' ? 'confirmation' : 'rescheduled',
       atMs: now.getTime(),
     },
-    {
-      templateKey: 'appointment_reminder',
-      kind: 'reminder_24h',
-      atMs: startMs - 24 * 60 * MINUTE_MS,
-    },
-    {
-      templateKey: 'appointment_reminder',
-      kind: 'reminder_2h',
-      atMs: startMs - 2 * 60 * MINUTE_MS,
-    },
+    ...(reminders.morningMs === null
+      ? []
+      : [{
+          templateKey: 'appointment_reminder',
+          kind: 'reminder_24h' as const,
+          atMs: reminders.morningMs,
+        }]),
+    ...(reminders.twoHoursMs === null
+      ? []
+      : [{
+          templateKey: 'appointment_reminder',
+          kind: 'reminder_2h' as const,
+          atMs: reminders.twoHoursMs,
+        }]),
   ];
   const jobs: PlannedJob[] = [];
   for (const item of plan) {
-    if (item.kind !== plan[0].kind && item.atMs <= now.getTime()) continue;
     for (const channel of channels) {
       jobs.push({
         templateKey: item.templateKey,
         kind: item.kind,
         channel,
-        scheduledAt: new Date(Math.max(item.atMs, now.getTime())).toISOString(),
+        scheduledAt: new Date(item.atMs).toISOString(),
       });
     }
   }
@@ -1748,7 +1816,7 @@ export async function createAppointment(
       : generateManageToken();
     const manageTokenHash = await hashToken(manageToken);
 
-    const jobs = planNotificationJobs(startsAt, input.notifyChannel, now, 'created');
+    const jobs = planNotificationJobs(startsAt, input.notifyChannel, now, 'created', tenant.timezone || DEFAULT_TIMEZONE);
     // REVIEW-3 #2: payload SIN manage token/enlace personal. Solo
     // appointmentId + folio; {{manage_url}} en plantillas caerá a la URL
     // genérica de reserva y el enlace personal va solo en el
@@ -2346,7 +2414,7 @@ export async function rescheduleByManageToken(
   });
   const endsAt = new Date(startMs + service.duration_minutes * MINUTE_MS).toISOString();
   const patient = await patientForJobs(db, appointment.tenant_id, appointment.patient_id);
-  const jobs = planNotificationJobs(startsAt, appointment.notify_channel, now, 'rescheduled');
+  const jobs = planNotificationJobs(startsAt, appointment.notify_channel, now, 'rescheduled', tenant.timezone || DEFAULT_TIMEZONE);
 
   // Guarda de estado dentro del batch (REVIEW-3 #4): el UPDATE solo
   // gana si la cita sigue cancelable, en el horario leído y sin

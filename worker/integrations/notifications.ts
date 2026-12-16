@@ -34,7 +34,7 @@
  *   ya encola correo: duplicar sería spam). Sin correo/consentimiento
  *   no se inventa destino: el job queda skipped como antes. El log del
  *   fallback lleva canal/recipient de correo, no de Messenger.
- * - Frescura de recordatorios: el de 24 h que se atrasó hasta quedar
+ * - Frescura de recordatorios: el de la mañana del mismo día que se atrasó hasta quedar
  *   a <=3 h de la cita no sale (quedaría pegado al de 2 h, dos avisos
  *   seguidos); el de 2 h con la cita a <15 min tampoco (ya no sirve
  *   para prepararse). Ambos cuentan en summary.staleReminder y se
@@ -128,6 +128,12 @@ import {
   hashManageToken,
   strongManageSecret,
 } from '../booking/manage-token';
+import {
+  addDays,
+  localDateOf,
+  utcToZonedParts,
+  zonedTimeToUtc,
+} from '../booking/availability';
 import {
   DEFAULT_TEMPLATES,
   MAX_ATTEMPTS,
@@ -406,8 +412,10 @@ export interface ProcessSummary {
    * no por correo. >0 = revisar last_error unknown_maybe_sent.
    */
   unknownMaybeSent: number;
-  /** Recordatorios suprimidos por frescura (24 h pegado al de 2 h, 2 h tardío). */
+  /** Recordatorios suprimidos por frescura (mañana pegado al de 2 h, 2 h tardío). */
   staleReminder: number;
+  /** Recordatorios movidos a las 9:00 a. m. por caer en horario nocturno. */
+  deferredQuietHours: number;
 }
 
 export interface ProcessOptions {
@@ -890,14 +898,15 @@ async function latestNotificationsConsent(
 
 /**
  * Ventanas de frescura de recordatorios (pura, exportada para tests):
- * - reminder_24h: solo sale si la cita aún está a >3 h. Atrasado hasta
+ * - reminder_24h (clave histórica; hoy es el de las 9:00 a. m. del
+ *   mismo día): solo sale si la cita aún está a >3 h. Atrasado hasta
  *   <=3 h quedaría pegado al recordatorio de 2 h (dos avisos casi
  *   seguidos, el segundo a <=1 h); se suprime y el de 2 h cubre.
  * - reminder_2h: solo sale si la cita está a >=15 min. Más tarde ya no
  *   da tiempo de prepararse/llegar y solo interrumpe.
  * El kind del payload manda (lo escribe el servidor al encolar); en
  * filas viejas sin kind se infiere del adelanto programado
- * (starts_at - scheduled_at: >=12 h = 24 h, <=4 h = 2 h). Ojo:
+ * (starts_at - scheduled_at: >=5 h = mañana, <=4 h = 2 h). Ojo:
  * scheduled_at se mueve con reintentos, por eso la inferencia es solo
  * respaldo. Sin kind ni adelanto claro no se suprime por frescura (la
  * guarda de cita ya empezada sigue aplicando aparte).
@@ -917,7 +926,7 @@ export function reminderStaleReason(
   if (!effective && typeof scheduledAtIso === 'string') {
     const plannedLeadMs = startsMs - new Date(scheduledAtIso).getTime();
     if (Number.isFinite(plannedLeadMs)) {
-      if (plannedLeadMs >= 12 * 60 * 60_000) effective = 'reminder_24h';
+      if (plannedLeadMs >= 5 * 60 * 60_000) effective = 'reminder_24h';
       else if (plannedLeadMs > 0 && plannedLeadMs <= 4 * 60 * 60_000) {
         effective = 'reminder_2h';
       }
@@ -925,12 +934,47 @@ export function reminderStaleReason(
   }
   const leadMs = startsMs - nowMs;
   if (effective === 'reminder_24h' && leadMs <= REMINDER_24H_MIN_LEAD_MS) {
-    return 'Recordatorio de 24 h atrasado: la cita ya está a 3 h o menos y saldría pegado al recordatorio de 2 h; no se envió para no duplicar avisos seguidos.';
+    return 'Recordatorio de la mañana atrasado: la cita ya está a 3 h o menos y saldría pegado al recordatorio de 2 h; no se envió para no duplicar avisos seguidos.';
   }
   if (effective === 'reminder_2h' && leadMs < REMINDER_2H_MIN_LEAD_MS) {
     return 'Recordatorio de 2 h demasiado tardío: la cita empieza en menos de 15 min; no se envió.';
   }
   return null;
+}
+
+
+/**
+ * Horario nocturno de recordatorios (21:00–08:00 local): un job viejo
+ * de «24 h antes», un reintento o un backlog NO sale de noche; se
+ * mueve a las 9:00 a. m. local siguiente (si cayó la noche anterior,
+ * eso ya es la mañana del día de la cita). Si moverlo lo dejaría a
+ * <15 min de la cita, devuelve null y la frescura lo suprime.
+ */
+export function reminderQuietHoursDeferral(
+  now: Date,
+  timeZone: string,
+  startsMs?: number | null,
+): Date | null {
+  if (!Number.isFinite(now.getTime())) return null;
+  let parts;
+  try {
+    parts = utcToZonedParts(now, timeZone);
+  } catch {
+    return null;
+  }
+  const minutes = parts.hour * 60 + parts.minute;
+  if (minutes >= 8 * 60 && minutes < 21 * 60) return null;
+  const today = localDateOf(now, timeZone);
+  const targetDate = minutes >= 21 * 60 ? addDays(today, 1) : today;
+  const target = zonedTimeToUtc(targetDate, '09:00', timeZone);
+  if (
+    typeof startsMs === 'number' &&
+    Number.isFinite(startsMs) &&
+    startsMs - target.getTime() < 15 * 60_000
+  ) {
+    return null;
+  }
+  return target;
 }
 
 type JobRevalidation =
@@ -1429,6 +1473,7 @@ export async function processNotificationJobs(
     skippedWindow: 0,
     unknownMaybeSent: 0,
     staleReminder: 0,
+    deferredQuietHours: 0,
   };
   // Un `now` inválido de un caller no debe tronar antes del try: se
   // procesa con la hora real (el cron siempre pasa una válida).
@@ -1744,6 +1789,57 @@ export async function processNotificationJobs(
     //    se refresca desde la ficha en cada pasada.
     const initialCheck = await applyRevalidation(job, payload);
     if (!initialCheck.proceed) continue;
+    // Recordatorios nunca de noche: jobs viejos de 24 h antes,
+    // reintentos o backlog que caigan 21:00–08:00 local se mueven a
+    // las 9:00 a. m. (la mañana del día de la cita si era la noche
+    // anterior), sin gastar intento. Confirmación/cancelación
+    // transaccionales no se mueven: la paciente las espera al momento.
+    if (
+      job.template_key === 'appointment_reminder' ||
+      payload.kind === 'reminder_24h' ||
+      payload.kind === 'reminder_2h'
+    ) {
+      const tz =
+        typeof payload.timezone === 'string' && payload.timezone.trim()
+          ? payload.timezone.trim()
+          : tenantTimezone(env);
+      const startsMs = initialCheck.state?.starts_at
+        ? new Date(initialCheck.state.starts_at).getTime()
+        : typeof payload.startsAt === 'string'
+          ? new Date(payload.startsAt).getTime()
+          : null;
+      const deferTo = reminderQuietHoursDeferral(now, tz, startsMs);
+      if (deferTo) {
+        summary.deferredQuietHours++;
+        await finishJob(env, job, 'pending', {
+          attempts: job.attempts,
+          scheduledAt: deferTo.toISOString(),
+          lastError:
+            'Recordatorio movido a las 9:00 a. m. local: no se envían recordatorios de noche.',
+        });
+        continue;
+      }
+      // Si era de noche y moverlo ya no sirve (<15 min para la cita),
+      // la frescura de revalidateJob ya lo habría suprimido; si aun
+      // así sigue vivo (cita muy noche), no se manda de madrugada.
+      const localMinutes = (() => {
+        try {
+          const p = utcToZonedParts(now, tz);
+          return p.hour * 60 + p.minute;
+        } catch {
+          return 12 * 60;
+        }
+      })();
+      if (localMinutes >= 21 * 60 || localMinutes < 8 * 60) {
+        const reason =
+          'Recordatorio en horario nocturno y moverlo a las 9:00 a. m. ya no servía para esta cita; no se envió de noche.';
+        summary.cancelled++;
+        summary.staleReminder++;
+        await writeLog(env, job, 'skipped', 'none', reason);
+        await finishJob(env, job, 'cancelled', { lastError: reason });
+        continue;
+      }
+    }
     if (await cancelInvalidEmailRecipient(job)) continue;
     if (
       job.channel === 'messenger' &&

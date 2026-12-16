@@ -159,6 +159,7 @@ const EMPTY_SUMMARY: ProcessSummary = {
   skippedWindow: 0,
   unknownMaybeSent: 0,
   staleReminder: 0,
+  deferredQuietHours: 0,
 };
 
 const SUMMARY_KEYS = Object.keys(EMPTY_SUMMARY) as (keyof ProcessSummary)[];

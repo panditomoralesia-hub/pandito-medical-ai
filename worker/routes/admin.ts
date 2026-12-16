@@ -624,13 +624,18 @@ async function planAdminNotificationJobs(
   if (!patient) return empty;
   if (!(await notificationsAllowed(db, tenant, args.patientId, args.explicitConsent))) return empty;
   const automations = await getSetting(db, tenant, 'automations').catch(() => null);
+  const tenantTz = await db
+    .prepare('SELECT timezone FROM tenants WHERE id = ?')
+    .bind(tenant)
+    .first<{ timezone: string | null }>()
+    .catch(() => null);
   const nowIsoStr = args.now.toISOString();
   const planned: PlannedJob[] = args.kind === 'cancelled' || args.kind === 'confirmation'
     ? (args.channel === 'both' ? (['email', 'messenger'] as const) : [args.channel])
       .map((channel) => args.kind === 'cancelled'
         ? { templateKey: 'appointment_cancelled', kind: 'cancelled' as const, channel, scheduledAt: nowIsoStr }
         : { templateKey: 'appointment_confirmation', kind: 'confirmation' as const, channel, scheduledAt: nowIsoStr })
-    : planNotificationJobs(args.startsAt, args.channel, args.now, args.kind);
+    : planNotificationJobs(args.startsAt, args.channel, args.now, args.kind, tenantTz?.timezone || 'America/Mexico_City');
   const seen = new Set<string>();
   const scheduled = planned.filter((job) => {
     const rule = automationRule(automations, job.kind);
@@ -3031,7 +3036,7 @@ adminRouter.post('/integrations/:provider/test', adminOnly, async (c) => {
 // reagendado siguen transaccionales sin interruptor.
 const DEFAULT_AUTOMATIONS = [
   { key: 'confirmation', name: 'Confirmación al reservar', channel: 'email', enabled: true, description: 'Envía la confirmación cuando se crea una cita (panel, página pública o Messenger).' },
-  { key: 'reminder_24h', name: 'Recordatorio 24 h antes', channel: 'email', enabled: true, description: 'Recuerda la cita un día antes.' },
+  { key: 'reminder_24h', name: 'Recordatorio mañana de la cita (9:00 a. m.)', channel: 'email', enabled: true, description: 'Recuerda la cita a las 9:00 a. m. del mismo día, nunca la noche anterior.' },
   { key: 'reminder_2h', name: 'Recordatorio 2 h antes', channel: 'email', enabled: true, description: 'Recuerda la cita dos horas antes.' },
   { key: 'waitlist_notify', name: 'Aviso de lista de espera', channel: 'email', enabled: false, description: 'Manual por ahora: al liberarse un horario no se envía aviso automático; recepción contacta a la lista de espera.' },
   { key: 'no_show_followup', name: 'Seguimiento si no asistió', channel: 'email', enabled: false, description: 'Manual por ahora: tras una inasistencia no se envía seguimiento automático.' },

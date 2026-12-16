@@ -65,6 +65,16 @@ describe('dedupe respuestas consecutivas Inés', () => {
     )).toBe(true);
   });
 
+  it('captura 2026-12-16 12:27 a. m.: tras «Confirmo gracias» no repite «¿Me confirma que le agende en ese horario?»', () => {
+    expect(isConsecutiveDuplicateReply(
+      '…a las 8:00 p. m. ¿Me confirma que le agende en ese horario?',
+      'Disculpe 🙏 Ya tengo todos sus datos para el jueves 17 de diciembre a las 8:00 p. m. ¿Me confirma que le agende en ese horario?',
+      justBefore,
+      now,
+      'Confirmo gracias',
+    )).toBe(true);
+  });
+
   it('«Alguna recomendación» nunca es nombre', () => {
     expect(extractFullNameFromText('Alguna recomendación')).toBeNull();
     expect(extractFullNameFromText('¿Alguna recomendación?')).toBeNull();

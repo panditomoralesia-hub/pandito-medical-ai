@@ -332,7 +332,7 @@ const FALLBACK_PRIVACY_REAL = FALLBACK_PRIVACY.replace(
 );
 /** Confirmación real vigente: correo obligatorio + Messenger vinculado. */
 export const CONFIRMACION_REAL =
-  'Sí. Al agendar te pedimos tu correo electrónico (obligatorio) y ahí te llegan la confirmación y los recordatorios de 24 h y 2 h; también te llegan por Messenger cuando ese canal está vinculado, es decir, si primero escribiste a la página de Facebook del consultorio. Guarda también la constancia que se muestra en pantalla, con tu código de cita y tu enlace seguro.';
+  'Sí. Al agendar te pedimos tu correo electrónico (obligatorio) y ahí te llegan la confirmación y los recordatorios de las 9:00 a. m. del día de tu cita y 2 h antes; también te llegan por Messenger cuando ese canal está vinculado, es decir, si primero escribiste a la página de Facebook del consultorio. Guarda también la constancia que se muestra en pantalla, con tu código de cita y tu enlace seguro.';
 const AFIRMACION_AVISOS =
   'Tu confirmación y tus recordatorios te llegan por correo y por Messenger cuando ese canal está vinculado.';
 /**

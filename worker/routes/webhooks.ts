@@ -152,6 +152,13 @@ function bookingQuestionIntent(value: string): string | null {
   if (/correo electronico/.test(text) && /\?/.test(value)) return 'email';
   if (/(confirm|acuerdo)/.test(text) && /(jueves|viernes|lunes|martes|miercoles)/.test(text)) return 'booking_confirmation';
   if (/aviso de privacidad/.test(text) && /(confirm|acuerdo|acepta)/.test(text)) return 'booking_confirmation';
+  // Captura 2026-12-16 12:27 a. m.: la primera pregunta venía cortada
+  // («…a las 8:00 p. m. ¿Me confirma que le agende en ese horario?»),
+  // sin día de semana ni privacidad, y no se detectaba como la misma
+  // confirmación; tras «Confirmo gracias» Inés la repitió. Confirmar
+  // agendar/ese horario es la misma pregunta, con o sin fecha.
+  if (/(me confirma|confirma|confirmar|esta de acuerdo)/.test(text) && /(agende|agendar|ese horario|en ese horario|la cita|su cita)/.test(text)) return 'booking_confirmation';
+  if (/ya tengo (todos )?sus datos/.test(text) && /(confirm|agende)/.test(text)) return 'booking_confirmation';
   return null;
 }
 

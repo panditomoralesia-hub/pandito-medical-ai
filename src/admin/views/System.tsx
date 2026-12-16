@@ -484,7 +484,7 @@ function AutomationsTab({ toast }: { toast: Toast }) {
         )}
         <div className="mt-3">
           <Alert tone="info">
-            Confirmación y recordatorios (24 h y 2 h) <b>sí se aplican</b> en todas las vías que
+            Confirmación y recordatorios (9:00 a. m. del día de la cita y 2 h antes) <b>sí se aplican</b> en todas las vías que
             crean o reagendan citas (panel, página pública, enlace de gestión y recepcionista de
             Messenger): apagarlos detiene ese aviso y el canal acota el que eligió la paciente
             (intersección). «Lista de espera» y «seguimiento si no asistió» todavía no tienen motor
