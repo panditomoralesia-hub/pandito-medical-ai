@@ -176,7 +176,7 @@ export function isConsecutiveDuplicateReply(
   inboundText = '',
 ): boolean {
   const inbound = normalizeReplyForDedupe(inboundText);
-  if (/\b(repite|repetir|no entendi|no entiendo|que es eso|como es eso|otra vez)\b/.test(inbound)) {
+  if (/\b(repite|repetir|no entendi|no entiendo|que es eso|como es eso|cual es|que dice|donde esta|mandame|pasame|otra vez)\b/.test(inbound)) {
     return false;
   }
   const previousTime = Date.parse(previousAt);
@@ -190,7 +190,7 @@ export function isConsecutiveDuplicateReply(
   // la paciente preguntó ubicación y la respuesta ubicación+teléfono
   // se suprimió por compartir intención «phone», dejándola en silencio.
   const infoAnswer =
-    /(plaza de la paz|estamos en|cuesta|precio|incluye|no venir menstruando|atendemos de lunes|consultorio 14)/;
+    /(plaza de la paz|estamos en|cuesta|precio|incluye|no venir menstruando|atendemos de lunes|consultorio 14|recepcionmedica com privacidad|no vendemos sus datos|en resumen su nombre)/;
   const normalizedReply = normalizeReplyForDedupe(reply);
   if (
     infoAnswer.test(normalizedReply) &&
