@@ -103,6 +103,7 @@ import {
   isBookableStart,
   localDateOf,
   slotStartsFor,
+  weekdayOf,
 } from '../booking/availability';
 import {
   BookingError,
@@ -452,6 +453,198 @@ async function reserveDeepSeekDailyCall(
  * re-exporta por compatibilidad y se usa la misma normalización.
  */
 const normalizeForGuardrail = normalizeAssistantGuardrailText;
+
+/* ------------------------------------------------------------------ */
+/* Fecha/día de semana deterministas (nunca los calcula el modelo)     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Incidente 2026-12-16: Inés dijo «martes 16» siendo miércoles. La
+ * causa: el prompt solo daba la fecha ISO y el modelo infería el día
+ * de semana (y se equivocaba). Regla desde aquí: el servidor calcula
+ * SIEMPRE el día de semana desde la fecha local del tenant
+ * (America/Mexico_City en producción) y se lo entrega ya resuelto al
+ * modelo; además el validador bloquea cualquier respuesta que afirme
+ * una combinación día+fecha que no coincida con el calendario.
+ */
+export const WEEKDAY_NAMES_ES = [
+  'domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado',
+] as const;
+export const MONTH_NAMES_ES = [
+  'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+  'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+] as const;
+const WEEKDAY_INDEX_ES: Record<string, number> = {
+  domingo: 0, lunes: 1, martes: 2, miercoles: 3,
+  jueves: 4, viernes: 5, sabado: 6,
+};
+
+/** ¿La fecha YYYY-MM-DD existe en el calendario? */
+function isRealCalendarDate(year: number, month: number, day: number): boolean {
+  if (!Number.isInteger(year) || month < 1 || month > 12 || day < 1 || day > 31) {
+    return false;
+  }
+  const d = new Date(Date.UTC(year, month - 1, day));
+  return (
+    d.getUTCFullYear() === year &&
+    d.getUTCMonth() === month - 1 &&
+    d.getUTCDate() === day
+  );
+}
+
+function isoDate(year: number, month: number, day: number): string {
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/**
+ * Día de semana en español de una fecha local YYYY-MM-DD, calculado
+ * por aritmética de calendario (la fecha ya viene resuelta en la zona
+ * del tenant vía localDateOf; aquí no se reinterpreta ninguna zona).
+ * Devuelve null si la fecha no existe.
+ */
+export function weekdayNameEsForDate(dateIso: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateIso.trim());
+  if (!m) return null;
+  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (!isRealCalendarDate(year, month, day)) return null;
+  return WEEKDAY_NAMES_ES[weekdayOf(dateIso.trim())];
+}
+
+/** «miércoles 16 de diciembre» (con año opcional) desde YYYY-MM-DD. */
+export function dateLabelEs(dateIso: string, withYear = false): string {
+  const weekday = weekdayNameEsForDate(dateIso);
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateIso.trim());
+  if (!weekday || !m) return dateIso;
+  const [, year, month, day] = m;
+  return `${weekday} ${Number(day)} de ${MONTH_NAMES_ES[Number(month) - 1]}${withYear ? ` de ${year}` : ''}`;
+}
+
+/**
+ * Resuelve «16 de diciembre» sin año a la fecha real más cercana a
+ * hoy (año anterior/actual/siguiente): cubre el borde dic→ene sin
+ * que el modelo adivine el año ni el día de semana.
+ */
+export function resolveDayMonthNearToday(
+  day: number,
+  month: number,
+  todayLocal: string,
+): string | null {
+  const todayMs = Date.parse(`${todayLocal}T00:00:00Z`);
+  const todayYear = Number(todayLocal.slice(0, 4));
+  if (Number.isNaN(todayMs) || !todayYear) return null;
+  let best: string | null = null;
+  let bestDiff = Number.POSITIVE_INFINITY;
+  for (const year of [todayYear - 1, todayYear, todayYear + 1]) {
+    if (!isRealCalendarDate(year, month, day)) continue;
+    const candidate = isoDate(year, month, day);
+    const diff = Math.abs(Date.parse(`${candidate}T00:00:00Z`) - todayMs);
+    if (diff < bestDiff) {
+      best = candidate;
+      bestDiff = diff;
+    }
+  }
+  return best;
+}
+
+function addDaysToIso(dateIso: string, days: number): string {
+  const [y, m, d] = dateIso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+}
+
+/**
+ * ¿La respuesta afirma un día de semana que no coincide con la fecha
+ * que lo acompaña? Cubre «martes 16 de diciembre (de 2026)»,
+ * «martes 16» (mes en curso), «martes 16/12(/2026)»,
+ * «martes 2026-12-16», «2026-12-16 (martes)», «hoy es martes» y
+ * «mañana es miércoles», todo contra `todayLocal` (fecha local del
+ * tenant, America/Mexico_City). Sin fecha acompañante no juzga:
+ * «el martes» a secas puede ser cualquier martes.
+ */
+export function replyHasWrongWeekdayDate(
+  reply: string,
+  todayLocal: string,
+): boolean {
+  if (!weekdayNameEsForDate(todayLocal)) return false;
+  const text = normalizeForGuardrail(reply);
+  const weekdayAlt = 'domingo|lunes|martes|miercoles|jueves|viernes|sabado';
+  const monthAlt = MONTH_NAMES_ES.join('|');
+  const mismatch = (weekdayWord: string, dateIso: string | null): boolean =>
+    Boolean(
+      dateIso &&
+        WEEKDAY_INDEX_ES[weekdayWord] !== weekdayOf(dateIso),
+    );
+
+  // «martes 16 de diciembre» / «martes, 16 de diciembre de 2026».
+  for (const m of text.matchAll(
+    new RegExp(
+      String.raw`\b(${weekdayAlt})\b[,\s]+(\d{1,2})\s+de\s+(${monthAlt})\b(?:\s+de\s+(\d{4}))?`,
+      'g',
+    ),
+  )) {
+    const day = Number(m[2]);
+    const month = MONTH_NAMES_ES.indexOf(m[3] as (typeof MONTH_NAMES_ES)[number]) + 1;
+    const dateIso = m[4]
+      ? isRealCalendarDate(Number(m[4]), month, day)
+        ? isoDate(Number(m[4]), month, day)
+        : null
+      : resolveDayMonthNearToday(day, month, todayLocal);
+    if (mismatch(m[1], dateIso)) return true;
+  }
+  // «martes 2026-12-16» y «2026-12-16 (martes)».
+  for (const m of text.matchAll(
+    new RegExp(String.raw`\b(${weekdayAlt})\b[,\s(]+(\d{4}-\d{2}-\d{2})\b`, 'g'),
+  )) {
+    if (mismatch(m[1], weekdayNameEsForDate(m[2]) ? m[2] : null)) return true;
+  }
+  for (const m of text.matchAll(
+    new RegExp(String.raw`\b(\d{4}-\d{2}-\d{2})\b[,\s(]+(${weekdayAlt})\b`, 'g'),
+  )) {
+    if (mismatch(m[2], weekdayNameEsForDate(m[1]) ? m[1] : null)) return true;
+  }
+  // «martes 16/12» / «martes 16/12/2026» / «martes 16-12-2026».
+  for (const m of text.matchAll(
+    new RegExp(
+      String.raw`\b(${weekdayAlt})\b[,\s]+(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\b`,
+      'g',
+    ),
+  )) {
+    const day = Number(m[2]);
+    const month = Number(m[3]);
+    const dateIso = m[4]
+      ? isRealCalendarDate(Number(m[4]), month, day)
+        ? isoDate(Number(m[4]), month, day)
+        : null
+      : resolveDayMonthNearToday(day, month, todayLocal);
+    if (mismatch(m[1], dateIso)) return true;
+  }
+  // «hoy es martes» / «hoy, martes» / «mañana es miércoles».
+  for (const m of text.matchAll(
+    new RegExp(String.raw`\b(hoy|manana)\b[^.!?\n]{0,12}?\b(${weekdayAlt})\b`, 'g'),
+  )) {
+    const dateIso = m[1] === 'hoy' ? todayLocal : addDaysToIso(todayLocal, 1);
+    if (mismatch(m[2], dateIso)) return true;
+  }
+  // «martes 16» sin mes: se juzga contra el mes en curso solo si ese
+  // día cae cerca de hoy (±31 días), que es el uso real en agenda;
+  // lejos de hoy podría ser otro mes y no se bloquea a ciegas.
+  for (const m of text.matchAll(
+    new RegExp(
+      String.raw`\b(${weekdayAlt})\b[,\s]+(\d{1,2})\b(?!\s*(?:de\s+(?:${monthAlt})\b|[/-]\d|:))`,
+      'g',
+    ),
+  )) {
+    const [todayYear, todayMonth] = todayLocal.split('-').map(Number);
+    const day = Number(m[2]);
+    if (!isRealCalendarDate(todayYear, todayMonth, day)) continue;
+    const candidate = isoDate(todayYear, todayMonth, day);
+    const diffDays =
+      Math.abs(Date.parse(`${candidate}T00:00:00Z`) - Date.parse(`${todayLocal}T00:00:00Z`)) /
+      86_400_000;
+    if (diffDays <= 31 && mismatch(m[1], candidate)) return true;
+  }
+  return false;
+}
+
 
 
 /** Quita ofuscación típica de correo: arroba/punto/at/dot y espacios. */
@@ -1062,6 +1255,7 @@ export function bookingFlowState(
   history: { role: 'user' | 'assistant'; content: string }[] = [],
   userText = '',
   collected?: BookingCollectedState | null,
+  todayLocal: string = localDateOf(new Date(), 'America/Mexico_City'),
 ): BookingFlowState {
   const assistantTexts = history
     .filter((h) => h.role === 'assistant')
@@ -1115,7 +1309,21 @@ export function bookingFlowState(
       /\b(lunes|martes|miércoles|miercoles|jueves|viernes)\s+(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b[^.!?\n]{0,40}?\b(\d{1,2}:\d{2})\s*(a\.?\s?m\.?|p\.?\s?m\.?)?/i,
     );
     if (m) {
-      const weekday = m[1].toLowerCase().replace('miercoles', 'miércoles');
+      // El día de semana NO se copia del historial (pudo venir mal,
+      // p. ej. «martes 16» siendo miércoles): se recalcula desde la
+      // fecha real más cercana a hoy en la zona del tenant.
+      const monthIndex =
+        MONTH_NAMES_ES.indexOf(
+          m[3].toLowerCase() as (typeof MONTH_NAMES_ES)[number],
+        ) + 1;
+      const resolved = resolveDayMonthNearToday(
+        Number(m[2]),
+        monthIndex,
+        todayLocal,
+      );
+      const weekday =
+        (resolved && weekdayNameEsForDate(resolved)) ||
+        m[1].toLowerCase().replace('miercoles', 'miércoles');
       slotLabel = `${weekday} ${m[2]} de ${m[3].toLowerCase()} a las ${m[4]}${m[5] ? ` ${m[5].toLowerCase().replace(/\s+/g, '')}` : ''}`;
       break;
     }
@@ -1142,8 +1350,9 @@ export function bookingContinuationFallback(
   history: { role: 'user' | 'assistant'; content: string }[] = [],
   userText = '',
   collected?: BookingCollectedState | null,
+  todayLocal?: string,
 ): string | null {
-  const state = bookingFlowState(history, userText, collected);
+  const state = bookingFlowState(history, userText, collected, todayLocal);
   if (!state.active) return null;
   const normalizedUser = normalizeForGuardrail(userText);
   if (
@@ -1237,7 +1446,7 @@ export async function contextualFallbackMessage(
       await deterministicRedMedicaReply(env, ctx, userText, history, collected)
     ).reply;
   }
-  const continuation = bookingContinuationFallback(history, userText, collected);
+  const continuation = bookingContinuationFallback(history, userText, collected, localDateOf(new Date(), tenantTimezone(env)));
   if (continuation) return continuation;
   const info = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
   if (info) return info;
@@ -1608,6 +1817,13 @@ export interface AssistantOutputFacts {
   requireUsted?: boolean;
   /** Datos ya recolectados en servidor: prohibido volver a pedirlos. */
   collectedHas?: BookingFlowState['has'];
+  /**
+   * Fecha local de hoy (YYYY-MM-DD) en la zona del tenant
+   * (America/Mexico_City): contra ella se valida que ningún
+   * «martes 16» contradiga el calendario. Sin dato se usa hoy en
+   * America/Mexico_City.
+   */
+  todayLocal?: string;
 }
 
 /**
@@ -1660,6 +1876,18 @@ export function validateAssistantReply(
     ) {
       reasons.add('reinicio_flujo_agenda');
     }
+  }
+
+  // Día de semana contra calendario: «martes 16 de diciembre»
+  // siendo miércoles 16 no sale; el fallback continúa el flujo sin
+  // la fecha falsa. El día correcto lo calcula el servidor
+  // (dateLabelEs), nunca el modelo.
+  const todayLocalForWeekday =
+    facts.todayLocal && weekdayNameEsForDate(facts.todayLocal)
+      ? facts.todayLocal
+      : localDateOf(new Date(), 'America/Mexico_City');
+  if (replyHasWrongWeekdayDate(reply, todayLocalForWeekday)) {
+    reasons.add('dia_semana_incorrecto');
   }
 
   if (facts.collectedHas) {
@@ -2589,8 +2817,6 @@ async function getService(
     .catch(() => null);
 }
 
-const DAY_NAMES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
-
 async function toolGetAvailableSlots(
   env: IntegrationEnv,
   ctx: ToolContext,
@@ -2666,6 +2892,10 @@ async function toolGetAvailableSlots(
     .slice(0, 24);
   return {
     date,
+    // Día de semana ya resuelto por el servidor: el modelo lo copia
+    // tal cual, nunca lo calcula desde la fecha ISO.
+    weekday: weekdayNameEsForDate(date),
+    dateLabel: dateLabelEs(date, true),
     timeZone,
     service: { id: service.id, name: service.name },
     slots,
@@ -4057,7 +4287,7 @@ async function executeToolInternal(
             const closeMinutes = parseClock(r.close_time);
             return {
               clinic: r.clinic_name,
-              day: DAY_NAMES[r.day_of_week],
+              day: WEEKDAY_NAMES_ES[r.day_of_week],
               open: r.open_time,
               close: r.close_time,
               // Último inicio real: cierre menos duración del chequeo
@@ -5089,13 +5319,20 @@ export interface AssistantReply {
   needsHumanQueue?: boolean;
 }
 
-function systemPrompt(
+export function systemPrompt(
   ctx: ToolContext,
   env: IntegrationEnv,
   rawSettings?: AiSettings | null,
 ): string {
   const settings = normalizeAiSettings(rawSettings);
-  const today = localDateOf(new Date(), tenantTimezone(env));
+  const timeZone = tenantTimezone(env);
+  const today = localDateOf(new Date(), timeZone);
+  // Calendario ya resuelto por el servidor: el modelo NUNCA calcula
+  // el día de semana de una fecha (dijo «martes 16» siendo miércoles
+  // 16). Hoy + próximos 7 días con su día correcto.
+  const calendarLines = Array.from({ length: 8 }, (_, offset) =>
+    dateLabelEs(addDaysToIso(today, offset), true),
+  );
   const offer = effectiveMainOffer(settings);
   const assistantName = effectiveAssistantName(settings);
   const identity = isInesCarranza(assistantName)
@@ -5106,7 +5343,8 @@ function systemPrompt(
   const lines = [
     `${identity} por Facebook Messenger. Español de México, cercana y breve.`,
     'ESTILO: siempre cortés, amable y humanizada, como secretaria real mexicana. Trato de USTED siempre (le, su, ¿me deja…?); nunca tú, tu ni te. Al iniciar o si preguntan quién es, preséntese con su nombre; no lo repita en cada mensaje. En cada respuesta normal usa un emoji adecuado, sin saturar; ordena los datos en líneas cortas con emojis guía (📅 fecha, 🕐 hora, 📍 dirección, 🎟️ folio) cuando aplique. Una a tres frases cortas, una pregunta a la vez; responde solo lo preguntado y, si algo no se puede, dilo con empatía y ofrece otra opción.',
-    `Hoy es ${today} (${tenantTimezone(env)}).`,
+    `Hoy es ${dateLabelEs(today, true)} (${today}, ${timeZone}). Calendario confirmado por el sistema: ${calendarLines.join('; ')}. NUNCA calcules ni adivines el día de semana de una fecha: usa solo este calendario y las etiquetas de fecha que devuelvan las tools (dateLabel). Si una fecha no está en el calendario ni en una tool, di solo el día y el mes sin día de semana.`,
+    '- FECHAS: «hoy» y «mañana» salen del calendario confirmado de arriba. Antes de escribir un día de semana junto a una fecha, verifica que coincida exactamente con ese calendario o con el dateLabel de la tool; si no coincide, omite el día de semana.',
     'REGLAS DURAS:',
     '- Solo información administrativa: servicios, precios, horarios, ubicación, agendar/reagendar/cancelar.',
     '- NUNCA des diagnósticos, tratamientos, dosis ni interpretes estudios. Si preguntan algo clínico, deriva a consulta con la doctora y ofrece agendar valoración.',
@@ -5536,16 +5774,6 @@ function addDaysIso(date: string, days: number): string {
   return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
 }
 
-function dateLabelEs(date: string): string {
-  const [y, m, d] = date.split('-').map(Number);
-  const weekday = DAY_NAMES[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
-  const month = [
-    'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
-    'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
-  ][m - 1];
-  return `${weekday} ${d} de ${month}`;
-}
-
 /** Fecha pedida en el mensaje (hoy/mañana/día de semana/día de mes). */
 function requestedPreparationDate(
   text: string,
@@ -5641,12 +5869,13 @@ async function deterministicStudyPreparationReply(
     ctx,
     userText,
   ).catch(() => null);
-  const flow = bookingFlowState(history, userText, collected);
+  const flow = bookingFlowState(history, userText, collected, localDateOf(new Date(), tenantTimezone(env)));
   const continuation = bookingContinuationFallback(
     history,
     userText,
     collected,
-  );
+    localDateOf(new Date(), tenantTimezone(env)),
+    );
   const bookingText = normalizeForGuardrail(
     [...history.filter((h) => h.role === 'user').map((h) => h.content), userText].join('\n'),
   );
@@ -5762,7 +5991,7 @@ async function deterministicRedMedicaReply(
   history: { role: 'user' | 'assistant'; content: string }[],
   collected: BookingCollectedState | null,
 ): Promise<AssistantReply> {
-  const flow = bookingFlowState(history, userText, collected);
+  const flow = bookingFlowState(history, userText, collected, localDateOf(new Date(), tenantTimezone(env)));
   const normalizedUser = normalizeForGuardrail(userText);
   const asksAgreement =
     /\b(convenio|cobertura|cubre|descuento)\b/.test(normalizedUser);
@@ -5777,7 +6006,8 @@ async function deterministicRedMedicaReply(
       history,
       userText,
       collected,
-    );
+      localDateOf(new Date(), tenantTimezone(env)),
+      );
     if (continuation) nextStep = `\n${continuation}`;
   } else {
     const bookingText = normalizeForGuardrail(
@@ -5855,7 +6085,8 @@ async function deterministicResultsOrAttachmentReply(
     history,
     userText,
     collected,
-  );
+    localDateOf(new Date(), tenantTimezone(env)),
+    );
   const queueSentence = queued
     ? 'Quedó registrado para revisión del equipo.'
     : 'Disculpe, no pude registrarlo en cola ahorita.';
@@ -5904,7 +6135,7 @@ async function deterministicHardClinicalReply(
   const collected = await collectedWithKnownPatient(env, ctx, userText).catch(
     () => null,
   );
-  const continuation = bookingContinuationFallback(history, userText, collected);
+  const continuation = bookingContinuationFallback(history, userText, collected, localDateOf(new Date(), tenantTimezone(env)));
   const queueSentence = queued
     ? 'Quedó registrado para revisión del equipo.'
     : 'Disculpe, no pude registrarlo en cola ahorita.';
@@ -6183,7 +6414,8 @@ export async function runAssistant(
         history,
         userText,
         collected,
-      );
+        localDateOf(new Date(), tenantTimezone(env)),
+        );
       return {
         reply: continuation
           ? `Gracias 😊 Recibí su mensaje.\n${continuation}`
@@ -6244,7 +6476,7 @@ export async function runAssistant(
     ctx,
     userText,
   ).catch(() => null);
-  const flowState = bookingFlowState(history, userText, collectedEarly);
+  const flowState = bookingFlowState(history, userText, collectedEarly, localDateOf(new Date(), tenantTimezone(env)));
   const cancelNegation = isCancelNegation(normalizedUser);
   const wantsCancel = wantsCancelIntent(normalizedUser);
   const wantsReschedule = /\b(reagendar|reagenda|cambiar|mover)\b[^.!?\n]{0,30}\bcita\b|\bcita\b[^.!?\n]{0,30}\b(reagendar|reagenda|cambiar|mover)\b/.test(normalizedUser);
@@ -6264,7 +6496,7 @@ export async function runAssistant(
   }
   if (multiInfo) {
     const continuation = flowState.active && !multiInfo.includes('¿Quiere que se lo confirme')
-      ? bookingContinuationFallback(history, userText, collectedEarly)
+      ? bookingContinuationFallback(history, userText, collectedEarly, localDateOf(new Date(), tenantTimezone(env)))
       : null;
     return {
       reply: continuation ? `${multiInfo}\n${continuation}` : multiInfo,
@@ -6293,7 +6525,8 @@ export async function runAssistant(
       history,
       userText,
       collectedEarly,
-    );
+      localDateOf(new Date(), tenantTimezone(env)),
+      );
     if (continuation) return continuation;
     if (isThanksOrFarewellOnly(userText)) {
       return 'Con gusto 😊 Que tenga un excelente día.';
@@ -6326,7 +6559,7 @@ export async function runAssistant(
   const adminReply = deterministicAdminReply(userText, history, flowState.active);
   if (adminReply) {
     const continuation = flowState.active && (adminReply.startsWith('Perfecto 🙏 Lo registro') || adminReply === 'Perfecto 😊')
-      ? bookingContinuationFallback(history, userText, collectedEarly)
+      ? bookingContinuationFallback(history, userText, collectedEarly, localDateOf(new Date(), tenantTimezone(env)))
       : null;
     return {
       reply: continuation && !adminReply.includes(continuation) ? `${adminReply}\n${continuation}` : adminReply,
@@ -6523,7 +6756,8 @@ export async function runAssistant(
         history,
         userText,
         collectedEarly,
-      );
+        localDateOf(new Date(), tenantTimezone(env)),
+        );
       if (clarification) {
         return { reply: clarification, status: 'ok', toolsUsed: [] };
       }
@@ -6711,6 +6945,7 @@ export async function runAssistant(
           // que las rules lo repitan.
           requireUsted: true,
           collectedHas: flowState.has,
+          todayLocal: localDateOf(new Date(), tenantTimezone(env)),
         });
         if (violations.length) {
           console.error(

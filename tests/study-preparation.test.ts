@@ -16,7 +16,7 @@ import {
 } from '../worker/integrations/deepseek';
 import type { IntegrationEnv } from '../worker/integrations/types';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 type Row = Record<string, unknown>;
 const norm = (v: unknown): string | number | null =>
@@ -187,6 +187,11 @@ describe('intent determinista requisitos/preparación', () => {
   });
 
   it('flujo activo con horario: contesta requisitos y sigue el dato faltante', async () => {
+    // Reloj fijo: miércoles 16 dic 2026 (CST); el 17 es jueves.
+    // (Antes el fixture decía «jueves 18», que en 2026 es viernes:
+    // el slotLabel ahora recalcula el día y no copia el error.)
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-16T18:00:00Z'));
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     const result = await runAssistant(
@@ -197,13 +202,13 @@ describe('intent determinista requisitos/preparación', () => {
         {
           role: 'assistant',
           content:
-            'Tengo disponible el jueves 18 de diciembre a las 7:20 p.m. ¿Me deja su nombre completo?',
+            'Tengo disponible el jueves 17 de diciembre a las 7:20 p.m. ¿Me deja su nombre completo?',
         },
       ],
     );
     expect(fetchMock).not.toHaveBeenCalled();
     expect(result.reply).toContain('Debe venir sin menstruar');
-    expect(result.reply).toContain('jueves 18 de diciembre a las 7:20 p.m.');
+    expect(result.reply).toContain('jueves 17 de diciembre a las 7:20 p.m.');
     expect(result.reply).toContain('nombre completo');
     expect(result.reply).not.toMatch(/Hola|precio permanente|911|registro previo/i);
   });
