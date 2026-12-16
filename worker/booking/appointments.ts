@@ -94,6 +94,7 @@
  */
 
 import { PRIVACY_NOTICE_VERSION } from '../lib/legal-version';
+import { deriveManageToken, strongManageSecret } from './manage-token';
 import type { Env } from '../lib/types';
 import {
   DEFAULT_TIMEZONE,
@@ -176,20 +177,17 @@ function assertBookingInputBasics(input: {
 }
 
 /**
- * Correo de paciente: obligatorio solo si el canal de avisos lo
- * incluye (email/both). Por Messenger Inés lo pide «si tiene»
- * (decisión de Pandito 2026-12-15): sin correo la cita nace con
- * avisos solo por Messenger. La reserva web sigue exigiéndolo en
- * su validación (zod) antes de llegar aquí.
+ * Correo de paciente: OBLIGATORIO en el motor sin excepción de
+ * canal (decisión de Pandito 2026-12-15): también con avisos solo
+ * por Messenger, sin correo válido no nace la cita. La lista de
+ * espera conserva su regla por canal (addToWaitlist).
  */
 function assertPatientEmailRequired(input: {
   patient?: { email?: unknown } | null;
   notifyChannel?: unknown;
 }): void {
-  if (
-    input.notifyChannel !== 'messenger' &&
-    !cleanEmail(input.patient?.email as string | undefined)
-  ) {
+  void input.notifyChannel;
+  if (!cleanEmail(input.patient?.email as string | undefined)) {
     throw new BookingError(
       400,
       'email_required',
@@ -1736,7 +1734,18 @@ export async function createAppointment(
 
     const appointmentId = idempotentAppointmentId ?? crypto.randomUUID();
     const code = generateAppointmentCode();
-    const manageToken = generateManageToken();
+    // Un solo enlace por cita (bug 2026-12-15): con secreto fuerte el
+    // token nace determinista (misma derivación del correo), así el
+    // enlace del comprobante/Messenger y el del correo de confirmación
+    // son EL MISMO y el correo ya no rota el hash matando el primero.
+    // Sin secreto (demo/pruebas) aleatorio como siempre; el correo no
+    // deriva enlace sin ese secreto. En reintento por colisión de hash
+    // (attempt>0) se regenera aleatorio: el determinista repetiría la
+    // colisión; ese caso rarísimo sí rotaría al llegar el correo.
+    const manageSecret = attempt === 0 ? strongManageSecret(opts.env) : '';
+    const manageToken = manageSecret
+      ? await deriveManageToken(manageSecret, tenant.id, appointmentId, patient.id)
+      : generateManageToken();
     const manageTokenHash = await hashToken(manageToken);
 
     const jobs = planNotificationJobs(startsAt, input.notifyChannel, now, 'created');
@@ -1959,7 +1968,7 @@ async function findByManageToken(
   now: Date,
 ): Promise<AppointmentRow> {
   if (!token || token.length < 20) {
-    throw new BookingError(404, 'manage_not_found', 'Enlace de cita no válido.');
+    throw new BookingError(404, 'manage_not_found', 'Este enlace ya no es válido o está incompleto.');
   }
   const hash = await hashToken(token);
   // Columnas explícitas = exactamente AppointmentRow: el hash del token
@@ -1975,13 +1984,13 @@ async function findByManageToken(
     .bind(hash)
     .first<AppointmentRow>();
   if (!appointment) {
-    throw new BookingError(404, 'manage_not_found', 'Enlace de cita no válido.');
+    throw new BookingError(404, 'manage_not_found', 'Este enlace ya no es válido o está incompleto.');
   }
   if (isManageTokenExpired(appointment.ends_at, now)) {
     throw new BookingError(
       410,
       'manage_expired',
-      'Este enlace ya venció. Contacta al consultorio.',
+      'Este enlace ya venció. Escríbanos por Messenger o pida que le reenviemos su confirmación por correo con un enlace vigente.',
     );
   }
   return appointment;

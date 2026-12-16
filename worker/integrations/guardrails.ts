@@ -24,11 +24,38 @@ export type GuardrailKind = 'emergency' | 'clinical' | null;
  * gente escribe "rompio la fuente", "calentura" o "bebe" sin acentuar; los
  * patrones de abajo van en ASCII y casan con o sin acento.
  */
-function normalizeGuardrailText(text: string): string {
+/**
+ * Typos frecuentes de Messenger MX canonicalizados SOLO para
+ * clasificar intención (kiero sita = quiero cita, kuanto kuesta,
+ * onde estan, grasias). No se usa para guardar datos de la paciente.
+ */
+export function canonicalizeMessengerTypos(text: string): string {
   return text
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
+    .replace(/\bkiero\b/g, 'quiero')
+    .replace(/\bkieres\b/g, 'quieres')
+    .replace(/\bsita\b/g, 'cita')
+    .replace(/\bkuanto\b/g, 'cuanto')
+    .replace(/\bkuesta\b/g, 'cuesta')
+    .replace(/\bkuando\b/g, 'cuando')
+    .replace(/\bkual(es)?\b/g, 'cual$1')
+    .replace(/\bonde\b/g, 'donde')
+    .replace(/\bgrasias\b/g, 'gracias')
+    .replace(/\bporfa\b/g, 'por favor')
+    .replace(/\bajendar\b/g, 'agendar')
+    .replace(/\bpresio\b/g, 'precio')
+    .replace(/\bubicasion\b/g, 'ubicacion')
+    .replace(/\bdirecsion\b/g, 'direccion')
+    .replace(/\bvuenas\b/g, 'buenas')
+    .replace(/\bvueno\b/g, 'bueno');
+}
+
+function normalizeGuardrailText(text: string): string {
+  return canonicalizeMessengerTypos(
+    text
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase(),
+  );
 }
 
 const EMERGENCY_PATTERNS: RegExp[] = [
@@ -400,7 +427,7 @@ export function detectGuardrail(text: string): GuardrailKind {
  * («enbarazada», «sangando», «contraxiones», «likido», «bomito»).
  */
 export function normalizeAssistantGuardrailText(text: string): string {
-  return text
+  return canonicalizeMessengerTypos(text
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[\u200b-\u200d\ufeff]/g, '')
@@ -415,7 +442,7 @@ export function normalizeAssistantGuardrailText(text: string): string {
     .replace(/\bbomito\b/g, 'vomito')
     .replace(/\bcabesa\b/g, 'cabeza')
     .replace(/\bcombulsion\w*/g, 'convulsion')
-    .replace(/\bdesmaie\b/g, 'desmaye');
+    .replace(/\bdesmaie\b/g, 'desmaye'));
 }
 
 const PREGNANCY_RE =

@@ -72,10 +72,14 @@ import { Hono } from 'hono';
 import {
   classifyResultsRequest,
   contextualFallbackMessage,
+  deterministicMultiInfoReply,
   isDeepSeekConfigured,
+  isExplicitHumanRequest,
+  isHardClinicalQueueRequest,
   isStudyPreparationQuestion,
+  isThanksOrFarewellOnly,
   loadAiSettings,
-  mentionsStudyAttachment,
+  mentionsConsultaSola,
   runAssistant,
 } from '../integrations/deepseek';
 import {
@@ -665,10 +669,21 @@ async function processEvent(
     let senderType: 'ai' | 'system' = 'system';
     let transferredToHuman = false;
     let needsHumanQueue = false;
+    // Deterministas P0 sin DeepSeek (también con IA apagada/sin
+    // clave): humano/queja/pago explícito (pausa), adjunto con
+    // cualquier texto, resultados/NIC/VPH/biopsia, clínico duro
+    // (cola sin pausar), consulta sola, multi-info y gracias.
     const deterministicResultsOrAttachment =
-      (!text && hasAttachment) ||
+      hasAttachment ||
       Boolean(text && classifyResultsRequest(text)) ||
-      Boolean(hasAttachment && text && mentionsStudyAttachment(text));
+      Boolean(
+        text &&
+          (isExplicitHumanRequest(text) ||
+            isHardClinicalQueueRequest(text) ||
+            mentionsConsultaSola(text) ||
+            isThanksOrFarewellOnly(text) ||
+            deterministicMultiInfoReply(text, aiSettings)),
+      );
     // Requisitos/preparación («¿ir reglando o sin reglar?»): respuesta
     // administrativa determinista en runAssistant, aunque el guardrail
     // clínico lo marque o la IA esté apagada. Emergencia ya salió

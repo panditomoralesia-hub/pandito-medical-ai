@@ -77,9 +77,12 @@
  *   confirma el envío. Así demo/sin configurar/sin secreto fuerte no
  *   deriva ni rota nada (cero envíos, texto honesto), un fallo de Resend
  *   no invalida el enlace del comprobante, los reintentos y correos
- *   posteriores llevan el MISMO enlace (dedupe intacto) y, una vez
- *   activado, ese enlace sustituye al del comprobante (un solo hash por
- *   cita). El token nunca va en payload, asunto, logs ni detail: solo en
+ *   posteriores llevan el MISMO enlace (dedupe intacto). Desde el
+ *   arreglo 2026-12-15 la cita NACE con ese mismo token determinista
+ *   (booking/manage-token), así que el enlace del correo es el del
+ *   comprobante/Messenger y activar su hash es un no-op: antes el
+ *   comprobante llevaba un token aleatorio y el correo lo rotaba,
+ *   dejando el primer enlace «no válido». El token nunca va en payload, asunto, logs ni detail: solo en
  *   el cuerpo del correo a la paciente; en Messenger queda el texto
  *   honesto. Si la cita cambió entre el envío y la activación, no se
  *   activa (el comprobante sigue válido) y queda nota sin token.
@@ -120,6 +123,11 @@ import {
   zapierOutboundUrl,
 } from './zapier-messenger';
 import { isResendConfigured, sendEmail } from './resend';
+import {
+  deriveManageToken,
+  hashManageToken,
+  strongManageSecret,
+} from '../booking/manage-token';
 import {
   DEFAULT_TEMPLATES,
   MAX_ATTEMPTS,
@@ -1254,15 +1262,7 @@ interface EmailManageLink {
 }
 
 function strongServerSecret(env: IntegrationEnv): string {
-  // Mismo criterio que el state OAuth de Google: secreto fuerte
-  // (>=32 sin contar espacios), SESSION_SECRET preferido y
-  // TOKEN_ENCRYPTION_KEY de respaldo. Sin ninguno no se deriva token:
-  // un secreto corto/ausente no debe degradar el enlace a adivinable.
-  const pick = (value: unknown): string => {
-    const secret = typeof value === 'string' ? value.trim() : '';
-    return secret.replace(/\s/g, '').length >= 32 ? secret : '';
-  };
-  return pick(env.SESSION_SECRET) || pick(env.TOKEN_ENCRYPTION_KEY);
+  return strongManageSecret(env);
 }
 
 /** Origen https público del tenant o null (sin credenciales/path).
@@ -1290,12 +1290,6 @@ function manageLinkOrigin(env: IntegrationEnv, tenantSlug: string | null): strin
   } catch {
     return null;
   }
-}
-
-function base64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 /**
@@ -1344,41 +1338,25 @@ async function prepareEmailManageLink(
   const secret = strongServerSecret(env);
   if (!origin || !secret) return null;
 
-  const encoder = new TextEncoder();
-  const keyMaterial = await crypto.subtle.digest(
-    'SHA-256',
-    encoder.encode(`pandito-manage-email-key:v1\0${secret}`),
+  // Misma derivación con la que la cita nació (booking/manage-token):
+  // el enlace del correo ES el del comprobante/Messenger, no uno nuevo
+  // que rote el hash y mate el anterior (bug 2026-12-15).
+  const token = await deriveManageToken(
+    secret,
+    job.tenant_id,
+    job.appointment_id,
+    state.patient_id,
   );
-  const key = await crypto.subtle.importKey(
-    'raw',
-    keyMaterial,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const tokenBytes = new Uint8Array(
-    await crypto.subtle.sign(
-      'HMAC',
-      key,
-      encoder.encode(
-        `pandito-manage-email-token:v1\0${job.tenant_id}\0${job.appointment_id}\0${state.patient_id}`,
-      ),
-    ),
-  );
-  const token = base64Url(tokenBytes);
   const manageUrl = `${origin}/manage/${token}`;
   const finalBody = body.includes(MANAGE_URL_HONEST_TEXT)
     ? body.split(MANAGE_URL_HONEST_TEXT).join(manageUrl)
-    : `${body}\n\n🔗 O use su enlace seguro:\n${manageUrl}\nEste enlace sustituye al del comprobante.`;
+    : `${body}\n\n🔗 O use su enlace seguro:\n${manageUrl}\nEs el mismo enlace seguro de su comprobante; guárdelo para cancelar o reagendar.`;
   // Mismos topes que sendEmail: si el cuerpo con enlace no cupiera, se
   // manda el aviso sin enlace (texto honesto) en vez de quemar el job
   // contra la validación del proveedor.
   if (subject.length > 998 || finalBody.length > 200_000) return null;
 
-  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(token));
-  const tokenHash = [...new Uint8Array(digest)]
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
+  const tokenHash = await hashManageToken(token);
   return {
     body: finalBody,
     tokenHash,
