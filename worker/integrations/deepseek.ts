@@ -1466,6 +1466,13 @@ export function parseNaturalSlotChoice(
   const strongChoice =
     /\b(me gustaria|me interesa|quisiera|quiero|prefiero|elijo|escojo|me queda|me acomoda|agendar|agendeme|aparteme|apartar|reservar|confirmo|anoteme|me anota|dejeme|pongame)\b/.test(
       t,
+    ) ||
+    // La paciente relata lo que una persona ya le dijo fuera del
+    // panel («Me dijeron k quedó la cita para el viernes a las 8»,
+    // Lucy 2026-12-17): ese horario manda sobre el anterior; el
+    // hold/disponibilidad real valida antes de apartar/confirmar.
+    /\b(me dijeron|me dijo|me dejaron|me la dejaron|quedo la cita|quedo para|quedo el|quedo la|me la dejaron para)\b/.test(
+      t,
     );
   const softChoice =
     /\b(la del|el del|ese horario|esa hora|ese dia|esa fecha)\b/.test(t) ||
@@ -1671,6 +1678,146 @@ export function parseHumanAlternativeOffer(
 }
 
 /**
+ * Horarios reales ofrecidos en lista por Inés (incluido el aviso de
+ * horario ocupado). Lucy 2026-12-17: el 7:20 se ocupó, Inés ofreció
+ * solo 8:00 en viñeta y la paciente aceptó «Esta bien a las 8», pero
+ * esa lista no existía como estado: el flujo volvió a intentar el
+ * 7:20 y repitió el mismo bloque. Solo cuentan las horas en viñeta
+ * tras una fecha ofrecida; la hora ocupada mencionada antes no entra.
+ */
+export function parseAssistantOfferedSlots(
+  text: string,
+  todayLocal: string,
+): ParsedBookingSlot[] {
+  const t = normalizeForGuardrail(text);
+  if (
+    !/\b(horarios reales|horarios disponibles|tengo estos horarios|tengo disponibilidad|siguiente dia con horarios|estos horarios|unico lugar disponible|lugar disponible es)\b/.test(
+      t,
+    )
+  ) {
+    return [];
+  }
+  const monthAlt = MONTH_NAMES_ES.join('|');
+  const dateMatches = [
+    ...t.matchAll(
+      new RegExp(
+        String.raw`\b(?:lunes|martes|miercoles|jueves|viernes)?\s*(\d{1,2})\s+de\s+(${monthAlt})\b(?:\s+de\s+(\d{4}))?`,
+        'g',
+      ),
+    ),
+  ];
+  const offered: ParsedBookingSlot[] = [];
+  dateMatches.forEach((dateMatch, index) => {
+    const segmentStart = (dateMatch.index ?? 0) + dateMatch[0].length;
+    const segmentEnd =
+      index + 1 < dateMatches.length
+        ? (dateMatches[index + 1].index ?? t.length)
+        : t.length;
+    const segment = t.slice(segmentStart, segmentEnd);
+    // Viñetas de la lista; sin viñeta no se adivina una hora suelta
+    // (podría ser la ocupada o una hora de atención general).
+    const bulletTimes = [
+      ...segment.matchAll(
+        /[•·*-]\s*(16:40|17:20|18:00|18:40|19:20|20:00|4:40|5:20|6:00|6:40|7:20|8:00)\s*(?:p\.?\s?m\.?|pm)?\b/g,
+      ),
+    ].map((m) => m[1]);
+    // Opción única en frase simple («El único lugar disponible es
+    // el viernes 18 de diciembre a las 8:00 p.m.»): sin viñeta.
+    const cueBeforeDate = t.slice(
+      Math.max(0, (dateMatch.index ?? 0) - 60),
+      dateMatch.index ?? 0,
+    );
+    if (
+      !bulletTimes.length &&
+      /\b(unico lugar disponible|lugar disponible es)\b/.test(cueBeforeDate)
+    ) {
+      const single = lastValidBookingTime(segment);
+      if (single) bulletTimes.push(single);
+    }
+    if (!bulletTimes.length) return;
+    const month =
+      MONTH_NAMES_ES.indexOf(
+        dateMatch[2] as (typeof MONTH_NAMES_ES)[number],
+      ) + 1;
+    const date = dateMatch[3]
+      ? isRealCalendarDate(Number(dateMatch[3]), month, Number(dateMatch[1]))
+        ? isoDate(Number(dateMatch[3]), month, Number(dateMatch[1]))
+        : null
+      : resolveDayMonthNearToday(Number(dateMatch[1]), month, todayLocal);
+    for (const timeRaw of [...new Set(bulletTimes)]) {
+      const slot = bookingSlotFromDateTime(date, timeRaw, todayLocal);
+      if (
+        slot &&
+        !offered.some((o) => o.date === slot.date && o.time === slot.time)
+      ) {
+        offered.push(slot);
+      }
+    }
+  });
+  return offered;
+}
+
+/**
+ * Elección sobre la lista ofrecida: hora explícita que coincide
+ * («Esta bien a las 8», «la de las 8», «8:00») o aceptación breve
+ * cuando solo se ofreció UN horario. Con varias opciones un «sí»
+ * pelón no adivina; preguntar si hay lugar tampoco elige.
+ */
+export function offeredSlotChoiceFromUser(
+  text: string,
+  offered: ParsedBookingSlot[],
+): ParsedBookingSlot | null {
+  if (!offered.length) return null;
+  const t = normalizeForGuardrail(text);
+  if (
+    /\b(cancelar|cancela|reagendar|reagenda|no quiero|mejor no|no me queda|no me acomoda)\b/.test(
+      t,
+    )
+  ) {
+    return null;
+  }
+  if (
+    /\?/.test(text) &&
+    /\b(hay|tienen|disponible|puedo|se puede)\b/.test(t)
+  ) {
+    return null;
+  }
+  const bareTime = /^\s*(6|8)(?::00)?[.!]?\s*$/.exec(t);
+  const timeRaw = lastValidBookingTime(t) ?? bareTime?.[1] ?? null;
+  if (timeRaw) {
+    const start = VALID_BOOKING_STARTS.get(timeRaw);
+    const match = start
+      ? offered.find((slot) => slot.time === start.time)
+      : undefined;
+    if (!match) return null;
+    const choiceCue =
+      /\b(esta bien|si|perfecto|va|sale|claro|me queda|me acomoda|quiero|prefiero|elijo|escojo|la de|el de|esa|ese|a las|las)\b/.test(
+        t,
+      ) || /^\s*\d{1,2}(:\d{2})?\s*(p\.?\s?m\.?|pm)?[.!]?\s*$/.test(t);
+    return choiceCue ? match : null;
+  }
+  if (offered.length === 1 && isAffirmativeSlotAcceptance(text)) {
+    return offered[0];
+  }
+  return null;
+}
+
+/** Confusión visible: «???!», sticker de encogerse, «no entiendo». */
+export function isBookingConfusionSignal(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (/^[?¿!¡.\s]+$/.test(trimmed)) return true;
+  if (/🤷/.test(trimmed)) return true;
+  const t = normalizeForGuardrail(trimmed)
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return /^(eh|que|como|perdon|disculpe|disculpa|no entiendo|no comprendo|no entendi|como asi|que quiere decir|que es eso|no se que hacer)$/.test(
+    t,
+  );
+}
+
+/**
  * Estado del flujo de agendar derivado en servidor (historial +
  * datos ya recolectados, sin exponer valores). Sirve para que un
  * fallback por error/timeout/validador NO reinicie la conversación
@@ -1776,6 +1923,7 @@ export function bookingFlowState(
   let lastChoiceIndex = -1;
   let bookedIndex = -1;
   let pendingHumanOffer: ParsedBookingSlot | null = null;
+  let pendingOfferedSlots: ParsedBookingSlot[] = [];
   turns.forEach((turn, index) => {
     if (turn.role === 'user') {
       const choice = parseNaturalSlotChoice(turn.content, todayLocal);
@@ -1783,6 +1931,19 @@ export function bookingFlowState(
         slotHolder.current = choice;
         lastChoiceIndex = index;
         pendingHumanOffer = null;
+        pendingOfferedSlots = [];
+      } else if (
+        offeredSlotChoiceFromUser(turn.content, pendingOfferedSlots)
+      ) {
+        // Aceptó un horario de la lista real ofrecida («Esta bien a
+        // las 8» tras ocuparse el 7:20): manda ese, nunca el viejo.
+        slotHolder.current = offeredSlotChoiceFromUser(
+          turn.content,
+          pendingOfferedSlots,
+        );
+        lastChoiceIndex = index;
+        pendingHumanOffer = null;
+        pendingOfferedSlots = [];
       } else if (
         pendingHumanOffer &&
         isAffirmativeSlotAcceptance(turn.content)
@@ -1799,6 +1960,11 @@ export function bookingFlowState(
     const humanOffer = parseHumanAlternativeOffer(turn.content, todayLocal);
     if (humanOffer) {
       pendingHumanOffer = humanOffer;
+      return;
+    }
+    const offeredSlots = parseAssistantOfferedSlots(turn.content, todayLocal);
+    if (offeredSlots.length) {
+      pendingOfferedSlots = offeredSlots;
       return;
     }
     const annotated = parseAssistantAnnotatedSlot(turn.content, todayLocal);
@@ -2085,6 +2251,147 @@ export function humanAlternativeOfferReply(
 }
 
 /**
+ * Aceptación de un horario de la lista real ofrecida: anota ESE
+ * horario y sigue con el dato faltante o la confirmación final, sin
+ * repetir el aviso de horario ocupado ni ningún dato (Lucy).
+ */
+export function offeredSlotChoiceReply(
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+  userText = '',
+  collected?: BookingCollectedState | null,
+  todayLocal?: string,
+  held = false,
+): string | null {
+  const today =
+    todayLocal ?? localDateOf(new Date(), 'America/Mexico_City');
+  // Última lista ofrecida en el historial (la aceptación puede venir
+  // tras un turno intermedio, no solo pegada a la oferta).
+  let offered: ParsedBookingSlot[] = [];
+  for (const turn of history) {
+    if (turn.role !== 'assistant') continue;
+    const parsed = parseAssistantOfferedSlots(turn.content, today);
+    if (parsed.length) offered = parsed;
+  }
+  const choice = offeredSlotChoiceFromUser(userText, offered);
+  if (!choice) return null;
+  const state = bookingFlowState(history, userText, collected, today);
+  if (
+    !state.active ||
+    state.slotDate !== choice.date ||
+    state.slotTime !== choice.time
+  ) {
+    return null;
+  }
+  const allData =
+    state.has.nombre &&
+    state.has.telefono &&
+    state.has.correo &&
+    state.has.cobertura &&
+    state.has.visita;
+  if (allData && state.privacyConfirmed) return null;
+  if (allData && !state.privacyConfirmed) {
+    return (
+      `Perfecto 😊 Le anoto el ${choice.label}` +
+      `${held ? '; su horario sigue apartado' : ''}. ` +
+      `Solo falta su confirmación: ${finalBookingConfirmationQuestion(choice.label)}`
+    );
+  }
+  const continuation = bookingContinuationFallback(
+    history,
+    userText,
+    collected,
+    today,
+  );
+  if (!continuation) return null;
+  if (continuation.startsWith('Gracias 🙏 Seguimos con el ')) {
+    return continuation
+      .replace('Gracias 🙏 Seguimos con el ', 'Perfecto 😊 Le anoto el ')
+      .replace(/\bp\.m\.\./g, 'p.m.');
+  }
+  return continuation;
+}
+
+/**
+ * Confusión en pleno flujo («???!», 🤷🏻‍♀️, «no entiendo»): explicar
+ * simple y corto, nunca repetir el bloque anterior tal cual. Si lo
+ * último fue una lista de horarios, se resume la opción real; si ya
+ * aceptó y falta confirmar, se resume solo ese paso. La duda de
+ * RED MEDICA/particular la explica su ruta, no esta.
+ */
+export function bookingConfusionReply(
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+  userText = '',
+  collected?: BookingCollectedState | null,
+  todayLocal?: string,
+): string | null {
+  if (!isBookingConfusionSignal(userText)) return null;
+  const today =
+    todayLocal ?? localDateOf(new Date(), 'America/Mexico_City');
+  const lastAssistant = [...history]
+    .reverse()
+    .find((h) => h.role === 'assistant');
+  const normalizedLast = normalizeForGuardrail(lastAssistant?.content ?? '');
+  if (/red medica o particular/.test(normalizedLast)) return null;
+  const state = bookingFlowState(history, userText, collected, today);
+  if (!state.active) return null;
+
+  const offered = lastAssistant
+    ? parseAssistantOfferedSlots(lastAssistant.content, today)
+    : [];
+  // Solo resumir la oferta si la paciente aún no eligió otro horario
+  // distinto al ofrecido; si ya aceptó, manda el paso siguiente.
+  const stillChoosing =
+    offered.length > 0 &&
+    !offered.some(
+      (slot) => slot.date === state.slotDate && slot.time === state.slotTime,
+    );
+  if (stillChoosing) {
+    const takenNote = /acaba de ocuparse|ya no esta disponible/.test(
+      normalizedLast,
+    )
+      ? 'El horario anterior ya se ocupó. '
+      : '';
+    if (offered.length === 1) {
+      return (
+        `Perdón 🙏 Se lo explico simple: ${takenNote}` +
+        `el lugar disponible es el ${offered[0].label}. ` +
+        '¿Le aparto ese horario? Responda Sí o No.'
+      );
+    }
+    return (
+      `Perdón 🙏 Se lo explico simple: ${takenNote}` +
+      `los lugares disponibles son ${offered.map((slot) => slot.label).join(', ')}. ` +
+      '¿Cuál le acomoda?'
+    );
+  }
+
+  const allData =
+    state.has.nombre &&
+    state.has.telefono &&
+    state.has.correo &&
+    state.has.cobertura &&
+    state.has.visita;
+  if (state.slotLabel && allData && !state.privacyConfirmed) {
+    return (
+      `Perdón 🙏 Se lo explico simple: su cita sería el ${state.slotLabel}. ` +
+      'Solo necesito que responda Sí para apartarla y aceptar el aviso de privacidad, o No si no le queda.'
+    );
+  }
+  const continuation = bookingContinuationFallback(
+    history,
+    userText,
+    collected,
+    today,
+  );
+  if (!continuation) return null;
+  const simple = continuation
+    .replace(/^Gracias 🙏 Seguimos con el /, 'Seguimos con el ')
+    .replace(/^Gracias 🙏 /, '')
+    .replace(/^Perfecto 😊 /, '');
+  return `Perdón 🙏 Se lo explico simple: ${simple}`;
+}
+
+/**
  * Fallback con contexto para webhook/runAssistant: si el flujo de
  * agendar está activo continúa el flujo; si no, oferta principal.
  */
@@ -2104,6 +2411,13 @@ export async function contextualFallbackMessage(
     bookingFlowState(history, userText, collected, localDateOf(new Date(), tenantTimezone(env))),
   );
   if (waitlistFallback) return waitlistFallback.reply;
+  const confusionFallback = bookingConfusionReply(
+    history,
+    userText,
+    collected,
+    localDateOf(new Date(), tenantTimezone(env)),
+  );
+  if (confusionFallback) return confusionFallback;
   // Hold antes de pedir privacidad/confirmación también en fallback
   // (IA apagada/sin clave): preguntar no debe costar el horario.
   const holdOutcome = await ensureMessengerAppointmentHold(
@@ -5142,6 +5456,17 @@ async function deterministicSlotTakenReply(
       ),
     ].slice(0, 6);
     if (!times.length) continue;
+    if (times.length === 1) {
+      // Una sola opción no se pregunta «¿cuál?»: se dice simple y
+      // se pide Sí/No (Lucy se confundió con la lista de uno).
+      return [
+        vacationClosure
+          ? VACATION_CLOSURE_NOTICE
+          : `Disculpe 🙏 El horario${slotLabel ? ` del ${slotLabel}` : ''} acaba de ocuparse y ya no se lo puedo apartar.`,
+        `El único lugar disponible es el ${dateLabelEs(date)} a las ${times[0]}.`,
+        'Ya tengo sus datos, no necesita repetirlos. ¿Le aparto ese horario? Responda Sí o No.',
+      ].join('\n');
+    }
     return [
       vacationClosure
         ? VACATION_CLOSURE_NOTICE
@@ -8699,6 +9024,24 @@ export async function runAssistant(
     );
     if (waitlistReply) return waitlistReply;
   }
+  // Confusión visible («???!», 🤷🏻‍♀️): explicar simple ANTES del
+  // hold, para no repetir el bloque de horario ocupado tal cual.
+  if (!wantsCancel && !wantsReschedule && !cancelNegation) {
+    const confusionReply = bookingConfusionReply(
+      history,
+      userText,
+      collectedEarly,
+      localDateOf(new Date(), tenantTimezone(env)),
+    );
+    if (confusionReply) {
+      return {
+        reply: confusionReply,
+        status: 'ok',
+        toolsUsed: [],
+        transferredToHuman: false,
+      };
+    }
+  }
   // Hold temporal ANTES de pedir privacidad/confirmación: con horario
   // elegido + datos completos el lugar queda apartado en servidor, así
   // preguntar por el aviso o tardar en confirmar no lo pierde (Abril
@@ -8890,6 +9233,25 @@ export async function runAssistant(
       toolsUsed: [],
       transferredToHuman: false,
     };
+  }
+  // Horario de la lista real aceptado («Esta bien a las 8» tras
+  // ocuparse el 7:20): manda ese y sigue sin repetir datos.
+  if (!wantsCancel && !wantsReschedule && !cancelNegation) {
+    const offeredReply = offeredSlotChoiceReply(
+      history,
+      userText,
+      collectedEarly,
+      localDateOf(new Date(), tenantTimezone(env)),
+      holdOutcome.status === 'held',
+    );
+    if (offeredReply) {
+      return {
+        reply: offeredReply,
+        status: 'ok',
+        toolsUsed: [],
+        transferredToHuman: false,
+      };
+    }
   }
   // Oferta alternativa humana aceptada («Si está bien» al 8:00 que
   // ofreció una persona): manda ese horario y sigue el flujo sin
