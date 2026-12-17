@@ -517,6 +517,14 @@ const EXTRA_EMERGENCY_PATTERNS: RegExp[] = [
   /\bembarazo ectopico\b[^.!?\n]{0,40}\b(dolor|sangr\w*)\b/,
   /\bse desprendio la placenta\b|\bdesprendimiento de placenta\b/,
   /\bme desvaneci\b|\bdesvanec\w*\b/,
+  /\b(necesito|llamen|llama|pidan|pide|manden|manda|quiero) (una )?ambulancia\b/,
+  /\bsangr\w*\b[^.!?\n]{0,25}\ba chorros\b|\ba chorros\b[^.!?\n]{0,25}\bsangr\w*\b/,
+  /\b(amenaza de aborto|aborto en curso|estoy abortando|perdiendo (a )?(mi|el) bebe)\b/,
+  /\bse (me|le) (esta )?cerrando la garganta\b|\bgarganta (cerrada|se cierra)\b/,
+  /\b(cara|boca) (se (me|le) )?cayo\b|\bse (me|le) cayo (la cara|la boca|un lado de la cara)\b/,
+  /\b(intoxicad\w*|envenenad\w*|tome veneno|trago veneno|ingirio veneno)\b/,
+  /\b(quiero|voy a|pienso en|ganas de) (desaparecer|ya no estar|dejar de existir)\b/,
+  /\bno (quiero|puedo) seguir (viviendo|con mi vida)\b/,
 ];
 
 /** Clínico duro suplementario: bloquea aunque pidan agendar. */
@@ -586,6 +594,30 @@ export function detectAssistantGuardrail(
     return 'clinical';
   }
   return null;
+}
+
+/** Emergencia completada entre mensajes recientes de la paciente. */
+export function detectAssistantGuardrailWithHistory(
+  text: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+): 'emergency' | 'clinical' | null {
+  const current = detectAssistantGuardrail(text);
+  if (current === 'emergency') return current;
+  const t = normalizeAssistantGuardrailText(text);
+  const recentUser = history.filter((h) => h.role === 'user').slice(-4)
+    .map((h) => normalizeAssistantGuardrailText(h.content)).join(' ');
+  if (!recentUser) return current;
+  const pregnancy = /\b(embaraz\w*|pregnant|gestando|semanas de embarazo)\b/;
+  const bleeding = /\b(sangr\w*|hemorrag\w*|manch\w*|bleeding|spotting)\b/;
+  const severePain = /\bdolor\b[^.!?\n]{0,30}\b(fuerte|intenso|insoportable)\b/;
+  const fluid = /\b(liquido|agua|fuente|bolsa)\b/;
+  const contractions = /\bcontracciones\b/;
+  const completes =
+    (pregnancy.test(recentUser) && (bleeding.test(t) || fluid.test(t) || contractions.test(t) || severePain.test(t))) ||
+    (bleeding.test(recentUser) && pregnancy.test(t)) ||
+    (/\b(dolor de pecho|opresion en el pecho|presion en el pecho)\b/.test(recentUser) && /\b(no puedo respirar|falta de aire|me falta el aire|sudor frio|brazo)\b/.test(t)) ||
+    (/\b(cara torcida|boca torcida|debilidad de un lado)\b/.test(recentUser) && /\b(habla|brazo|pierna|vision|lengua)\b/.test(t));
+  return completes ? 'emergency' : current;
 }
 
 export const EMERGENCY_MESSAGE =

@@ -140,6 +140,7 @@ import {
   detectHardClinical,
   EMERGENCY_MESSAGE,
   detectAssistantGuardrail,
+  detectAssistantGuardrailWithHistory,
   fallbackMessage,
   normalizeAssistantGuardrailText,
   sanitizeForAi,
@@ -150,6 +151,19 @@ import {
 export { detectAssistantGuardrail } from './guardrails';
 import { checkRateLimit } from '../lib/ratelimit';
 import {
+  decideConversationTurn,
+  type ConversationContext,
+  type ConversationDecision,
+} from '../../shared/conversational-engine';
+
+export {
+  decideConversationTurn,
+  runSimulator,
+  summarizeSimulator,
+  SIMULATOR_CASES,
+} from '../../shared/conversational-engine';
+export type { ConversationContext, ConversationDecision };
+import {
   PATIENT_NAME_BANNED as NAME_BANNED,
   PATIENT_NAME_PARTICLES as NAME_PARTICLES,
   isPlausiblePatientNameArg,
@@ -157,6 +171,7 @@ import {
   validatePatientFullName,
 } from '../lib/patient-name';
 import { syncAppointment } from './google-calendar';
+import { cancelAppointmentCas, rescheduleAppointmentCas } from '../booking/manage-cas';
 import { enqueueNotification } from './notifications';
 import {
   buildAppointmentConfirmation,
@@ -1477,7 +1492,7 @@ export function parseNaturalSlotChoice(
   const softChoice =
     /\b(la del|el del|ese horario|esa hora|ese dia|esa fecha)\b/.test(t) ||
     /^\s*(el\s+|la\s+)?(lunes|martes|miercoles|jueves|viernes)\b/.test(t) ||
-    /^\s*(hoy|manana)\b/.test(t) ||
+    /^\s*(hoy|pasado manana|manana)\b/.test(t) ||
     /^\s*\d{1,2}\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b/.test(
       t,
     );
@@ -1535,6 +1550,9 @@ export function parseNaturalSlotChoice(
       }
     }
     return null;
+  }
+  if (/\bpasado manana\b/.test(t)) {
+    return bookingSlotFromDateTime(addDaysToIso(todayLocal, 2), timeRaw, todayLocal);
   }
   if (/\bhoy\b/.test(t)) {
     return bookingSlotFromDateTime(todayLocal, timeRaw, todayLocal);
@@ -1617,7 +1635,8 @@ export function isAffirmativeBookingAcceptance(text: string): boolean {
   if (!t || /\b(no|nunca|todavia no|aun no|mejor no|espera|espere)\b/.test(t)) {
     return false;
   }
-  return /^(si|si acepto|acepto|acepto el aviso|acepto el aviso de privacidad|si de acuerdo|de acuerdo|estoy de acuerdo|confirmo|confirmado|si confirmo|ok|okay|adelante|claro|claro que si|por supuesto|visto bueno|si por favor|si gracias|confirmo gracias|si confirmo gracias|acepto gracias)$/.test(t);
+  if (/\b(acepto|confirmo|estoy de acuerdo con)\b[^.!?\n]{0,40}\b(aviso de privacidad|privacidad|mi cita|la cita|agendar|agendeme)\b/.test(t)) return true;
+  return /^(si|si acepto|acepto|acepto el aviso|acepto el aviso de privacidad|si de acuerdo|de acuerdo|estoy de acuerdo|confirmo|confirmado|si confirmo|ok|okay|ok gracias|okay gracias|esta bien|si esta bien|perfecto|perfecto gracias|si perfecto|va|va gracias|sale|sale gracias|adelante|claro|claro que si|por supuesto|visto bueno|si por favor|si gracias|confirmo gracias|si confirmo gracias|acepto gracias)$/.test(t);
 }
 
 /**
@@ -2042,11 +2061,13 @@ export function bookingFlowState(
   // Aceptación de privacidad SOLO después de que Inés la pidió: un
   // «sí» anterior («sí, a las 6», «sí claro, soy…») no es consentimiento.
   let privacyAskedAt = -1;
+  let privacyAcceptedAt = -1;
   let privacyConfirmed = false;
   turns.forEach((turn, index) => {
     const normalized = normalizeForGuardrail(turn.content);
     if (turn.role === 'assistant' && /aviso de privacidad/.test(normalized)) {
       privacyAskedAt = index;
+      privacyAcceptedAt = -1;
       privacyConfirmed = false;
     } else if (
       turn.role === 'user' &&
@@ -2055,6 +2076,7 @@ export function bookingFlowState(
       isAffirmativeBookingAcceptance(turn.content)
     ) {
       privacyConfirmed = true;
+      privacyAcceptedAt = index;
     }
   });
   return {
@@ -2065,8 +2087,13 @@ export function bookingFlowState(
     // Privacidad durable solo si no hubo elección de horario nueva
     // después de aceptarla (cambiar horario exige confirmar de nuevo).
     privacyConfirmed:
-      privacyConfirmed ||
-      Boolean(collected?.privacyConfirmed && lastChoiceIndex <= privacyAskedAt),
+      (privacyConfirmed && lastChoiceIndex <= privacyAcceptedAt) ||
+      Boolean(
+        collected?.privacyConfirmed &&
+          (!collected.slotDate ||
+            (collected.slotDate === slotDate && collected.slotTime === slotTime)) &&
+          lastChoiceIndex <= Math.max(privacyAskedAt, privacyAcceptedAt),
+      ),
     has,
   };
 }
@@ -2159,7 +2186,7 @@ export function bookingContinuationFallback(
     // Ya aceptó: nunca segunda confirmación (el dedupe la suprimía y
     // quedaba en silencio). El cierre determinista reserva; este
     // fallback solo acusa sin repetir la pregunta.
-    return `Perfecto 😊 Ya quedó su confirmación para el ${slot}; le registro su cita ahorita.`;
+    return `Perfecto 😊 Ya quedó registrada su confirmación para el ${slot}.`;
   }
   return 'Perfecto 🙏 Ya tengo sus datos. ¿Qué día y horario le acomoda para su chequeo?';
 }
@@ -4991,7 +5018,7 @@ export function extractCoverageFromText(text: string): string | null {
   const asserted = occurrences.filter((o) => !o.negated);
   // Contradicción explícita («particular pero tengo seguro»): no
   // registrar ninguna; Inés aclara antes de agendar.
-  if (asserted.some((o) => o.value === 'Particular') && /\b(tengo|cuento con|traigo|compre) (un |una |mi )?seguro\b|\b(imss|issste|iste|gobierno)\b/.test(t) && !/\b(no tengo|sin) seguro\b/.test(t) && !/\b(no|sin)\b[^.!?\n]{0,20}\b(imss|issste|iste|gobierno|seguro)\b/.test(t)) return null;
+  if ((asserted.some((o) => o.value === 'Particular') || /\b(pago|pagare|pagar|paga) por mi cuenta\b/.test(t)) && (/\b(tengo|cuento con|traigo|compre) (un |una |mi )?seguro\b/.test(t) || /\b(imss|issste|iste|gobierno)\b/.test(t)) && !/\b(no tengo|tampoco tengo|sin|ni) (un |una |mi )?seguro\b/.test(t) && !/\b(no|tampoco|sin|ni)\b[^.!?\n]{0,25}\b(imss|issste|iste|gobierno|seguro)\b/.test(t)) return null;
   if (asserted.length) return asserted[asserted.length - 1].value;
   if (occurrences.length === 1 && occurrences[0].negated) {
     return occurrences[0].value === 'RED MEDICA' ? 'Particular' : 'RED MEDICA';
@@ -5004,7 +5031,8 @@ export function extractCoverageFromText(text: string): string | null {
     /\b(mi|su) (hija|hijo|hermana|hermano|mama|madre|papa|padre|esposa|esposo|amiga|amigo)\b/.test(t);
   if (thirdPartyContext) return null;
   const negatedSemantic =
-    /\b(no tengo|sin|no cuento con|no es de|no vengo de|no me manda|no)\b[^.!?\n]{0,30}\b(seguro|gobierno|institucion|imss|issste|iste)\b/.test(t);
+    /\b(no tengo|tampoco tengo|tampoco|sin|ni|no cuento con|no es de|no vengo de|no me manda|no)\b[^.!?\n]{0,30}\b(seguro|gobierno|institucion|imss|issste|iste)\b/.test(t);
+  if (negatedSemantic && (/\bseguro\b/.test(t) || /\b(no vengo de|no es de|no me manda el) gobierno\b/.test(t))) return 'Particular';
   if (
     !negatedSemantic &&
     (/\b(institucion|dependencia|hospital|clinica)?\s*(del|de) gobierno\b/.test(t) ||
@@ -5056,13 +5084,13 @@ export function extractCoverageFromAnswer(
     .replace(/\s+/g, ' ')
     .trim();
   if (
-    /^(no|nop|nel|no gracias|gracias no|no soy|no es|ninguna|ninguno|no tengo seguro|sin seguro|no cuento con seguro|no vengo de gobierno|no es de gobierno|no me manda el gobierno)(\s+(gracias|primera vez|recurrente|es mi primera vez|soy recurrente))?$/.test(
+    /^(no|nop|nel|no gracias|gracias no|no soy|no es|ninguna|ninguno|no tengo seguro|tampoco tengo seguro|sin seguro|ni seguro|no cuento con seguro|no vengo de gobierno|no es de gobierno|no me manda el gobierno)(\s+(gracias|primera vez|recurrente|es mi primera vez|soy recurrente))?$/.test(
       t,
     )
   ) {
     return 'Particular';
   }
-  if (/^(no tengo|sin|no cuento con) (seguro|imss|issste|iste)(\s+(gracias|primera vez|recurrente))?$/.test(t)) {
+  if (/^(no tengo|tampoco tengo|sin|ni|no cuento con) (seguro|imss|issste|iste)(\s+(gracias|primera vez|recurrente))?$/.test(t)) {
     return 'Particular';
   }
   if (/^(seguro|gobierno|imss|issste|iste)(\s+(gracias|recurrente|primera vez))?$/.test(t)) {
@@ -5825,6 +5853,42 @@ async function updateKnownPatientFicha(
   }
 }
 
+interface InternalBookingConsent { slotDate: string; slotTime: string }
+
+async function serverVerifiedBookingConsent(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  startAt: string,
+  internal?: InternalBookingConsent,
+): Promise<boolean> {
+  const start = new Date(startAt);
+  if (Number.isNaN(start.getTime())) return false;
+  const tz = tenantTimezone(env);
+  const slotDate = localDateOf(start, tz);
+  // Hora local HH:MM sin depender de Intl hourCycle en stubs.
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).formatToParts(start);
+  const slotTime = `${parts.find((x) => x.type === 'hour')?.value ?? ''}:${parts.find((x) => x.type === 'minute')?.value ?? ''}`;
+  if (internal) return internal.slotDate === slotDate && internal.slotTime === slotTime;
+  if (!ctx.conversationId) return false;
+  const intake = await loadBookingIntake(env, ctx.tenantId, ctx.conversationId).catch(() => null);
+  if (intake?.privacyConfirmedAt && intake.slotDate === slotDate && intake.slotTime === slotTime) return true;
+  const { results } = await env.DB.prepare(
+    `SELECT body, direction FROM messages
+      WHERE tenant_id = ? AND conversation_id = ?
+      ORDER BY created_at DESC LIMIT 80`,
+  ).bind(ctx.tenantId, ctx.conversationId)
+    .all<{ body: string; direction: string }>()
+    .catch(() => ({ results: [] as { body: string; direction: string }[] }));
+  const history = [...results].reverse().map((r) => ({
+    role: r.direction === 'inbound' ? 'user' as const : 'assistant' as const,
+    content: String(r.body ?? ''),
+  }));
+  const flow = bookingFlowState(history, '', null, localDateOf(new Date(), tz));
+  return flow.privacyConfirmed && flow.slotDate === slotDate && flow.slotTime === slotTime;
+}
+
 export async function executeTool(
   env: IntegrationEnv,
   ctx: ToolContext,
@@ -5840,6 +5904,7 @@ async function executeToolInternal(
   name: string,
   args: Record<string, unknown>,
   sideEffects?: ToolSideEffects,
+  internalConsent?: InternalBookingConsent,
 ): Promise<unknown> {
   // ai-settings crudo en ctx se normaliza igual que el de D1 antes de
   // que cualquier campo suyo llegue a una nota para el modelo.
@@ -6087,6 +6152,14 @@ async function executeToolInternal(
             error:
               'Ese horario no es válido o ya pasó; consulta get_available_slots y ofrece horarios reales.',
             bookingUrl: bookingUrl(env, ctx.tenantSlug, { serviceId }),
+          };
+        }
+        if (!(await serverVerifiedBookingConsent(env, ctx, startAt, internalConsent))) {
+          return {
+            created: false,
+            consentRequired: true,
+            error:
+              'Falta la confirmación de la paciente para ese horario exacto y el aviso de privacidad. Pregúntalo una sola vez: «¿Confirmo su cita y el aviso de privacidad? Responda Sí.» No reserves todavía.',
           };
         }
         try {
@@ -6697,38 +6770,35 @@ async function executeToolInternal(
           }
           return appt;
         }
-        const cancelledAt = nowIso();
-        await env.DB.batch([
-          env.DB.prepare(
-            `UPDATE appointments SET status = 'cancelled', cancelled_at = ?, updated_at = ?
-              WHERE id = ? AND tenant_id = ?
-                AND status NOT IN ('cancelled', 'completed', 'no_show')
-                AND starts_at > ?`,
-          ).bind(cancelledAt, cancelledAt, appt.id, ctx.tenantId, cancelledAt),
-          env.DB.prepare('DELETE FROM appointment_slots WHERE appointment_id = ?').bind(appt.id),
-          env.DB.prepare(
-            `UPDATE notification_jobs SET status = 'cancelled', updated_at = ?
-              WHERE appointment_id = ? AND status = 'pending'`,
-          ).bind(cancelledAt, appt.id),
-          env.DB.prepare(
-            `INSERT INTO appointment_status_history
-               (id, tenant_id, appointment_id, from_status, to_status, reason, created_at)
-             SELECT ?, ?, ?, ?, 'cancelled', 'Cancelada vía Messenger con asistente IA', ?
-              WHERE EXISTS (
-                SELECT 1 FROM appointments
-                 WHERE id = ? AND tenant_id = ? AND cancelled_at = ?
-              )`,
-          ).bind(
-            newId(),
-            ctx.tenantId,
-            appt.id,
-            appt.status,
-            cancelledAt,
-            appt.id,
-            ctx.tenantId,
-            cancelledAt,
-          ),
-        ]);
+        const cas = await cancelAppointmentCas({
+          db: env.DB,
+          actor: { kind: 'messenger', patientId: String(appt.patient_id) },
+          expected: {
+            tenantId: ctx.tenantId,
+            appointmentId: String(appt.id),
+            status: String(appt.status),
+            startsAt: String(appt.starts_at),
+            endsAt: String(appt.ends_at),
+            updatedAt: String(appt.updated_at),
+            code: String(appt.code),
+            doctorId: String(appt.doctor_id),
+            clinicId: String(appt.clinic_id),
+            serviceId: String(appt.service_id),
+            patientId: String(appt.patient_id),
+          },
+          cancellationReason: 'Cancelada vía Messenger con asistente IA',
+          historyReason: 'Cancelada vía Messenger con asistente IA',
+        });
+        if (cas.outcome !== 'committed') {
+          if (cas.outcome === 'conflict' && cas.reason === 'already_cancelled') {
+            if (sideEffects) sideEffects.cancelledCode = String(appt.code);
+            return { cancelled: true, alreadyCancelled: true, code: appt.code };
+          }
+          return {
+            cancelled: false,
+            error: 'La cita cambió justo ahora; no cancelé nada. Vuelve a confirmar fecha, hora o folio antes de cancelar.',
+          };
+        }
         await enqueueAppointmentNotices(env, ctx, appt, 'cancelled');
         // Aviso de cancelación inmediato (transaccional), sin
         // esperar al cron; demo/contradicción = test_logged.
@@ -6803,43 +6873,46 @@ async function executeToolInternal(
           GRID_SLOT_MINUTES,
           service.buffer_before_minutes,
         );
-        try {
-          await env.DB.batch([
-            env.DB.prepare('DELETE FROM appointment_slots WHERE appointment_id = ?').bind(appt.id),
-            ...slotStarts.map((slotStartMs) =>
-              env.DB.prepare(
-                `INSERT INTO appointment_slots
-                   (id, tenant_id, appointment_id, doctor_id, clinic_id, slot_start, slot_end, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-              ).bind(
-                newId(),
-                ctx.tenantId,
-                appt.id,
-                appt.doctor_id,
-                appt.clinic_id,
-                new Date(slotStartMs).toISOString(),
-                new Date(slotStartMs + GRID_SLOT_MINUTES * 60_000).toISOString(),
-                nowIso(),
-              ),
-            ),
-            env.DB.prepare(
-              `UPDATE appointments SET starts_at = ?, ends_at = ?, updated_at = ?
-                WHERE id = ? AND tenant_id = ?`,
-            ).bind(new Date(startMs).toISOString(), endsAt, nowIso(), appt.id, ctx.tenantId),
-            env.DB.prepare(
-              `UPDATE notification_jobs SET status = 'cancelled', updated_at = ?
-                WHERE appointment_id = ? AND status = 'pending'`,
-            ).bind(nowIso(), appt.id),
-            env.DB.prepare(
-              `INSERT INTO appointment_status_history
-                 (id, tenant_id, appointment_id, from_status, to_status, reason, created_at)
-               VALUES (?, ?, ?, ?, ?, 'Reagendada vía Messenger con asistente IA', ?)`,
-            ).bind(newId(), ctx.tenantId, appt.id, appt.status, appt.status, nowIso()),
-          ]);
-        } catch {
+        const cas = await rescheduleAppointmentCas({
+          db: env.DB,
+          actor: { kind: 'messenger', patientId: String(appt.patient_id) },
+          expected: {
+            tenantId: ctx.tenantId,
+            appointmentId: String(appt.id),
+            status: String(appt.status),
+            startsAt: String(appt.starts_at),
+            endsAt: String(appt.ends_at),
+            updatedAt: String(appt.updated_at),
+            code: String(appt.code),
+            doctorId: String(appt.doctor_id),
+            clinicId: String(appt.clinic_id),
+            serviceId: String(appt.service_id),
+            patientId: String(appt.patient_id),
+          },
+          newStartsAt: new Date(startMs).toISOString(),
+          newEndsAt: endsAt,
+          slotStartsMs: slotStarts,
+          slotMinutes: GRID_SLOT_MINUTES,
+          doctorId: String(appt.doctor_id),
+          clinicId: String(appt.clinic_id),
+          serviceId: String(appt.service_id),
+          historyReason: 'Reagendada vía Messenger con asistente IA',
+        });
+        if (cas.outcome === 'noop') {
           return {
             rescheduled: false,
-            error: 'Ese horario se ocupó justo ahora; ofrece alternativas de get_available_slots.',
+            unchanged: true,
+            code: appt.code,
+            startAt: appt.starts_at,
+            note: 'Mismo horario: no se movió nada ni se duplicaron avisos. Di que sigue igual.',
+          };
+        }
+        if (cas.outcome !== 'committed') {
+          return {
+            rescheduled: false,
+            error: cas.reason === 'slot_taken'
+              ? 'Ese horario se ocupó justo ahora; ofrece alternativas de get_available_slots.'
+              : 'La cita cambió justo ahora; no la moví. Vuelve a confirmar el horario actual y el nuevo antes de reagendar.',
           };
         }
         const updated = { ...appt, starts_at: new Date(startMs).toISOString(), ends_at: endsAt };
@@ -7429,6 +7502,7 @@ function requestedPreparationDate(
   todayLocal: string,
 ): string | null {
   const t = normalizeForGuardrail(text);
+  if (/\bpasado manana\b/.test(t)) return addDaysIso(todayLocal, 2);
   if (/\bhoy\b/.test(t)) return todayLocal;
   if (/\bmanana\b/.test(t)) return addDaysIso(todayLocal, 1);
   const monthNames = [
@@ -8161,7 +8235,13 @@ export function isClinicalAttachmentContext(
 }
 
 export function mentionsConsultaSola(text: string): boolean {
-  return /\b(consulta sola|solo la consulta|solo consulta|nada mas la consulta|sin paquete|consulta sin paquete|consulta individual)\b/.test(normalizeForGuardrail(text));
+  const t = normalizeForGuardrail(text);
+  if (/\b(no quiero|no quisiera|no necesito|no busco|no me interesa)\b[^.!?\n]{0,30}\b(consulta sola|solo la consulta|solo consulta|la de mil)\b/.test(t) &&
+      !/\b(no quiero|no quisiera|no necesito|no busco|no me interesa)\s+(el|la)?\s*(paquete|chequeo)\b/.test(t)) {
+    return false;
+  }
+  return /\b(consulta sola|solo la consulta|solo consulta|solo quiero (la )?consulta|quiero solo (la )?consulta|nada mas la consulta|sin paquete|consulta sin paquete|consulta individual|la de mil|la de 1000|la de \$?1,?000)\b/.test(t) ||
+    (/\b(no quiero|no quisiera|no necesito|sin)\b[^.!?\n]{0,30}\b(paquete|chequeo completo)\b/.test(t) && /\bconsulta\b/.test(t));
 }
 
 async function deterministicConsultaSolaReply(
@@ -8321,6 +8401,7 @@ function parseWaitlistPreferredDate(
         : resolveDayMonthNearToday(Number(full[1]), month, todayLocal);
       if (date && date >= todayLocal) return date;
     }
+    if (/\bpasado manana\b/.test(t)) return addDaysToIso(todayLocal, 2);
     if (/\bhoy\b/.test(t)) return todayLocal;
     if (/\bmanana\b/.test(t)) return addDaysToIso(todayLocal, 1);
     const weekdayOnly =
@@ -8504,8 +8585,7 @@ export async function deterministicWaitlistReply(
     /lista de espera/.test(normalizeForGuardrail(lastAssistant?.content ?? '')) &&
     /aviso de privacidad/.test(normalizeForGuardrail(lastAssistant?.content ?? ''));
   const confirmed =
-    flow.privacyConfirmed ||
-    (askedWaitlistConfirmation && isAffirmativeBookingAcceptance(userText));
+    askedWaitlistConfirmation && isAffirmativeBookingAcceptance(userText);
   if (!confirmed) {
     const channelNote = noticeChannelPreference
       ? 'El aviso automático sale por aquí, en Messenger, no por WhatsApp. '
@@ -8842,6 +8922,7 @@ async function deterministicFinalBookingReply(
       consentConfirmed: true,
     },
     sideEffects,
+    { slotDate: flow.slotDate, slotTime: flow.slotTime },
   )) as {
     created?: boolean;
     alreadyBooked?: boolean;
@@ -8887,9 +8968,32 @@ export async function runAssistant(
   userText: string,
   history: { role: 'user' | 'assistant'; content: string }[] = [],
 ): Promise<AssistantReply> {
-  const guardrail = detectAssistantGuardrail(userText);
-  if (guardrail === 'emergency') {
+  const guardrail = detectAssistantGuardrailWithHistory(userText, history);
+  // Motor conversacional compartido (spec Pandito): decisión pura previa
+  // a DeepSeek. El dominio servidor conserva disponibilidad/hold/CAS;
+  // aquí solo se aplican acciones terminales seguras que ya coinciden
+  // con guardrails (emergencia y cierre sin insistir).
+  const engineDecision = decideConversationTurn(userText, {
+    activeFlow: history.some((h) => h.role === 'assistant'),
+    demo: isDemo(env) || hasContradictoryDemoSignals(env),
+  });
+  if (guardrail === 'emergency' || engineDecision.action === 'emergency_911') {
     return { reply: EMERGENCY_MESSAGE, status: 'guardrail', toolsUsed: [] };
+  }
+  const tenantStatus = await (async () => {
+    try {
+      return await env.DB.prepare('SELECT status FROM tenants WHERE id = ?')
+        .bind(ctx.tenantId)
+        .first<{ status: string }>();
+    } catch { return null; }
+  })();
+  if (tenantStatus?.status === 'suspended' || tenantStatus?.status === 'cancelled') {
+    return {
+      reply: 'Disculpe 🙏 Por el momento no puedo atenderle por este medio. Si es una emergencia, llame al 911.',
+      status: 'fallback',
+      toolsUsed: [],
+      transferredToHuman: false,
+    };
   }
   // Resultados/adjunto de estudio: acuse determinista + cola humana
   // sin pausar, cero DeepSeek. Va antes del clínico genérico para
@@ -9072,6 +9176,18 @@ export async function runAssistant(
       toolsUsed: [],
       transferredToHuman: false,
     };
+  }
+  // Aceptación final antes de admin/gracias y antes de clave/IA:
+  // «ok gracias/perfecto/va/sale» tras la pregunta final reserva en
+  // servidor. En demo/contradicción no se crea cita real.
+  if (
+    !wantsCancel && !wantsReschedule && !cancelNegation &&
+    !isDemo(env) && !hasContradictoryDemoSignals(env)
+  ) {
+    const finalBooking = await deterministicFinalBookingReply(
+      env, ctx, userText, history, flowState, collectedEarly, settings,
+    );
+    if (finalBooking) return finalBooking;
   }
   // Vacaciones de fin de año (24 dic–3 ene, regreso 4 ene): aviso
   // determinista antes que precio/paquete/fin de semana, para nunca
@@ -9366,16 +9482,6 @@ export async function runAssistant(
       detail:
         'IA apagada para este consultorio (ai-settings.enabled no es true): fallback seguro, NO se llamó a la API de DeepSeek.',
     };
-  }
-
-  // Aceptación final («Si» al aviso de privacidad): reserva en
-  // servidor ya, sin modelo ni segunda confirmación que el dedupe
-  // pueda suprimir dejando silencio.
-  if (!wantsCancel && !wantsReschedule && !cancelNegation) {
-    const finalBooking = await deterministicFinalBookingReply(
-      env, ctx, userText, history, flowState, collectedEarly, settings,
-    );
-    if (finalBooking) return finalBooking;
   }
 
   // Cancelación determinista atada a una cita específica: no depende

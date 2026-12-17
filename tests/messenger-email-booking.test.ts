@@ -145,6 +145,27 @@ function setupConversation(db: RealD1, inbound: string[], intake = true) {
        VALUES (?, 'tenant-demo', 'conv-1', 'messenger', 'inbound', 'patient', ?, 'received', ?)`,
     ).run(`msg-${i}`, body, new Date(Date.now() - (inbound.length - i) * 60000).toISOString());
   });
+  // Consentimiento servidor-verificado para el horario de book():
+  // el modelo ya no puede inventarlo con consentConfirmed:true.
+  db.raw.exec(`CREATE TABLE IF NOT EXISTS booking_intakes (
+    tenant_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+    state_json TEXT NOT NULL DEFAULT '{}', phase TEXT NOT NULL DEFAULT 'collecting',
+    pending_question TEXT, slot_date TEXT, slot_time TEXT,
+    created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (tenant_id, conversation_id))`);
+  const slotDate = futureSlotIso().slice(0, 10);
+  const state = {
+    version: 1, slotDate, slotTime: '16:40', slotLabel: slotDate,
+    fullName: null, phone: null, email: null, coverage: null, visitType: null,
+    privacyConfirmedAt: new Date().toISOString(), pendingQuestion: null,
+    phase: 'awaiting_confirmation', sources: { privacy: 'test' },
+    updatedAt: new Date().toISOString(),
+  };
+  db.raw.prepare(
+    `INSERT OR REPLACE INTO booking_intakes
+       (tenant_id, conversation_id, state_json, phase, pending_question, slot_date, slot_time, updated_at)
+     VALUES ('tenant-demo', 'conv-1', ?, 'awaiting_confirmation', NULL, ?, '16:40', ?)`,
+  ).run(JSON.stringify(state), slotDate, new Date().toISOString());
 }
 
 async function book(db: RealD1) {
@@ -303,7 +324,7 @@ describe('correo de Messenger guardado en la cita', () => {
       ],
     );
     expect(result.status, result.reply + ' | ' + (result.detail ?? '') + ' | ' + result.toolsUsed.join(',')).toBe('ok');
-    expect(deepseekCalls).toBe(1);
+    expect(deepseekCalls).toBe(0);
     expect(result.reply).toContain('✅ ¡Listo! Su cita quedó reservada 😊');
     expect(result.reply).toContain('👩 Paciente: María Fernanda Sintética López');
     expect(result.reply).toContain('🩺 Servicio:');

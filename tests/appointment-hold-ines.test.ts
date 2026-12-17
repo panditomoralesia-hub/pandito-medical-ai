@@ -260,6 +260,25 @@ describe('hold temporal Inés (Abril 2026-12-16)', () => {
     expect(db.one('SELECT status FROM appointments WHERE id=?', hold?.id)?.status).toBe('pending');
     expect(db.one('SELECT COUNT(*) n FROM notification_jobs WHERE appointment_id=?', hold?.id)?.n).toBe(0);
 
+    // Acepta en chat: consentimiento durable atado a ese horario.
+    db.raw.exec(`CREATE TABLE IF NOT EXISTS booking_intakes (
+      tenant_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+      state_json TEXT NOT NULL DEFAULT '{}', phase TEXT NOT NULL DEFAULT 'collecting',
+      pending_question TEXT, slot_date TEXT, slot_time TEXT,
+      created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (tenant_id, conversation_id))`);
+    db.raw.prepare(
+      `INSERT OR REPLACE INTO booking_intakes
+         (tenant_id, conversation_id, state_json, phase, pending_question, slot_date, slot_time, updated_at)
+       VALUES ('tenant-demo', 'conv-1', ?, 'awaiting_confirmation', NULL, ?, '16:40', ?)`,
+    ).run(JSON.stringify({
+      version: 1, slotDate: slot.date, slotTime: '16:40', slotLabel: slot.label,
+      fullName: COLLECTED.fullName, phone: COLLECTED.phone, email: COLLECTED.email,
+      coverage: COLLECTED.coverage, visitType: COLLECTED.visitType,
+      privacyConfirmedAt: new Date().toISOString(), pendingQuestion: null,
+      phase: 'awaiting_confirmation', sources: { privacy: 'test' },
+      updatedAt: new Date().toISOString(),
+    }), slot.date, new Date().toISOString());
     // Acepta y confirma: conversión atómica, folio PM- recién aquí.
     const confirmed = (await executeTool(env, ctx(), 'request_appointment', {
       serviceId: service.id, clinicId: service.clinic_id,

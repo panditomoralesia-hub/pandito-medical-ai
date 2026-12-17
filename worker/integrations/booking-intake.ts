@@ -162,10 +162,12 @@ export function applyBookingIntakeEvent(
   }
   const slotDate = clean(event.slotDate);
   const slotTime = clean(event.slotTime);
+  let slotChangedFromPrevious = false;
   if (slotDate && slotTime) {
     const changed =
       next.slotDate !== slotDate || next.slotTime !== slotTime;
     if (changed) {
+      slotChangedFromPrevious = Boolean(sanitizedPrevious.slotDate && sanitizedPrevious.slotTime);
       next.slotDate = slotDate;
       next.slotTime = slotTime;
       next.slotLabel = clean(event.slotLabel) ?? next.slotLabel;
@@ -181,7 +183,8 @@ export function applyBookingIntakeEvent(
       next.slotLabel = clean(event.slotLabel);
     }
   }
-  if (event.privacyConfirmed && !next.privacyConfirmedAt) {
+  // Cambiar horario y traer consentimiento viejo en el MISMO evento no resucita privacidad.
+  if (event.privacyConfirmed && !slotChangedFromPrevious && !next.privacyConfirmedAt) {
     next.privacyConfirmedAt = now.toISOString();
     next.sources.privacy = source;
   }

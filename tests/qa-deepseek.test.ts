@@ -125,7 +125,7 @@ function stubDb(handler: (sql: string, binds: unknown[]) => StubResult) {
     },
     async batch(stmts: unknown[]) {
       calls.push({ sql: 'BATCH', binds: [stmts.length] });
-      return [];
+      return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
     },
   };
   return { db: db as unknown as D1Database, calls };

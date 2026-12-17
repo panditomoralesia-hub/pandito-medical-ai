@@ -72,7 +72,7 @@ export function validatePatientFullName(raw: unknown): string | null {
     .trim()
     .split(' ')
     .filter(Boolean);
-  if (words.length < 2 || words.length > 6) return null;
+  if (words.length < 2 || words.length > 10) return null;
   const normalized = words.map((w) =>
     w.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''),
   );
@@ -122,9 +122,9 @@ export function patientNameForDisplay(raw: unknown): string {
  * Aun así, una frase conversacional nunca es plausible.
  */
 export function isPlausiblePatientNameArg(raw: unknown): boolean {
-  if (typeof raw !== 'string' || raw.length > 80) return false;
+  if (typeof raw !== 'string' || raw.length > 120) return false;
   const words = raw.trim().split(/\s+/).filter(Boolean);
-  if (words.length < 1 || words.length > 6) return false;
+  if (words.length < 1 || words.length > 10) return false;
   if (words.length >= 2) return validatePatientFullName(raw) !== null;
   const normalized = words[0]
     .toLowerCase()

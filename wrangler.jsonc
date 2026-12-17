@@ -65,6 +65,10 @@
     {
       "binding": "MEDIA",
       "bucket_name": "pandito-medical-ai-media"
+    },
+    {
+      "binding": "BACKUPS",
+      "bucket_name": "pandito-medical-ai-backups"
     }
   ],
   "observability": {

@@ -24,8 +24,8 @@ import type { Toast } from './ui';
 // sessionStorage no se recarga nada y el ViewErrorBoundary lo dice tal
 // cual; recargaVistaYaIntentada solo vale true si la marca prueba que
 // la recarga automática ya ocurrió en esta sesión.
-type View = 'dashboard' | 'agenda' | 'pacientes' | 'resultados' | 'servicios' | 'horarios' | 'finanzas' | 'pagina' | 'conversaciones' | 'crm' | 'sistema' | 'cuenta';
-const VIEW_IDS: View[] = ['dashboard', 'agenda', 'pacientes', 'resultados', 'conversaciones', 'crm', 'servicios', 'horarios', 'finanzas', 'pagina', 'sistema', 'cuenta'];
+type View = 'dashboard' | 'agenda' | 'pacientes' | 'resultados' | 'servicios' | 'horarios' | 'finanzas' | 'pagina' | 'conversaciones' | 'crm' | 'simulador' | 'sistema' | 'cuenta';
+const VIEW_IDS: View[] = ['dashboard', 'agenda', 'pacientes', 'resultados', 'conversaciones', 'crm', 'simulador', 'servicios', 'horarios', 'finanzas', 'pagina', 'sistema', 'cuenta'];
 const CLAVE_RECARGA_VISTA = 'pandito-admin-view-chunk-reload';
 let recargaVistaYaIntentada = false;
 function lazyView<P>(id: View, load: () => Promise<{ default: ComponentType<P> }>) {
@@ -78,6 +78,7 @@ const Finance = lazyView('finanzas', () => import('./views/Finance'));
 const SiteEditor = lazyView('pagina', () => import('./views/SiteEditor'));
 const Conversations = lazyView('conversaciones', () => import('./views/Conversations'));
 const Crm = lazyView('crm', () => import('./views/Crm'));
+const Simulator = lazyView('simulador', () => import('./views/Simulator'));
 const System = lazyView('sistema', () => import('./views/System'));
 import './admin.css';
 
@@ -90,6 +91,7 @@ const NAV: { id: View; label: string; icon: typeof LayoutDashboard; adminOnly?: 
   { id: 'resultados', label: 'Resultados', icon: FlaskConical, sinRecepcion: true },
   { id: 'conversaciones', label: 'Conversaciones', icon: MessagesSquare },
   { id: 'crm', label: 'CRM', icon: TrendingUp },
+  { id: 'simulador', label: 'Simulador Inés', icon: FlaskConical, adminOnly: true },
   { id: 'servicios', label: 'Servicios', icon: Stethoscope },
   { id: 'horarios', label: 'Horarios y bloqueos', icon: Clock },
   { id: 'finanzas', label: 'Finanzas', icon: Wallet, adminOnly: true },
@@ -1041,6 +1043,7 @@ export default function AdminApp() {
             {activeView === 'resultados' && user.role !== 'receptionist' && <Results toast={toastVista} role={user.role} />}
             {activeView === 'conversaciones' && <Conversations toast={toastVista} />}
             {activeView === 'crm' && <Crm toast={toastVista} />}
+            {activeView === 'simulador' && isAdmin && <Simulator />}
             {activeView === 'servicios' && <Services toast={toastVista} />}
             {activeView === 'horarios' && <Hours toast={toastVista} />}
             {activeView === 'finanzas' && isAdmin && <Finance toast={toastVista} />}

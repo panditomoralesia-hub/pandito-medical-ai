@@ -519,6 +519,27 @@ describe('E2E sintético · Messenger booking/cancel/reschedule (tools, mocks)',
     expect(slots.length).toBeGreaterThanOrEqual(2);
     const [slotA, slotB] = [String(slots[0].startAt), String(slots[1].startAt)];
 
+    db.insert(`CREATE TABLE IF NOT EXISTS booking_intakes (
+      tenant_id TEXT NOT NULL, conversation_id TEXT NOT NULL,
+      state_json TEXT NOT NULL DEFAULT '{}', phase TEXT NOT NULL DEFAULT 'collecting',
+      pending_question TEXT, slot_date TEXT, slot_time TEXT,
+      created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (tenant_id, conversation_id))`);
+    db.insert(
+      `INSERT OR REPLACE INTO booking_intakes
+         (tenant_id, conversation_id, state_json, phase, pending_question, slot_date, slot_time, updated_at)
+       VALUES (?, 'conv-msg-e2e', ?, 'awaiting_confirmation', NULL, ?, '09:00', ?)`,
+      TENANT,
+      JSON.stringify({
+        version: 1, slotDate: date, slotTime: '09:00', slotLabel: date,
+        fullName: 'Paciente Sintetica Ejemplo', phone: '4620000199',
+        email: 'paciente.e2e@example.com', coverage: 'Particular', visitType: 'Primera vez',
+        privacyConfirmedAt: new Date().toISOString(), pendingQuestion: null,
+        phase: 'awaiting_confirmation', sources: { privacy: 'test' },
+        updatedAt: new Date().toISOString(),
+      }),
+      date, new Date().toISOString(),
+    );
     const booked = await executeTool(env, ctx, 'request_appointment', {
       serviceId: 'service-e2e', clinicId: 'clinic-e2e', doctorId: 'doctor-e2e',
       startAt: slotA, patientName: 'Paciente Sintetica Ejemplo',

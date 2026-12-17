@@ -203,7 +203,8 @@ describe('Zernio sombra por defecto', () => {
     db.setProvider({ active: 'zernio', shadow: [] });
     const standby = event({ id: 'evt_standby', metadata: { standby: true } });
     const res = await postZernio(makeEnv(db), standby);
-    expect(await res.json()).toMatchObject({ shadow: true, standby: true, replied: false });
+    expect(await res.json()).toMatchObject({ standby: true, replied: false });
+    expect(db.one('SELECT ai_paused, status FROM conversations')).toMatchObject({ ai_paused: 1, status: 'pending' });
   });
 
   it('sombra sobrevive sin tabla provider_identities (pre-migración)', async () => {

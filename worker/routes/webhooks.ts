@@ -2347,11 +2347,19 @@ webhooksRouter.post('/zernio/messenger', async (c) => {
   const conversationId =
     zernioId(message.conversationId) ?? zernioId(conversation.id) ??
     zernioId(payload.conversationId) ?? zernioId(data.conversationId);
-  const psid =
-    zapierString(conversation.platformConversationId) ??
-    zapierString(conversation.participantId) ??
-    zapierString(sender.id) ??
-    zapierString(message.senderId) ?? zapierString(message.from) ?? zapierString(data.senderId);
+  const recipient = zernioObject(message.recipient) ?? zernioObject(data.recipient) ?? {};
+  const psidCandidates = [
+    zapierString(conversation.platformConversationId),
+    zapierString(conversation.participantId),
+    zapierString(recipient.id),
+    zapierString(message.recipientId),
+    zapierString(data.recipientId),
+    zapierString(sender.id),
+    zapierString(message.senderId),
+    zapierString(message.from),
+    zapierString(data.senderId),
+  ];
+  const psid = psidCandidates.find((v) => v && v !== pageId);
 
   // Desconexión de cuenta: queda registrada sin PII para alerta/panel;
   // nunca responde ni toca conversaciones.
@@ -2381,15 +2389,18 @@ webhooksRouter.post('/zernio/messenger', async (c) => {
     }
     return c.json({ ok: true, ignored: eventName, replied: false }, 202);
   }
-  if (eventName !== 'message.received') {
-    return c.json({ ok: true, ignored: eventName || 'unknown_event', replied: false }, 202);
-  }
   const platform =
     zapierString(message.platform) ?? zapierString(account.platform);
-  const direction = zapierString(message.direction);
+  const direction = zapierString(message.direction)?.toLowerCase();
+  const externalHumanEvent =
+    eventName === 'message.sent' ||
+    direction === 'outgoing' || direction === 'outbound' || direction === 'sent';
+  if (eventName !== 'message.received' && !externalHumanEvent) {
+    return c.json({ ok: true, ignored: eventName || 'unknown_event', replied: false }, 202);
+  }
   if (
     (platform && platform.toLowerCase() !== 'facebook') ||
-    (direction && direction.toLowerCase() !== 'incoming')
+    (direction && !['incoming', 'inbound', 'outgoing', 'outbound', 'sent'].includes(direction))
   ) {
     return c.json(
       { ok: true, ignored: 'platform_or_direction', replied: false },
@@ -2508,6 +2519,81 @@ webhooksRouter.post('/zernio/messenger', async (c) => {
   }).catch((err) => {
     if (active) throw err;
   });
+
+  // Humano externo (Page Inbox/Business Suite/Zernio) o standby:
+  // se guarda y pausa a Inés para no contestar encima. Eco propio se
+  // reconoce por platformMessageId o cuerpo idéntico reciente.
+  if (provider.active === 'zernio' && provider.explicit && (externalHumanEvent || standby)) {
+    let conv = await c.env.DB.prepare(
+      `SELECT id FROM conversations
+        WHERE tenant_id = ? AND channel = 'messenger' AND external_id = ?`,
+    ).bind(tenant.id, psid).first<{ id: string }>().catch(() => null);
+    if (!conv) {
+      const patient = await c.env.DB.prepare(
+        'SELECT id FROM patients WHERE tenant_id = ? AND messenger_psid = ?',
+      ).bind(tenant.id, psid).first<{ id: string }>().catch(() => null);
+      const id = newId();
+      await c.env.DB.prepare(
+        `INSERT OR IGNORE INTO conversations
+           (id, tenant_id, patient_id, channel, external_id, status,
+            ai_enabled, ai_paused, unread_count, last_message_at, created_at, updated_at)
+         VALUES (?, ?, ?, 'messenger', ?, 'open', 1, 1, 0, ?, ?, ?)`,
+      ).bind(id, tenant.id, patient?.id ?? null, psid, nowIso(), nowIso(), nowIso()).run();
+      conv = await c.env.DB.prepare(
+        `SELECT id FROM conversations WHERE tenant_id = ? AND channel = 'messenger' AND external_id = ?`,
+      ).bind(tenant.id, psid).first<{ id: string }>().catch(() => null);
+    }
+    if (!conv) return c.json({ ok: true, ignored: 'conversation_unavailable', replied: false }, 202);
+    if (externalHumanEvent) {
+      const own = await c.env.DB.prepare(
+        `SELECT id FROM messages
+          WHERE tenant_id = ? AND conversation_id = ? AND direction = 'outbound'
+            AND ((? IS NOT NULL AND external_message_id = ?)
+                 OR (body = ? AND created_at >= ?))
+          LIMIT 1`,
+      ).bind(
+        tenant.id, conv.id,
+        platformMessageId ?? null, platformMessageId ?? null,
+        text ?? '', new Date(Date.now() - 15 * 60 * 1000).toISOString(),
+      ).first<{ id: string }>().catch(() => null);
+      if (own) return c.json({ ok: true, ignored: 'own_echo', replied: false }, 202);
+      const inserted = await c.env.DB.prepare(
+        `INSERT OR IGNORE INTO messages
+           (id, tenant_id, conversation_id, channel, direction, sender_type,
+            external_message_id, body, metadata_json, status, created_at)
+         VALUES (?, ?, ?, 'messenger', 'outbound', 'human', ?, ?, ?, 'sent', ?)`,
+      ).bind(
+        newId(), tenant.id, conv.id, messageId, text ?? '',
+        JSON.stringify({ transport: 'zernio', external_human: true, has_attachment: attachments.length > 0 }),
+        new Date(Math.min(timestamp, Date.now())).toISOString(),
+      ).run();
+      await c.env.DB.prepare(
+        `UPDATE conversations
+            SET ai_paused = 1, status = 'open', unread_count = 0,
+                last_message_at = ?, updated_at = ?
+          WHERE id = ? AND tenant_id = ?`,
+      ).bind(nowIso(), nowIso(), conv.id, tenant.id).run();
+      return c.json({ ok: true, external_human: true, duplicate: (inserted.meta.changes ?? 0) === 0, replied: false }, 202);
+    }
+    const inserted = await c.env.DB.prepare(
+      `INSERT OR IGNORE INTO messages
+         (id, tenant_id, conversation_id, channel, direction, sender_type,
+          external_message_id, body, metadata_json, status, created_at)
+       VALUES (?, ?, ?, 'messenger', 'inbound', 'patient', ?, ?, ?, 'received', ?)`,
+    ).bind(
+      newId(), tenant.id, conv.id, messageId, text ?? '',
+      JSON.stringify({ transport: 'zernio', standby: true, has_attachment: attachments.length > 0 }),
+      new Date(Math.min(timestamp, Date.now())).toISOString(),
+    ).run();
+    const isNew = (inserted.meta.changes ?? 0) > 0;
+    await c.env.DB.prepare(
+      `UPDATE conversations
+          SET ai_paused = 1, status = 'pending',
+              unread_count = unread_count + ?, last_message_at = ?, updated_at = ?
+        WHERE id = ? AND tenant_id = ?`,
+    ).bind(isNew ? 1 : 0, nowIso(), nowIso(), conv.id, tenant.id).run();
+    return c.json({ ok: true, standby: true, duplicate: !isNew, replied: false }, 202);
+  }
 
   if (!active) {
     if (!shadow) {
