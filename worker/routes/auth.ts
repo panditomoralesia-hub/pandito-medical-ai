@@ -102,6 +102,7 @@ import {
   readJsonBody,
 } from '../lib/validate';
 import { adminSetupPage, adminSetupSubmit } from './admin-setup';
+import { acceptUserInvitation, createUserInvitation, userInvitePage } from './user-invite';
 
 export const authRouter = new Hono<AppEnv>();
 
@@ -665,5 +666,8 @@ authRouter.get('/tenants', requireAuth, async (c) => {
 // usuario real no-demo. Va bajo /api/auth para heredar requireSameOrigin
 // del entry y el gate de hostname de app.; el token solo viaja por
 // header o campo POST, nunca por URL.
+authRouter.post('/invitations', ...createUserInvitation);
+authRouter.get('/invite', userInvitePage);
+authRouter.post('/invite/accept', acceptUserInvitation);
 authRouter.get('/setup-admin', adminSetupPage);
 authRouter.post('/setup-admin', adminSetupSubmit);
