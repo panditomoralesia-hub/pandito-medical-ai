@@ -157,6 +157,6 @@ describe('día de semana determinista (America/Mexico_City)', () => {
     const state = bookingFlowState(history, 'Hoy a las 8', collected, TODAY);
     expect(state.slotLabel).toBe('miércoles 16 de diciembre a las 8:00 p.m.');
     expect(bookingContinuationFallback(history, 'Hoy a las 8', collected, TODAY))
-      .toContain('aviso de privacidad para agendar el miércoles 16 de diciembre a las 8:00 p.m.');
+      .toContain('¿Confirmo su cita del miércoles 16 de diciembre a las 8:00 p.m. y el aviso de privacidad? Responda Sí.');
   });
 });

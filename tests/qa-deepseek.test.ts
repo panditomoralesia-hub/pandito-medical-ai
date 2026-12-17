@@ -433,7 +433,8 @@ describe('DeepSeek runtime: system prompt', () => {
       expect(result.reply).toMatch(/1,?200/);
       expect(result.reply).toMatch(/permanente/i);
       // Fallback máximo dos frases, sin folleto ni teléfono.
-      expect(result.reply.length).toBeLessThan(260);
+      expect(result.reply).toContain('🔒 Sus datos son privados.');
+      expect(result.reply.length).toBeLessThan(290);
       expect(result.reply).not.toContain('956 509 1964');
       expect(result.reply).not.toMatch(/Papanicolaou|ultrasonido/i);
       expect(result.reply).not.toMatch(
@@ -463,7 +464,8 @@ describe('DeepSeek runtime: system prompt', () => {
     expect(prompt).toMatch(/nunca prometas confirmaciones, recordatorios/i);
     const result = await runAssistant(env(), CTX, '¿Por dónde les escribo?');
     expect(result.reply).not.toContain('956 509 1964');
-    expect(result.reply.length).toBeLessThan(260);
+    expect(result.reply).toContain('🔒 Sus datos son privados.');
+      expect(result.reply.length).toBeLessThan(290);
     expect(result.reply).not.toMatch(/te (mandamos|enviamos|confirmamos)[^.]*whatsapp/i);
   });
 

@@ -185,13 +185,25 @@ export function isConsecutiveDuplicateReply(
   const ageMs = now.getTime() - previousTime;
   if (ageMs < 0 || ageMs > 10 * 60 * 1000) return false;
   if (normalizeReplyForDedupe(previous) === normalizeReplyForDedupe(reply)) return true;
+  // Confirmación ya registrada (folio) NUNCA es duplicado de la
+  // pregunta final cita+aviso: trae «confirm…» + día y el intent la
+  // confundía con booking_confirmation, suprimiendo el folio y
+  // dejando silencio tras el «Sí» (2026-12-16). Solo el texto
+  // idéntico de arriba cuenta como duplicado.
+  const normalizedReplyEarly = normalizeReplyForDedupe(reply);
+  if (
+    /cita quedo (reservada|agendada|registrada|reagendada)/.test(normalizedReplyEarly) &&
+    /folio/.test(normalizedReplyEarly)
+  ) {
+    return false;
+  }
   // Una respuesta que además contesta info nueva (ubicación, precio,
   // horario, incluye, requisitos) no es duplicado aunque cierre
   // repitiendo la pregunta en curso. Caso 2026-12-16: pidió teléfono,
   // la paciente preguntó ubicación y la respuesta ubicación+teléfono
   // se suprimió por compartir intención «phone», dejándola en silencio.
   const infoAnswer =
-    /(plaza de la paz|estamos en|cuesta|precio|incluye|no venir menstruando|atendemos de lunes|consultorio 14|recepcionmedica com privacidad|no vendemos sus datos|en resumen su nombre)/;
+    /(plaza de la paz|estamos en|cuesta|precio|incluye|no venir menstruando|atendemos de lunes|consultorio 14|recepcionmedica com privacidad|no vendemos sus datos|en resumen su nombre|sus datos son privados)/;
   const normalizedReply = normalizeReplyForDedupe(reply);
   if (
     infoAnswer.test(normalizedReply) &&
