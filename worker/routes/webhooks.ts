@@ -95,17 +95,23 @@ import {
   isValidMessengerPsid,
   isWithin24hWindow,
   metaPageId,
-  sendMessengerMessage,
   verifyMessengerSignature,
 } from '../integrations/messenger';
 import { clientIp, safeErrorName, sha256hex, timingSafeEqual } from '../lib/db';
 import { checkRateLimit } from '../lib/ratelimit';
-import {
-  sendZapierMessengerMessage,
-  zapierBridgeSecret,
-  zapierOutboundUrl,
-} from '../integrations/zapier-messenger';
+import { zapierBridgeSecret } from '../integrations/zapier-messenger';
 import { pabblyBridgeSecret } from '../integrations/pabbly-messenger';
+import {
+  loadMessengerProvider,
+  sendMessengerViaTransport,
+  upsertProviderIdentity,
+  type MessengerTransport,
+} from '../integrations/messenger-transport';
+import {
+  verifyZernioSignature,
+  zernioHmacHex,
+  zernioWebhookSecret,
+} from '../integrations/zernio-messenger';
 import {
   bookingUrl,
   hasContradictoryDemoSignals,
@@ -213,6 +219,25 @@ export function isConsecutiveDuplicateReply(
   }
   const previousIntent = bookingQuestionIntent(previous);
   return previousIntent !== null && previousIntent === bookingQuestionIntent(reply);
+}
+
+/**
+ * Dedupe NUNCA silencio (raíz 2026-12-17): si la respuesta generada
+ * repite la pregunta anterior, antes se suprimía y la paciente se
+ * quedaba sin respuesta tras escribir. Ahora se sustituye por un
+ * acuse distinto que reconoce su mensaje, aclara que no debe repetir
+ * ningún dato y continúa con el siguiente paso. Liveness manda:
+ * toda entrante nueva en flujo activo recibe respuesta visible.
+ */
+export function dedupeReplacementReply(reply: string): string {
+  const trimmed = reply.trim();
+  if (/^gracias 🙏 ya tengo registrado/i.test(trimmed)) return trimmed;
+  // Quita el saludo repetido de la continuación para que el acuse
+  // no suene a plantilla duplicada.
+  const body = trimmed
+    .replace(/^gracias 🙏\s*/i, '')
+    .replace(/^perfecto 😊\s*/i, '');
+  return `Gracias 🙏 Ya tengo registrado lo que me compartió; no necesita repetir ningún dato. ${body}`;
 }
 
 /**
@@ -410,9 +435,11 @@ interface MessagingEvent {
 }
 
 interface ProcessEventOptions {
-  transport?: 'meta' | 'zapier';
-  /** Reclamo ya hecho por la cola D1 de Zapier (token = created_at). */
+  transport?: MessengerTransport;
+  /** Reclamo ya hecho por la cola D1 del puente (token = created_at). */
   preclaimedClaimCreatedAt?: string;
+  zernioAccountId?: string;
+  zernioConversationId?: string;
 }
 
 async function processEvent(
@@ -952,10 +979,10 @@ async function processEvent(
           text ?? '',
         )
       ) {
-        reply = null;
+        // Nunca silencio: acuse distinto + siguiente paso visible.
+        reply = dedupeReplacementReply(reply);
       }
     }
-
 
     if (reply) {
       // Ventana 24 h desde la hora real del evento ya recortada a ahora
@@ -965,21 +992,19 @@ async function processEvent(
       // la respuesta sale al Catch Hook del segundo Zap.
       // Respuesta normal e inmediata: sin pausa artificial ni
       // indicador de escritura (Pandito pidió quitarlo 2026-12-16).
-      const sent: SendResult =
-        options.transport === 'zapier'
-          ? await sendZapierMessengerMessage(env, {
-              psid,
-              text: reply,
-              pageId,
-              messageId: eventKey,
-              idempotencyKey: eventKey,
-              lastInboundAt: inboundAt,
-            })
-          : await sendMessengerMessage(env, {
-              psid,
-              text: reply,
-              lastInboundAt: inboundAt,
-            });
+      const transport = options.transport ?? 'meta';
+      const sent: SendResult = await sendMessengerViaTransport(env, {
+        tenantId: tenant.id,
+        transport,
+        psid,
+        text: reply,
+        pageId,
+        messageId: eventKey,
+        idempotencyKey: eventKey,
+        lastInboundAt: inboundAt,
+        zernioAccountId: options.zernioAccountId,
+        zernioConversationId: options.zernioConversationId,
+      });
       const storedStatus = sent.status === 'sent' ? 'sent' : 'failed';
       await env.DB.prepare(
         `INSERT INTO messages
@@ -1005,7 +1030,9 @@ async function processEvent(
               sent.status === 'sent'
                 ? sent.provider === 'zapier'
                   ? 'accepted_by_zapier'
-                  : 'sent'
+                  : sent.provider === 'zernio'
+                    ? 'accepted_by_zernio'
+                    : 'sent'
                 : sent.status === 'test_logged'
                   ? 'queued_test'
                   : 'failed',
@@ -1021,14 +1048,23 @@ async function processEvent(
             // en reintento reclamado (ver priorReply arriba). La clave
             // es el mid o el hash evt-…: sin PSID ni texto en claro.
             webhook_event_key: eventKey,
-            transport: options.transport === 'zapier' ? 'zapier' : 'meta',
+            transport,
             provider: sent.provider,
-            ...(options.transport === 'zapier'
+            ...(transport === 'zapier' || transport === 'zernio'
               ? {
-                  transport: 'zapier',
+                  transport,
                   page_id: pageId,
                   inbound_at: inboundAt,
-                  zapier_attempts: 1,
+                  transport_attempts: 1,
+                  transport_claim_at: null,
+                  ...(transport === 'zapier' ? { zapier_attempts: 1 } : {}),
+                  ...(transport === 'zernio'
+                    ? {
+                        zernio_account_id: options.zernioAccountId ?? null,
+                        zernio_conversation_id:
+                          options.zernioConversationId ?? null,
+                      }
+                    : {}),
                 }
               : {}),
             ...(sent.status === 'test_logged'
@@ -1246,16 +1282,16 @@ webhooksRouter.post('/messenger', async (c) => {
       if (processedEvents >= MAX_WEBHOOK_EVENTS) break;
       processedEvents += 1;
       try {
-        // Si el puente Zapier está configurado (aunque sea parcial), la
-        // salida debe ir por Zapier también cuando Meta directo gana la
-        // carrera y reclama el mid antes que el Zap entrante. Sin esto,
-        // processEvent caía a Graph, fallaba sin metadata.transport y el
-        // duplicado de Zapier quedaba ignorado: nunca había corrida del
-        // Zap saliente. Parcial = not_configured honesto, sin fallback.
-        const transport =
-          zapierBridgeSecret(c.env) || zapierOutboundUrl(c.env)
-            ? 'zapier'
-            : 'meta';
+        // Selector por tenant: legado Zapier/Meta sin fila en settings;
+        // con Zernio activo, Meta directo se ignora para no responder
+        // doble (el entrante válido llega por el webhook de Zernio).
+        const senderId = (event as MessagingEvent)?.sender?.id;
+        const provider = await loadMessengerProvider(
+          c.env, tenant.id,
+          typeof senderId === 'string' ? senderId : undefined,
+        );
+        if (provider.active === 'zernio') continue;
+        const transport = provider.active;
         await processEvent(c.env, tenant, event as MessagingEvent, pageId, {
           transport,
         });
@@ -1290,39 +1326,53 @@ webhooksRouter.post('/messenger', async (c) => {
 const ZAPIER_MAX_ATTEMPTS = 5;
 const ZAPIER_STALE_MS = 10 * 60 * 1000;
 
-interface ZapierQueuePayload {
-  transport: 'zapier';
+type BridgeTransport = 'zapier' | 'zernio';
+
+interface MessengerQueuePayload {
+  transport: BridgeTransport;
   page_id: string;
   psid: string;
   text: string;
   message_id: string;
   timestamp: number;
   attempts: number;
+  has_attachment?: boolean;
+  zernio_account_id?: string;
+  zernio_conversation_id?: string;
+  zernio_profile_id?: string;
+  zernio_event_id?: string;
 }
 
-function parseZapierQueuePayload(raw: string): ZapierQueuePayload | null {
+function parseMessengerQueuePayload(raw: string): MessengerQueuePayload | null {
   try {
-    const value = JSON.parse(raw) as Partial<ZapierQueuePayload>;
+    const value = JSON.parse(raw) as Partial<MessengerQueuePayload>;
     if (
-      value.transport !== 'zapier' ||
+      (value.transport !== 'zapier' && value.transport !== 'zernio') ||
       typeof value.page_id !== 'string' ||
       !/^\d+$/.test(value.page_id) ||
       typeof value.psid !== 'string' ||
       !isValidMessengerPsid(value.psid) ||
       value.psid === value.page_id ||
       typeof value.text !== 'string' ||
-      !value.text.trim() ||
+      (!value.text.trim() && value.has_attachment !== true) ||
       typeof value.message_id !== 'string' ||
       !value.message_id ||
       value.message_id.length > 256 ||
       typeof value.timestamp !== 'number' ||
       !Number.isFinite(value.timestamp) ||
-      value.timestamp <= 0
+      value.timestamp <= 0 ||
+      (value.transport === 'zernio' &&
+        (typeof value.zernio_account_id !== 'string' ||
+          !value.zernio_account_id ||
+          typeof value.zernio_conversation_id !== 'string' ||
+          !value.zernio_conversation_id))
     ) {
       return null;
     }
+    const clean = (v: unknown) =>
+      typeof v === 'string' && v.trim() ? v.trim().slice(0, 256) : undefined;
     return {
-      transport: 'zapier',
+      transport: value.transport,
       page_id: value.page_id,
       psid: value.psid,
       text: value.text.slice(0, 10_000),
@@ -1332,27 +1382,56 @@ function parseZapierQueuePayload(raw: string): ZapierQueuePayload | null {
         typeof value.attempts === 'number' && Number.isFinite(value.attempts)
           ? Math.max(0, Math.floor(value.attempts))
           : 0,
+      ...(value.has_attachment === true ? { has_attachment: true } : {}),
+      ...(clean(value.zernio_account_id)
+        ? { zernio_account_id: clean(value.zernio_account_id) }
+        : {}),
+      ...(clean(value.zernio_conversation_id)
+        ? { zernio_conversation_id: clean(value.zernio_conversation_id) }
+        : {}),
+      ...(clean(value.zernio_profile_id)
+        ? { zernio_profile_id: clean(value.zernio_profile_id) }
+        : {}),
+      ...(clean(value.zernio_event_id)
+        ? { zernio_event_id: clean(value.zernio_event_id) }
+        : {}),
     };
   } catch {
     return null;
   }
 }
 
-async function scrubZapierQueuePayload(
+async function scrubMessengerQueuePayload(
   env: IntegrationEnv,
   tenantId: string,
   messageId: string,
 ): Promise<void> {
+  const row = await env.DB.prepare(
+    `SELECT json_extract(payload_json, '$.transport') AS transport,
+            json_extract(payload_json, '$.has_attachment') AS has_attachment
+       FROM webhook_events
+      WHERE provider = 'meta_messenger' AND tenant_id = ?
+        AND external_event_id = ?`,
+  )
+    .bind(tenantId, messageId)
+    .first<{ transport: string | null; has_attachment: number | null }>()
+    .catch(() => null);
+  const transport = row?.transport === 'zernio' ? 'zernio' : 'zapier';
   await env.DB.prepare(
     `UPDATE webhook_events
         SET payload_json = ?
       WHERE provider = 'meta_messenger' AND tenant_id = ?
         AND external_event_id = ?
         AND status IN ('processed', 'ignored')
-        AND json_extract(payload_json, '$.transport') = 'zapier'`,
+        AND json_extract(payload_json, '$.transport') IN ('zapier','zernio')`,
   )
     .bind(
-      JSON.stringify({ transport: 'zapier', kind: 'message', has_text: true }),
+      JSON.stringify({
+        transport,
+        kind: 'message',
+        has_text: true,
+        ...(row?.has_attachment === 1 ? { has_attachment: true } : {}),
+      }),
       tenantId,
       messageId,
     )
@@ -1360,20 +1439,24 @@ async function scrubZapierQueuePayload(
     .catch(() => undefined);
 }
 
-async function terminalizeZapierQueueRow(
+async function terminalizeMessengerQueueRow(
   env: IntegrationEnv,
   row: {
     tenant_id: string;
     external_event_id: string;
     status: string;
     created_at: string;
+    payload_json?: string;
   },
   error: string,
 ): Promise<void> {
-  // Cierre terminal + scrub en la misma escritura CAS: filas inválidas,
-  // agotadas o fuera del candado PSID no deben quedarse received/failed
-  // con texto/PSID en payload_json ni bloquear el lote del cron para
-  // siempre (head-of-line). Si otro worker reclamó la fila, no se toca.
+  let transport: BridgeTransport = 'zapier';
+  try {
+    const parsed = row.payload_json
+      ? (JSON.parse(row.payload_json) as { transport?: unknown })
+      : null;
+    if (parsed?.transport === 'zernio') transport = 'zernio';
+  } catch { /* resumen legado */ }
   await env.DB.prepare(
     `UPDATE webhook_events
         SET status = 'ignored', error = ?, processed_at = ?,
@@ -1384,7 +1467,7 @@ async function terminalizeZapierQueueRow(
     .bind(
       error,
       nowIso(),
-      JSON.stringify({ transport: 'zapier', kind: 'message', has_text: true }),
+      JSON.stringify({ transport, kind: 'message', has_text: true }),
       row.tenant_id,
       row.external_event_id,
       row.status,
@@ -1393,7 +1476,6 @@ async function terminalizeZapierQueueRow(
     .run()
     .catch(() => undefined);
 }
-
 
 /* ------------------------------------------------------------------ */
 /* Serialización por conversación (claim D1 existente)                 */
@@ -1502,10 +1584,10 @@ async function releaseConversationLock(
     .catch(() => undefined);
 }
 
-async function runZapierQueuedEvent(
+async function runMessengerQueuedEvent(
   env: IntegrationEnv,
   tenant: TenantRef,
-  payload: ZapierQueuePayload,
+  payload: MessengerQueuePayload,
   claimCreatedAt: string,
   // waitUntil espera a que termine el mensaje anterior del hilo; el
   // cron no espera (waitMs=0): difiere y sigue con el resto del lote.
@@ -1515,7 +1597,7 @@ async function runZapierQueuedEvent(
     // Candado PSID activado/cambiado con el evento ya encolado:
     // processEvent retornaría antes de reclamar/cerrar y la fila
     // quedaría received con PII, reintentada por el cron sin fin.
-    await terminalizeZapierQueueRow(
+    await terminalizeMessengerQueueRow(
       env,
       {
         tenant_id: tenant.id,
@@ -1540,13 +1622,16 @@ async function runZapierQueuedEvent(
     // cuando el hilo se libere. CAS con nuestro claim.
     await env.DB.prepare(
       `UPDATE webhook_events
-          SET status = 'failed', error = 'zapier_conversation_busy',
+          SET status = 'failed', error = ?,
               processed_at = NULL, payload_json = ?, created_at = ?
         WHERE provider = 'meta_messenger' AND tenant_id = ?
           AND external_event_id = ? AND status = 'received'
           AND created_at = ?`,
     )
       .bind(
+        payload.transport === 'zernio'
+          ? 'zernio_conversation_busy'
+          : 'zapier_conversation_busy',
         JSON.stringify({
           ...payload,
           attempts: Math.max(0, payload.attempts - 1),
@@ -1568,16 +1653,25 @@ async function runZapierQueuedEvent(
         sender: { id: payload.psid },
         recipient: { id: payload.page_id },
         timestamp: payload.timestamp,
-        message: { mid: payload.message_id, text: payload.text },
+        message: {
+          mid: payload.message_id,
+          text: payload.text || undefined,
+          ...(payload.has_attachment ? { attachments: [{ type: 'file' }] } : {}),
+        },
       },
       payload.page_id,
-      { transport: 'zapier', preclaimedClaimCreatedAt: claimCreatedAt },
+      {
+        transport: payload.transport,
+        preclaimedClaimCreatedAt: claimCreatedAt,
+        zernioAccountId: payload.zernio_account_id,
+        zernioConversationId: payload.zernio_conversation_id,
+      },
     );
     // processEvent puede retornar sin cerrar en validaciones tempranas
     // (forma/timestamp/candado). Con reclamo previo eso dejaba la fila
     // received con PII y el cron la reintentaba para siempre: si sigue
     // received con nuestro claim, es un ignorado terminal.
-    await terminalizeZapierQueueRow(
+    await terminalizeMessengerQueueRow(
       env,
       {
         tenant_id: tenant.id,
@@ -1585,22 +1679,22 @@ async function runZapierQueuedEvent(
         status: 'received',
         created_at: claimCreatedAt,
       },
-      'zapier_event_ignored',
+      'messenger_event_ignored',
     );
   } catch (err) {
     // processEvent ya marcó failed (CAS) si alcanzó a reclamar; el cron
     // lo reintenta hasta ZAPIER_MAX_ATTEMPTS. Sin PII en el log.
-    console.error('[zapier] procesar encolado falló:', safeErrorName(err));
+    console.error('[messenger-bridge] procesar encolado falló:', safeErrorName(err));
   } finally {
     await releaseConversationLock(env, lock);
-    await scrubZapierQueuePayload(env, tenant.id, payload.message_id);
+    await scrubMessengerQueuePayload(env, tenant.id, payload.message_id);
   }
 }
 
-async function enqueueZapierEvent(
+async function enqueueMessengerEvent(
   env: IntegrationEnv,
   tenant: TenantRef,
-  payload: ZapierQueuePayload,
+  payload: MessengerQueuePayload,
 ): Promise<
   | { status: 'queued' | 'reclaimed'; claimCreatedAt: string }
   | { status: 'duplicate' }
@@ -1609,12 +1703,13 @@ async function enqueueZapierEvent(
   const inserted = await env.DB.prepare(
     `INSERT OR IGNORE INTO webhook_events
        (id, tenant_id, provider, external_event_id, event_type, payload_json, status, created_at)
-     VALUES (?, ?, 'meta_messenger', ?, 'zapier_message', ?, 'received', ?)`,
+     VALUES (?, ?, 'meta_messenger', ?, ?, ?, 'received', ?)`,
   )
     .bind(
       newId(),
       tenant.id,
       payload.message_id,
+      `${payload.transport}_message`,
       JSON.stringify(payload),
       claimCreatedAt,
     )
@@ -1645,8 +1740,8 @@ async function enqueueZapierEvent(
       Date.now() - createdMs > ZAPIER_STALE_MS);
   if (!reclaimable) return { status: 'duplicate' };
 
-  const previous = parseZapierQueuePayload(existing.payload_json);
-  const nextPayload: ZapierQueuePayload = {
+  const previous = parseMessengerQueuePayload(existing.payload_json);
+  const nextPayload: MessengerQueuePayload = {
     ...payload,
     attempts: (previous?.attempts ?? payload.attempts) + 1,
   };
@@ -1656,11 +1751,12 @@ async function enqueueZapierEvent(
   const reclaimed = await env.DB.prepare(
     `UPDATE webhook_events
         SET status = 'received', error = NULL, processed_at = NULL,
-            event_type = 'zapier_message', payload_json = ?, created_at = ?
+            event_type = ?, payload_json = ?, created_at = ?
       WHERE provider = 'meta_messenger' AND external_event_id = ?
         AND tenant_id = ? AND status = ? AND created_at = ?`,
   )
     .bind(
+      `${payload.transport}_message`,
       JSON.stringify(nextPayload),
       claimCreatedAt,
       payload.message_id,
@@ -1679,7 +1775,7 @@ async function enqueueZapierEvent(
  * configurado. En (2) NO se vuelve a correr la IA ni sus tools: se
  * reenvía el texto ya guardado, así un reintento no duplica la cita.
  */
-export async function processZapierMessengerQueue(
+export async function processMessengerQueue(
   env: IntegrationEnv,
   limit = 10,
 ): Promise<{ inbound: number; outbound: number }> {
@@ -1692,7 +1788,7 @@ export async function processZapierMessengerQueue(
     `SELECT tenant_id, external_event_id, status, created_at, payload_json
        FROM webhook_events
       WHERE provider = 'meta_messenger'
-        AND json_extract(payload_json, '$.transport') = 'zapier'
+        AND json_extract(payload_json, '$.transport') IN ('zapier','zernio')
         AND (status = 'failed' OR (status = 'received' AND created_at < ?))
       ORDER BY created_at ASC
       LIMIT ?`,
@@ -1707,17 +1803,17 @@ export async function processZapierMessengerQueue(
     }>();
 
   for (const row of queued) {
-    const payload = parseZapierQueuePayload(row.payload_json);
+    const payload = parseMessengerQueuePayload(row.payload_json);
     if (!payload || payload.attempts >= ZAPIER_MAX_ATTEMPTS) {
-      await terminalizeZapierQueueRow(
+      await terminalizeMessengerQueueRow(
         env,
         row,
-        !payload ? 'zapier_payload_invalid' : 'zapier_max_attempts',
+        !payload ? 'messenger_payload_invalid' : 'messenger_max_attempts',
       );
       continue;
     }
     if (!messengerPsidAllowed(env, payload.psid)) {
-      await terminalizeZapierQueueRow(env, row, 'messenger_test_psid_lock');
+      await terminalizeMessengerQueueRow(env, row, 'messenger_test_psid_lock');
       continue;
     }
     const tenant = await env.DB.prepare(
@@ -1726,7 +1822,7 @@ export async function processZapierMessengerQueue(
       .bind(row.tenant_id)
       .first<TenantRef>();
     if (!tenant) {
-      await terminalizeZapierQueueRow(env, row, 'zapier_tenant_missing');
+      await terminalizeMessengerQueueRow(env, row, 'messenger_tenant_missing');
       continue;
     }
     const claimCreatedAt = nowIso();
@@ -1749,7 +1845,7 @@ export async function processZapierMessengerQueue(
       .run();
     if ((claimed.meta.changes ?? 0) === 0) continue;
     inbound += 1;
-    await runZapierQueuedEvent(env, tenant, nextPayload, claimCreatedAt);
+    await runMessengerQueuedEvent(env, tenant, nextPayload, claimCreatedAt);
   }
 
   const { results: replies } = await env.DB.prepare(
@@ -1769,7 +1865,7 @@ export async function processZapierMessengerQueue(
        JOIN conversations c ON c.id = m.conversation_id
       WHERE m.direction = 'outbound'
         AND m.status = 'failed'
-        AND json_extract(m.metadata_json, '$.transport') = 'zapier'
+        AND json_extract(m.metadata_json, '$.transport') IN ('zapier','zernio')
         AND json_extract(m.metadata_json, '$.send_status') IN ('failed', 'not_configured')
       ORDER BY m.created_at ASC
       LIMIT ?`,
@@ -1808,10 +1904,12 @@ export async function processZapierMessengerQueue(
       .bind(
         JSON.stringify({
           ...metadata,
-          transport: 'zapier',
+          transport:
+            metadata.transport === 'zernio' ? 'zernio' : 'zapier',
           send_status: sendStatus,
           delivery: 'failed',
           detail,
+          transport_claim_at: null,
           zapier_claim_at: null,
         }),
         row.id,
@@ -1835,25 +1933,26 @@ export async function processZapierMessengerQueue(
       // del cron en cada corrida (la fila sigue visible como failed).
       await terminalizeReply(
         row,
-        { zapier_attempts: ZAPIER_MAX_ATTEMPTS },
+        { transport_attempts: ZAPIER_MAX_ATTEMPTS, zapier_attempts: ZAPIER_MAX_ATTEMPTS },
         'dead_letter',
-        'dead_letter: metadata de reintento Zapier inválida; no se reenvió ni se reintentará.',
+        'dead_letter: metadata de reintento Messenger inválida; no se reenvió ni se reintentará.',
       );
       continue;
     }
-    const attempts =
-      typeof metadata.zapier_attempts === 'number' &&
-      Number.isFinite(metadata.zapier_attempts)
-        ? Math.floor(metadata.zapier_attempts)
-        : 0;
+    const attemptValues = [metadata.transport_attempts, metadata.zapier_attempts]
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+      .map((v) => Math.floor(v));
+    const attempts = attemptValues.length ? Math.max(...attemptValues) : 0;
+    const replyTransport: BridgeTransport =
+      metadata.transport === 'zernio' ? 'zernio' : 'zapier';
     if (attempts >= ZAPIER_MAX_ATTEMPTS || !row.psid) {
       await terminalizeReply(
         row,
-        { ...metadata, zapier_attempts: ZAPIER_MAX_ATTEMPTS },
+        { ...metadata, transport_attempts: ZAPIER_MAX_ATTEMPTS, zapier_attempts: ZAPIER_MAX_ATTEMPTS },
         'dead_letter',
         !row.psid
           ? 'dead_letter: sin PSID vinculado en la conversación; no se reenvió ni se reintentará.'
-          : `dead_letter: intentos Zapier agotados (${attempts}/${ZAPIER_MAX_ATTEMPTS}); no se reintentará.`,
+          : `dead_letter: intentos Messenger agotados (${attempts}/${ZAPIER_MAX_ATTEMPTS}); no se reintentará.`,
       );
       continue;
     }
@@ -1909,16 +2008,21 @@ export async function processZapierMessengerQueue(
       );
       continue;
     }
+    const claimRaw =
+      typeof metadata.transport_claim_at === 'string'
+        ? metadata.transport_claim_at
+        : metadata.zapier_claim_at;
     const claimAt =
-      typeof metadata.zapier_claim_at === 'string'
-        ? new Date(metadata.zapier_claim_at).getTime()
-        : NaN;
+      typeof claimRaw === 'string' ? new Date(claimRaw).getTime() : NaN;
     if (!Number.isNaN(claimAt) && Date.now() - claimAt <= ZAPIER_STALE_MS) {
       continue;
     }
     const claimedMetadata = {
       ...metadata,
+      transport: replyTransport,
+      transport_attempts: attempts + 1,
       zapier_attempts: attempts + 1,
+      transport_claim_at: nowIso(),
       zapier_claim_at: nowIso(),
     };
     const claimed = await env.DB.prepare(
@@ -1930,7 +2034,9 @@ export async function processZapierMessengerQueue(
       .run();
     if ((claimed.meta.changes ?? 0) === 0) continue;
 
-    const sent = await sendZapierMessengerMessage(env, {
+    const sent = await sendMessengerViaTransport(env, {
+      tenantId: row.tenant_id,
+      transport: replyTransport,
       psid: row.psid,
       text: row.body,
       pageId:
@@ -1945,6 +2051,14 @@ export async function processZapierMessengerQueue(
           : row.id,
       lastInboundAt:
         typeof metadata.inbound_at === 'string' ? metadata.inbound_at : null,
+      zernioAccountId:
+        typeof metadata.zernio_account_id === 'string'
+          ? metadata.zernio_account_id
+          : undefined,
+      zernioConversationId:
+        typeof metadata.zernio_conversation_id === 'string'
+          ? metadata.zernio_conversation_id
+          : undefined,
     });
     // Si este intento agotó el tope y sigue fallando, queda DLQ ya,
     // sin esperar otra corrida del cron para terminalizarlo.
@@ -1958,18 +2072,23 @@ export async function processZapierMessengerQueue(
       attempts + 1 >= ZAPIER_MAX_ATTEMPTS;
     const nextMetadata = {
       ...claimedMetadata,
+      transport_attempts:
+        sent.status === 'not_configured' ? attempts : attempts + 1,
       zapier_attempts:
         sent.status === 'not_configured' ? attempts : attempts + 1,
       send_status: exhausted ? 'dead_letter' : sent.status,
       delivery:
         sent.status === 'sent'
-          ? 'accepted_by_zapier'
+          ? replyTransport === 'zernio'
+            ? 'accepted_by_zernio'
+            : 'accepted_by_zapier'
           : sent.status === 'test_logged'
             ? 'queued_test'
             : 'failed',
       detail: exhausted
-        ? `dead_letter: intentos Zapier agotados (${attempts + 1}/${ZAPIER_MAX_ATTEMPTS}); no se reintentará. Último error: ${sent.detail}`
+        ? `dead_letter: intentos Messenger agotados (${attempts + 1}/${ZAPIER_MAX_ATTEMPTS}); no se reintentará. Último error: ${sent.detail}`
         : sent.detail,
+      transport_claim_at: null,
       zapier_claim_at: null,
     };
     const updated = await env.DB.prepare(
@@ -2016,6 +2135,9 @@ export async function processZapierMessengerQueue(
 
   return { inbound, outbound };
 }
+
+/** Alias legado: el cron y las pruebas históricas lo importan así. */
+export const processZapierMessengerQueue = processMessengerQueue;
 
 function zapierField(
   payload: Record<string, unknown>,
@@ -2233,8 +2355,17 @@ webhooksRouter.post('/zapier/messenger', async (c) => {
       404,
     );
   }
+  // Corte a Zernio: Zapier ya no atiende este tenant (anti doble
+  // respuesta). Rollback = active:'zapier' en settings.
+  const provider = await loadMessengerProvider(c.env, tenant.id, psid);
+  if (provider.explicit && provider.active !== 'zapier') {
+    return c.json(
+      { ok: true, ignored: 'provider_not_active', replied: false },
+      202,
+    );
+  }
 
-  const queuePayload: ZapierQueuePayload = {
+  const queuePayload: MessengerQueuePayload = {
     transport: 'zapier',
     page_id: pageId,
     psid,
@@ -2243,12 +2374,12 @@ webhooksRouter.post('/zapier/messenger', async (c) => {
     timestamp,
     attempts: 0,
   };
-  const queued = await enqueueZapierEvent(c.env, tenant, queuePayload);
+  const queued = await enqueueMessengerEvent(c.env, tenant, queuePayload);
   if (queued.status === 'duplicate') {
     return c.json({ ok: true, duplicate: true, message_id: messageId }, 202);
   }
 
-  const work = runZapierQueuedEvent(
+  const work = runMessengerQueuedEvent(
     c.env,
     tenant,
     queuePayload,
@@ -2266,6 +2397,382 @@ webhooksRouter.post('/zapier/messenger', async (c) => {
   }
   return c.json(
     { ok: true, queued: true, duplicate: false, message_id: messageId },
+    202,
+  );
+});
+
+
+
+/* ------------------------------------------------------------------ */
+/* Puente Zernio: sombra por defecto, piloto activo por tenant        */
+/*                                                                    */
+/* Webhook v1 firmado (X-Zernio-Signature HMAC-SHA256 del cuerpo      */
+/* crudo). Sin settings messenger-provider, o con shadow:['zernio'],  */
+/* solo registra metadatos redactados y replied:false: Zapier sigue  */
+/* atendiendo y no hay doble respuesta. Con active:'zernio' encola   */
+/* en la misma cola durable D1 y processEvent responde por Zernio;   */
+/* Zapier/Meta entrantes de ese tenant se ignoran. Dedupe cruzado    */
+/* por mid de Meta (platformMessageId) cuando Zernio lo expone.      */
+/* ------------------------------------------------------------------ */
+
+const ZERNIO_MAX_BODY_BYTES = 256 * 1024;
+const ZERNIO_ATTACHMENT_TYPES = new Set([
+  'image', 'video', 'audio', 'file', 'sticker', 'share', 'location',
+  'template', 'fallback', 'unknown',
+]);
+
+function zernioObject(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function zernioId(value: unknown): string | undefined {
+  const text = zapierString(value);
+  return text ? text.slice(0, 256) : undefined;
+}
+
+webhooksRouter.post('/zernio/messenger', async (c) => {
+  const ipRate = await checkRateLimit(
+    c.env.DB,
+    `zernio-webhook-ip:${clientIp(c.req.raw)}`,
+    ZAPIER_IP_RATE_LIMIT,
+    ZAPIER_RATE_WINDOW_SECONDS,
+  );
+  if (!ipRate.allowed) {
+    return c.json(
+      { error: 'Demasiadas peticiones; reintenta en un momento.', code: 'rate_limited' },
+      429,
+      { 'Retry-After': String(ipRate.retryAfterSeconds) },
+    );
+  }
+  const declared = c.req.header('content-length')?.trim();
+  if (
+    declared !== undefined &&
+    /^\d+$/.test(declared) &&
+    Number(declared) > ZERNIO_MAX_BODY_BYTES
+  ) {
+    return c.json({ error: 'Cuerpo demasiado grande.', code: 'body_too_large' }, 413);
+  }
+  const expectedSecret = zernioWebhookSecret(c.env);
+  if (!expectedSecret) {
+    return c.json(
+      {
+        error: 'Puente Zernio no configurado; falta ZERNIO_WEBHOOK_SECRET válido.',
+        code: 'zernio_not_configured',
+      },
+      503,
+    );
+  }
+  const rawBytes = await readBodyWithCap(c.req.raw);
+  if (rawBytes === null || rawBytes.byteLength > ZERNIO_MAX_BODY_BYTES) {
+    return c.json({ error: 'Cuerpo demasiado grande.', code: 'body_too_large' }, 413);
+  }
+  const signatureOk = await verifyZernioSignature(
+    rawBytes,
+    {
+      'x-zernio-signature': c.req.header('x-zernio-signature'),
+      'x-late-signature': c.req.header('x-late-signature'),
+      'x-zernio-event': c.req.header('x-zernio-event'),
+      'x-zernio-event-id': c.req.header('x-zernio-event-id'),
+      'webhook-id': c.req.header('webhook-id'),
+      'webhook-timestamp': c.req.header('webhook-timestamp'),
+      'webhook-signature': c.req.header('webhook-signature'),
+    },
+    expectedSecret,
+  );
+  if (!signatureOk) {
+    return c.json({ error: 'Firma inválida.', code: 'invalid_signature' }, 401);
+  }
+  let payload: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(rawBytes)) as unknown;
+    const obj = zernioObject(parsed);
+    if (!obj) throw new Error('payload no objeto');
+    payload = obj;
+  } catch {
+    return c.json({ error: 'JSON inválido.', code: 'invalid_json' }, 400);
+  }
+
+  const eventName =
+    zapierString(payload.event) ?? zapierString(payload.type) ??
+    c.req.header('x-zernio-event')?.trim() ?? '';
+  const eventId =
+    zernioId(payload.id) ??
+    zernioId(c.req.header('x-zernio-event-id') ?? undefined) ??
+    `evt-${await sha256hex(new TextDecoder().decode(rawBytes))}`;
+  if (eventName === 'webhook.test' || payload.test === true) {
+    return c.json({ ok: true, test: true, replied: false }, 202);
+  }
+  const data = zernioObject(payload.data) ?? {};
+  const object = zernioObject(data.object) ?? {};
+  const account = zernioObject(payload.account) ?? zernioObject(data.account) ?? zernioObject(object.account) ?? {};
+  const message = zernioObject(payload.message) ?? (Object.keys(object).length ? object : {});
+  const conversation = zernioObject(payload.conversation) ?? zernioObject(data.conversation) ?? {};
+  const metadata = zernioObject(payload.metadata) ?? zernioObject(data.metadata) ?? zernioObject(message.metadata) ?? {};
+  const sender = zernioObject(message.sender) ?? {};
+  const pageId = zapierString(account.pageId) ?? zapierString(payload.pageId) ?? zapierString(data.pageId) ?? zapierString(message.pageId) ?? zapierString(account.platformAccountId);
+  const accountId =
+    zernioId(account.accountId) ?? zernioId(account.id) ??
+    zernioId(payload.accountId) ?? zernioId(data.accountId) ?? zernioId(message.accountId);
+  const profileId =
+    zernioId(account.profileId) ?? zernioId(payload.profileId) ?? zernioId(data.profileId) ?? zernioId(message.profileId);
+  const conversationId =
+    zernioId(message.conversationId) ?? zernioId(conversation.id) ??
+    zernioId(payload.conversationId) ?? zernioId(data.conversationId);
+  const psid =
+    zapierString(conversation.platformConversationId) ??
+    zapierString(conversation.participantId) ??
+    zapierString(sender.id) ??
+    zapierString(message.senderId) ?? zapierString(message.from) ?? zapierString(data.senderId);
+
+  // Desconexión de cuenta: queda registrada sin PII para alerta/panel;
+  // nunca responde ni toca conversaciones.
+  if (eventName === 'account.disconnected' || eventName === 'account.connected') {
+    if (pageId && /^\d+$/.test(pageId)) {
+      const tenant = await resolveTenant(c.env, pageId).catch(() => null);
+      if (tenant) {
+        const now = nowIso();
+        await c.env.DB.prepare(
+          `INSERT OR IGNORE INTO webhook_events
+             (id, tenant_id, provider, external_event_id, event_type, payload_json, status, processed_at, created_at)
+           VALUES (?, ?, 'meta_messenger', ?, ?, ?, 'ignored', ?, ?)`,
+        )
+          .bind(
+            newId(), tenant.id,
+            `zernio-${eventName}:${await zernioHmacHex(expectedSecret, eventId)}`,
+            `zernio_${eventName.replace('.', '_')}`,
+            JSON.stringify({
+              transport: 'zernio', mode: 'account_event', page_id: pageId,
+              account_present: Boolean(accountId), replied: false,
+            }),
+            now, now,
+          )
+          .run()
+          .catch(() => undefined);
+      }
+    }
+    return c.json({ ok: true, ignored: eventName, replied: false }, 202);
+  }
+  if (eventName !== 'message.received') {
+    return c.json({ ok: true, ignored: eventName || 'unknown_event', replied: false }, 202);
+  }
+  const platform =
+    zapierString(message.platform) ?? zapierString(account.platform);
+  const direction = zapierString(message.direction);
+  if (
+    (platform && platform.toLowerCase() !== 'facebook') ||
+    (direction && direction.toLowerCase() !== 'incoming')
+  ) {
+    return c.json(
+      { ok: true, ignored: 'platform_or_direction', replied: false },
+      202,
+    );
+  }
+
+  const textRaw =
+    zapierString(message.text) ?? zapierString(message.body) ?? zapierString(message.content) ??
+    zapierString(payload.text);
+  const text = textRaw?.slice(0, 10_000);
+  const attachments = Array.isArray(message.attachments)
+    ? message.attachments.slice(0, 20)
+    : [];
+  const attachmentTypes = [
+    ...new Set(
+      attachments.map((a) => {
+        const type = zernioObject(a)?.type;
+        return typeof type === 'string' &&
+          ZERNIO_ATTACHMENT_TYPES.has(type.toLowerCase())
+          ? type.toLowerCase()
+          : 'unknown';
+      }),
+    ),
+  ];
+  const standby = metadata.standby === true;
+  if (
+    !pageId || !/^\d+$/.test(pageId) || !accountId || !conversationId ||
+    !psid || !isValidMessengerPsid(psid) || psid === pageId ||
+    (!text && attachments.length === 0)
+  ) {
+    console.warn('[zernio] evento firmado inválido ignorado.');
+    return c.json(
+      { ok: true, ignored: 'invalid_payload', replied: false },
+      202,
+    );
+  }
+  const psidRate = await checkRateLimit(
+    c.env.DB,
+    `zernio-webhook-psid:${pageId}:${psid}`,
+    ZAPIER_PSID_RATE_LIMIT,
+    ZAPIER_RATE_WINDOW_SECONDS,
+  );
+  if (!psidRate.allowed) {
+    return c.json(
+      { error: 'Demasiados mensajes seguidos de esta conversación; reintenta en un momento.', code: 'rate_limited' },
+      429,
+      { 'Retry-After': String(psidRate.retryAfterSeconds) },
+    );
+  }
+  const timestamp =
+    zapierTimestamp(message.createdAt ?? message.timestamp ?? payload.timestamp ?? payload.createdAt);
+  if (timestamp === undefined || timestamp > Date.now() + 10 * 60 * 1000) {
+    console.warn('[zernio] evento firmado con timestamp inválido ignorado.');
+    return c.json(
+      { ok: true, ignored: 'invalid_timestamp', replied: false },
+      202,
+    );
+  }
+  const tenant = await resolveTenant(c.env, pageId);
+  if (!tenant) {
+    console.warn('[zernio] página sin tenant; evento ignorado.');
+    return c.json(
+      { ok: true, ignored: 'page_not_configured', replied: false },
+      202,
+    );
+  }
+  // Aislamiento multi-tenant: si el profile trae externalId, debe ser
+  // este consultorio (slug o id). Otro valor = evento de otro tenant.
+  const profiles = Array.isArray(payload.profiles) ? payload.profiles : Array.isArray(data.profiles) ? data.profiles : [];
+  const externalIds = profiles
+    .map((item) => zapierString(zernioObject(item)?.externalId))
+    .filter((value): value is string => Boolean(value));
+  if (
+    externalIds.length > 0 &&
+    !externalIds.includes(tenant.slug) &&
+    !externalIds.includes(tenant.id)
+  ) {
+    console.warn('[zernio] profile de otro consultorio; evento ignorado.');
+    return c.json(
+      { ok: true, ignored: 'tenant_mismatch', replied: false },
+      202,
+    );
+  }
+
+  const platformMessageId =
+    zernioId(message.platformMessageId) ?? zernioId(message.mid) ?? (payload.apiVersion === 2 || payload.payloadVersion === 2 ? zernioId(message.id) : undefined);
+  const messageId = platformMessageId ?? `zernio-${eventId}`.slice(0, 256);
+  const provider = await loadMessengerProvider(c.env, tenant.id, psid);
+  if (
+    (provider.zernioAccountId && provider.zernioAccountId !== accountId) ||
+    (provider.zernioProfileId && provider.zernioProfileId !== profileId)
+  ) {
+    console.warn('[zernio] cuenta/profile fuera del candado; evento ignorado.');
+    return c.json(
+      { ok: true, ignored: 'account_mismatch', replied: false },
+      202,
+    );
+  }
+  const active = provider.active === 'zernio' && !standby;
+  const shadow =
+    !active &&
+    (!provider.explicit || provider.shadow.includes('zernio') || standby);
+
+  // Mapeo para responder/recordatorios tras el corte. En sombra se
+  // guarda igual (solo IDs de transporte); si la tabla aún no migró,
+  // sombra no rompe el transporte real.
+  await upsertProviderIdentity(c.env, {
+    tenantId: tenant.id,
+    provider: 'zernio',
+    pageId,
+    psid,
+    accountId,
+    conversationId,
+    profileId,
+  }).catch((err) => {
+    if (active) throw err;
+  });
+
+  if (!active) {
+    if (!shadow) {
+      return c.json(
+        { ok: true, ignored: 'provider_not_enabled', replied: false },
+        202,
+      );
+    }
+    const externalEventId = `zernio-shadow:${await zernioHmacHex(
+      expectedSecret,
+      JSON.stringify(['event', tenant.id, pageId, accountId, eventId]),
+    )}`;
+    const shadowMetadata = {
+      transport: 'zernio',
+      mode: standby ? 'standby' : 'shadow',
+      page_id: pageId,
+      sender_hmac_sha256: await zernioHmacHex(expectedSecret, `sender:${psid}`),
+      account_present: true,
+      conversation_present: true,
+      profile_present: Boolean(profileId),
+      has_text: Boolean(text),
+      text_length: text?.length ?? 0,
+      ...(text ? { text_hmac_sha256: await zernioHmacHex(expectedSecret, `text:${text}`) } : {}),
+      has_attachment: attachments.length > 0,
+      attachment_count: attachments.length,
+      attachment_types: attachmentTypes,
+      platform_message_id_present: Boolean(platformMessageId),
+      ...(platformMessageId
+        ? { platform_message_id_hmac_sha256: await zernioHmacHex(expectedSecret, `mid:${platformMessageId}`) }
+        : {}),
+      standby,
+      platform: platform?.toLowerCase() ?? null,
+      direction: direction?.toLowerCase() ?? null,
+      dedupe_quality: platformMessageId ? 'platform_mid' : 'weak_no_mid',
+      timestamp_ms: timestamp,
+      replied: false,
+    };
+    const now = nowIso();
+    const inserted = await c.env.DB.prepare(
+      `INSERT OR IGNORE INTO webhook_events
+         (id, tenant_id, provider, external_event_id, event_type, payload_json, status, processed_at, created_at)
+       VALUES (?, ?, 'meta_messenger', ?, 'zernio_shadow', ?, 'ignored', ?, ?)`,
+    )
+      .bind(
+        newId(), tenant.id, externalEventId,
+        JSON.stringify(shadowMetadata), now, now,
+      )
+      .run();
+    const duplicate = (inserted.meta.changes ?? 0) === 0;
+    return c.json(
+      {
+        ok: true, shadow: true, standby, duplicate,
+        recorded: !duplicate, replied: false,
+      },
+      202,
+    );
+  }
+
+  if (!messengerPsidAllowed(c.env, psid)) {
+    return c.json(
+      { ok: true, ignored: 'messenger_test_psid_lock', replied: false },
+      202,
+    );
+  }
+  const queuePayload: MessengerQueuePayload = {
+    transport: 'zernio',
+    page_id: pageId,
+    psid,
+    text: text ?? '',
+    message_id: messageId,
+    timestamp,
+    attempts: 0,
+    ...(attachments.length > 0 ? { has_attachment: true } : {}),
+    zernio_account_id: accountId,
+    zernio_conversation_id: conversationId,
+    ...(profileId ? { zernio_profile_id: profileId } : {}),
+    zernio_event_id: eventId,
+  };
+  const queued = await enqueueMessengerEvent(c.env, tenant, queuePayload);
+  if (queued.status === 'duplicate') {
+    return c.json({ ok: true, duplicate: true, replied: false }, 202);
+  }
+  const work = runMessengerQueuedEvent(
+    c.env, tenant, queuePayload, queued.claimCreatedAt, 25_000,
+  );
+  try {
+    c.executionCtx.waitUntil(work);
+  } catch {
+    await work;
+  }
+  return c.json(
+    { ok: true, queued: true, duplicate: false, replied: true },
     202,
   );
 });
@@ -2568,6 +3075,8 @@ function isUnsignedDemoAllowed(env: IntegrationEnv): boolean {
     env.ZAPIER_OUTBOUND_WEBHOOK_URL,
     (env as IntegrationEnv & { PABBLY_BRIDGE_SECRET?: string })
       .PABBLY_BRIDGE_SECRET,
+    env.ZERNIO_API_KEY,
+    env.ZERNIO_WEBHOOK_SECRET,
     env.RESEND_API_KEY,
     // Las tres piezas OAuth de Google cuentan como secreto configurado
     // (contrato, «Env y secretos»): un despliegue con client id o
