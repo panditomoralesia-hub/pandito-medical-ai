@@ -1323,6 +1323,8 @@ export async function getGoogleCalendarHealth(
       `SELECT COUNT(*) AS n FROM appointments
         WHERE tenant_id = ? AND doctor_id = ? AND starts_at >= ?
           AND ((status IN (${placeholders})
+                AND NOT (status = 'pending'
+                         AND internal_notes LIKE 'hold:messenger:v1 expires_at=%')
                 AND (google_event_id IS NULL OR ? = 1))
                OR (status = 'cancelled' AND google_event_id IS NOT NULL))`,
     )
@@ -2737,6 +2739,8 @@ export async function reconcileGoogleAppointments(
         `SELECT id, status, google_event_id FROM appointments
           WHERE tenant_id = ? AND doctor_id = ? AND starts_at >= ?
             AND ((status IN (${placeholders})
+                  AND NOT (status = 'pending'
+                           AND internal_notes LIKE 'hold:messenger:v1 expires_at=%')
                   AND (google_event_id IS NULL OR ? = 1))
                  OR (status = 'cancelled' AND google_event_id IS NOT NULL))
           ORDER BY starts_at ASC
@@ -2943,6 +2947,19 @@ export async function syncAppointment(
   }
   if (!appt) {
     return { status: 'failed', detail: 'Cita no encontrada; nada que sincronizar.' };
+  }
+  // Hold temporal Messenger sin confirmar: jamás espejo en Google
+  // hasta que se convierte a reserved con consentimiento.
+  if (
+    appt.status === 'pending' &&
+    typeof appt.internal_notes === 'string' &&
+    appt.internal_notes.startsWith('hold:messenger:v1 expires_at=') &&
+    action !== 'delete'
+  ) {
+    return {
+      status: 'failed',
+      detail: 'Apartado temporal sin confirmar; no se sincroniza a Google.',
+    };
   }
   const tenantId = String(appt.tenant_id ?? '');
   const doctorId = String(appt.doctor_id ?? '');

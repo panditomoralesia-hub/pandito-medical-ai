@@ -1763,6 +1763,11 @@ export async function createAppointment(
   const service = await requireService(db, tenant.id, input.serviceId);
   await requireClinicDoctor(db, tenant.id, input.clinicId, input.doctorId, service);
   const config = await getBookingConfig(db, tenant.id);
+  // Hold temporal vencido de otra paciente: se libera aquí mismo, sin
+  // esperar al cron, para que nunca bloquee una reserva real.
+  await releaseExpiredAppointmentHolds(db, { tenantId: tenant.id, now }).catch(
+    () => 0,
+  );
 
   const endsAt = new Date(startMs + service.duration_minutes * MINUTE_MS).toISOString();
 
@@ -1967,6 +1972,622 @@ export async function createAppointment(
   }
   // Inalcanzable: el loop siempre retorna o lanza en el último intento.
   throw slotTaken();
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Hold temporal Messenger (caso Abril 2026-12-16)                     */
+/*                                                                     */
+/* Problema raíz: la paciente elegía horario, daba todos sus datos y  */
+/* al preguntar por el aviso de privacidad / confirmar, el horario ya */
+/* lo había tomado otra persona: no había folio porque la cita solo   */
+/* nacía al final (request_appointment -> createAppointment).         */
+/*                                                                     */
+/* Diseño mínimo sin migración: el hold ES una cita status='pending'  */
+/* con sus appointment_slots (el UNIQUE doctor+slot ya bloquea la     */
+/* disponibilidad de todas las vías), marcada en internal_notes con   */
+/* `hold:messenger:v1 expires_at=<ISO UTC>`. Mientras es hold:        */
+/* consent_given=0, sin filas en consents, sin notification_jobs, sin */
+/* espejo Google (syncAppointment/reconciliación lo saltan) y sin     */
+/* folio: code lleva un placeholder HOLD-… que nunca se le muestra a  */
+/* la paciente ni sirve como folio (findOwn* lo excluye). El folio    */
+/* PM-…, el manage token real, los consents, los jobs y el espejo     */
+/* Google nacen SOLO al convertir, tras el consentimiento, en UN      */
+/* batch atómico pending->reserved con guarda CAS: doble confirmación */
+/* = una conversión y un replay con el mismo folio, jobs una vez.     */
+/*                                                                     */
+/* Expiración: 15 min desde que se aparta; cada mensaje de la         */
+/* paciente en el flujo lo renueva (preguntar no pierde el horario),  */
+/* con tope duro de 45 min desde su creación para no bloquear la      */
+/* agenda eternamente. Al vencer se libera (cancelled + borrar slots  */
+/* en el mismo batch guardado) desde el cron de 5 min y, de forma     */
+/* perezosa, antes de crear otro hold/reserva o listar horarios: un   */
+/* hold vencido nunca bloquea a otra paciente aunque el cron no haya  */
+/* pasado todavía.                                                    */
+/* ------------------------------------------------------------------ */
+
+export const APPOINTMENT_HOLD_TTL_MS = 15 * MINUTE_MS;
+export const APPOINTMENT_HOLD_MAX_MS = 45 * MINUTE_MS;
+export const APPOINTMENT_HOLD_MARKER_PREFIX = 'hold:messenger:v1 expires_at=';
+/** SQL: la fila es un hold temporal (no una cita pending del panel). */
+export const APPOINTMENT_HOLD_SQL =
+  `(status = 'pending' AND internal_notes LIKE '${APPOINTMENT_HOLD_MARKER_PREFIX}%')`;
+const HOLD_EXPIRY_SQL = `substr(internal_notes, ${APPOINTMENT_HOLD_MARKER_PREFIX.length + 1}, 24)`;
+
+export function appointmentHoldExpiresAt(internalNotes: unknown): string | null {
+  if (typeof internalNotes !== 'string') return null;
+  if (!internalNotes.startsWith(APPOINTMENT_HOLD_MARKER_PREFIX)) return null;
+  const iso = internalNotes.slice(
+    APPOINTMENT_HOLD_MARKER_PREFIX.length,
+    APPOINTMENT_HOLD_MARKER_PREFIX.length + 24,
+  );
+  return Number.isNaN(new Date(iso).getTime()) ? null : iso;
+}
+
+export function isAppointmentHold(row: {
+  status?: unknown;
+  internal_notes?: unknown;
+}): boolean {
+  return row.status === 'pending' && appointmentHoldExpiresAt(row.internal_notes) !== null;
+}
+
+export interface AppointmentHold {
+  id: string;
+  tenantId: string;
+  clinicId: string;
+  doctorId: string;
+  serviceId: string;
+  patientId: string;
+  startAt: string;
+  endAt: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+interface HoldRow {
+  id: string;
+  tenant_id: string;
+  clinic_id: string;
+  doctor_id: string;
+  service_id: string;
+  patient_id: string;
+  starts_at: string;
+  ends_at: string;
+  internal_notes: string | null;
+  created_at: string;
+}
+
+const HOLD_COLS =
+  'id, tenant_id, clinic_id, doctor_id, service_id, patient_id, starts_at, ends_at, internal_notes, created_at';
+
+function holdFromRow(row: HoldRow): AppointmentHold | null {
+  const expiresAt = appointmentHoldExpiresAt(row.internal_notes);
+  if (!expiresAt) return null;
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    clinicId: row.clinic_id,
+    doctorId: row.doctor_id,
+    serviceId: row.service_id,
+    patientId: row.patient_id,
+    startAt: row.starts_at,
+    endAt: row.ends_at,
+    expiresAt,
+    createdAt: row.created_at,
+  };
+}
+
+/**
+ * Libera holds vencidos (o uno concreto si `appointmentId` viene, p.
+ * ej. la paciente cambió de horario): cancelled + borrar slots +
+ * historial + auditoría en un batch por hold, todo guardado por el
+ * sello de ESTA operación. Si en el camino el hold se convirtió a
+ * reserved (la paciente confirmó justo a tiempo), el UPDATE cambia 0
+ * filas y los secundarios guardados no tocan nada: nunca se cancela
+ * una cita ya confirmada. Devuelve cuántos se liberaron.
+ */
+export async function releaseExpiredAppointmentHolds(
+  db: D1Database,
+  opts: { tenantId?: string; appointmentId?: string; now?: Date; limit?: number } = {},
+): Promise<number> {
+  const now = opts.now ?? new Date();
+  const nowIso = now.toISOString();
+  const limit = Math.min(Math.max(1, Math.floor(opts.limit ?? 50) || 50), 200);
+  const { results } = await db
+    .prepare(
+      `SELECT ${HOLD_COLS} FROM appointments
+        WHERE ${APPOINTMENT_HOLD_SQL}
+          AND (${HOLD_EXPIRY_SQL} <= ? OR starts_at <= ?)
+          AND (? IS NULL OR tenant_id = ?)
+          AND (? IS NULL OR id = ?)
+        ORDER BY starts_at ASC LIMIT ${limit}`,
+    )
+    .bind(
+      nowIso,
+      nowIso,
+      opts.tenantId ?? null,
+      opts.tenantId ?? null,
+      opts.appointmentId ?? null,
+      opts.appointmentId ?? null,
+    )
+    .all<HoldRow>()
+    .catch(() => ({ results: [] as HoldRow[] }));
+  let released = 0;
+  for (const row of results ?? []) {
+    const stamp = operationStamp(now);
+    const guard: BatchGuard = {
+      conditionSql: 'id = ? AND tenant_id = ? AND status = ? AND updated_at = ?',
+      binds: [row.id, row.tenant_id, 'cancelled', stamp],
+    };
+    try {
+      const batch = await db.batch([
+        db
+          .prepare(
+            `UPDATE appointments
+                SET status = 'cancelled', cancelled_at = ?,
+                    cancellation_reason = 'hold_expired', updated_at = ?
+              WHERE id = ? AND tenant_id = ? AND ${APPOINTMENT_HOLD_SQL}
+                AND (${HOLD_EXPIRY_SQL} <= ? OR starts_at <= ?)`,
+          )
+          .bind(stamp, stamp, row.id, row.tenant_id, nowIso, nowIso),
+        db
+          .prepare(
+            `DELETE FROM appointment_slots
+              WHERE tenant_id = ? AND appointment_id = ? AND ${guardExistsSql(guard)}`,
+          )
+          .bind(row.tenant_id, row.id, ...guard.binds),
+        historyStatement(
+          db, row.tenant_id, row.id, 'pending', 'cancelled',
+          'Apartado temporal vencido sin confirmación', nowIso, guard,
+        ),
+        auditStatement(
+          db, row.tenant_id, 'appointment.hold_expired', row.id,
+          { startsAt: row.starts_at, via: 'messenger' }, {}, nowIso, guard,
+        ),
+      ]);
+      if ((batch[0]?.meta?.changes ?? 0) > 0) released += 1;
+    } catch {
+      // Un hold que truena no frena la liberación de los demás; el
+      // próximo cron / intento perezoso lo retoma.
+    }
+  }
+  return released;
+}
+
+/** Libera UN hold vivo concreto (cambio de horario de la paciente). */
+export async function releaseAppointmentHold(
+  db: D1Database,
+  tenantId: string,
+  appointmentId: string,
+  now: Date = new Date(),
+): Promise<boolean> {
+  const nowIso = now.toISOString();
+  const stamp = operationStamp(now);
+  const guard: BatchGuard = {
+    conditionSql: 'id = ? AND tenant_id = ? AND status = ? AND updated_at = ?',
+    binds: [appointmentId, tenantId, 'cancelled', stamp],
+  };
+  try {
+    const batch = await db.batch([
+      db
+        .prepare(
+          `UPDATE appointments
+              SET status = 'cancelled', cancelled_at = ?,
+                  cancellation_reason = 'hold_released', updated_at = ?
+            WHERE id = ? AND tenant_id = ? AND ${APPOINTMENT_HOLD_SQL}`,
+        )
+        .bind(stamp, stamp, appointmentId, tenantId),
+      db
+        .prepare(
+          `DELETE FROM appointment_slots
+            WHERE tenant_id = ? AND appointment_id = ? AND ${guardExistsSql(guard)}`,
+        )
+        .bind(tenantId, appointmentId, ...guard.binds),
+      historyStatement(
+        db, tenantId, appointmentId, 'pending', 'cancelled',
+        'Apartado temporal liberado (cambio de horario)', nowIso, guard,
+      ),
+      auditStatement(
+        db, tenantId, 'appointment.hold_released', appointmentId,
+        { via: 'messenger' }, {}, nowIso, guard,
+      ),
+    ]);
+    return (batch[0]?.meta?.changes ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Renueva la expiración de un hold vivo sin pasar el tope duro desde
+ * su creación. Si ya venció o llegó al tope, no revive: devuelve null
+ * y el caller libera/re-aparta contra disponibilidad real.
+ */
+export async function renewAppointmentHold(
+  db: D1Database,
+  hold: AppointmentHold,
+  now: Date = new Date(),
+): Promise<AppointmentHold | null> {
+  const createdMs = new Date(hold.createdAt).getTime();
+  const capMs = Number.isNaN(createdMs)
+    ? now.getTime() + APPOINTMENT_HOLD_TTL_MS
+    : createdMs + APPOINTMENT_HOLD_MAX_MS;
+  const expiresMs = Math.min(now.getTime() + APPOINTMENT_HOLD_TTL_MS, capMs);
+  if (expiresMs <= now.getTime()) return null;
+  const expiresAt = new Date(expiresMs).toISOString();
+  const res = await db
+    .prepare(
+      `UPDATE appointments SET internal_notes = ?, updated_at = ?
+        WHERE id = ? AND tenant_id = ? AND ${APPOINTMENT_HOLD_SQL}
+          AND ${HOLD_EXPIRY_SQL} > ? AND starts_at > ?`,
+    )
+    .bind(
+      `${APPOINTMENT_HOLD_MARKER_PREFIX}${expiresAt}`,
+      now.toISOString(),
+      hold.id,
+      hold.tenantId,
+      now.toISOString(),
+      now.toISOString(),
+    )
+    .run()
+    .catch(() => null);
+  return (res?.meta?.changes ?? 0) > 0 ? { ...hold, expiresAt } : null;
+}
+
+export interface CreateAppointmentHoldInput {
+  tenantSlug: string;
+  serviceId: string;
+  clinicId: string;
+  doctorId: string;
+  startAt: string;
+  patient: PatientInput;
+  notes?: string;
+}
+
+/**
+ * Aparta el horario SIN confirmar: pending + slots en un batch, sin
+ * consentimiento, sin jobs, sin folio y sin Google. Revalida
+ * disponibilidad en servidor igual que createAppointment; si otra
+ * paciente ganó el horario lanza BookingError slot_taken.
+ */
+export async function createAppointmentHold(
+  db: D1Database,
+  input: CreateAppointmentHoldInput,
+  opts: BookingOptions = {},
+): Promise<AppointmentHold> {
+  const now = opts.now ?? new Date();
+  const nowIso = now.toISOString();
+  const tenant = await requireTenant(db, input.tenantSlug);
+  const startMs = new Date(input.startAt).getTime();
+  if (Number.isNaN(startMs) || startMs <= now.getTime()) throw slotTaken();
+  const startsAt = new Date(startMs).toISOString();
+  // Un hold vencido ajeno no bloquea este apartado aunque el cron de
+  // 5 min aún no haya pasado.
+  await releaseExpiredAppointmentHolds(db, { tenantId: tenant.id, now }).catch(
+    () => 0,
+  );
+  const service = await requireService(db, tenant.id, input.serviceId);
+  await requireClinicDoctor(db, tenant.id, input.clinicId, input.doctorId, service);
+  const config = await getBookingConfig(db, tenant.id);
+  const endsAt = new Date(startMs + service.duration_minutes * MINUTE_MS).toISOString();
+  const expiresAt = new Date(now.getTime() + APPOINTMENT_HOLD_TTL_MS).toISOString();
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await assertBookable(db, {
+      tenant,
+      clinicId: input.clinicId,
+      doctorId: input.doctorId,
+      service,
+      startAtIso: startsAt,
+      config,
+      now,
+      env: opts.env,
+    });
+    const resolvedPatient = await resolvePatientForBooking(
+      db, tenant.id, input.patient, 'both', nowIso,
+    );
+    const appointmentId = crypto.randomUUID();
+    // Placeholder interno, jamás folio: no se muestra a la paciente y
+    // al convertir se reemplaza por el PM-… real en el mismo UPDATE.
+    const placeholderCode = `HOLD-${appointmentId.replace(/-/g, '').slice(0, 12).toUpperCase()}`;
+    // Hash de un token que nadie conoce: /manage no abre un hold.
+    const manageTokenHash = await hashToken(generateManageToken());
+    const statements: D1PreparedStatement[] = [
+      ...(resolvedPatient.insertStatement ? [resolvedPatient.insertStatement] : []),
+      ...(resolvedPatient.fillStatement ? [resolvedPatient.fillStatement] : []),
+      db
+        .prepare(
+          `INSERT INTO appointments
+             (id, tenant_id, clinic_id, doctor_id, service_id, patient_id, code,
+              starts_at, ends_at, status, notify_channel, consent_given, consent_at,
+              manage_token_hash, source, price_cents, currency, notes, internal_notes,
+              created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 'both', 0, NULL,
+                   ?, 'messenger', ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          appointmentId,
+          tenant.id,
+          input.clinicId,
+          input.doctorId,
+          service.id,
+          resolvedPatient.patient.id,
+          placeholderCode,
+          startsAt,
+          endsAt,
+          manageTokenHash,
+          service.price_cents,
+          service.currency,
+          input.notes ?? null,
+          `${APPOINTMENT_HOLD_MARKER_PREFIX}${expiresAt}`,
+          nowIso,
+          nowIso,
+        ),
+      ...slotStatements(db, {
+        tenantId: tenant.id,
+        appointmentId,
+        doctorId: input.doctorId,
+        clinicId: input.clinicId,
+        startMs,
+        service,
+        config,
+        nowIso,
+      }),
+      historyStatement(
+        db, tenant.id, appointmentId, null, 'pending',
+        'Apartado temporal Messenger (sin confirmar)', nowIso,
+      ),
+      auditStatement(
+        db, tenant.id, 'appointment.hold_create', appointmentId,
+        { startsAt, doctorId: input.doctorId, serviceId: service.id, via: 'messenger' },
+        opts, nowIso,
+      ),
+    ];
+    try {
+      await db.batch(statements);
+    } catch (error) {
+      const target = uniqueViolationTarget(error);
+      if (target === 'slot') throw slotTaken();
+      if (target && attempt < 2) continue; // paciente/código en carrera: re-resolver
+      throw error;
+    }
+    return {
+      id: appointmentId,
+      tenantId: tenant.id,
+      clinicId: input.clinicId,
+      doctorId: input.doctorId,
+      serviceId: service.id,
+      patientId: resolvedPatient.patient.id,
+      startAt: startsAt,
+      endAt: endsAt,
+      expiresAt,
+      createdAt: nowIso,
+    };
+  }
+  throw slotTaken();
+}
+
+export interface ConvertAppointmentHoldInput {
+  tenantSlug: string;
+  holdId: string;
+  notifyChannel: NotifyChannel;
+  /** Solo true tras aceptación explícita del aviso de privacidad. */
+  consent: true;
+  notes?: string;
+}
+
+/**
+ * Convierte el hold en cita reserved SOLO con consentimiento: folio,
+ * manage token, consents, jobs e historial nacen en el mismo batch
+ * guardado por CAS (pending + marcador + no vencido). Devuelve null
+ * si el hold ya no está vivo (venció/se liberó): el caller puede
+ * intentar la reserva normal contra disponibilidad real. Si otra
+ * confirmación simultánea ganó, devuelve replay con el MISMO folio
+ * sin duplicar jobs/consents. El espejo Google se dispara aquí, nunca
+ * al apartar.
+ */
+export async function convertAppointmentHold(
+  db: D1Database,
+  input: ConvertAppointmentHoldInput,
+  opts: BookingOptions = {},
+): Promise<CreatedAppointment | null> {
+  if (input.consent !== true) {
+    throw new BookingError(
+      400,
+      'consent_required',
+      'Necesitamos tu consentimiento para registrar la cita y enviarte avisos.',
+    );
+  }
+  const now = opts.now ?? new Date();
+  const nowIso = now.toISOString();
+  const tenant = await requireTenant(db, input.tenantSlug);
+  const row = await db
+    .prepare(
+      `SELECT ${HOLD_COLS}, code, status, notify_channel FROM appointments
+        WHERE id = ? AND tenant_id = ?`,
+    )
+    .bind(input.holdId, tenant.id)
+    .first<HoldRow & { code: string; status: AppointmentStatus; notify_channel: NotifyChannel }>();
+  if (!row) return null;
+  if (row.status !== 'pending') {
+    // Replay de una conversión ya ganada (doble «sí» / reentrega).
+    if (row.status === 'reserved' || row.status === 'confirmed') {
+      const service = await db
+        .prepare('SELECT name FROM services WHERE id = ? AND tenant_id = ?')
+        .bind(row.service_id, tenant.id)
+        .first<{ name: string }>()
+        .catch(() => null);
+      return {
+        appointment: {
+          id: row.id,
+          code: row.code,
+          startAt: row.starts_at,
+          endAt: row.ends_at,
+          status: row.status,
+          serviceName: service?.name ?? '',
+          doctorId: row.doctor_id,
+          clinicId: row.clinic_id,
+        },
+        manageToken: '',
+        manageTokenExpiresAt: manageTokenExpiresAt(row.ends_at),
+        replayed: true,
+      };
+    }
+    return null;
+  }
+  const hold = holdFromRow(row);
+  if (!hold) return null; // pending del panel: no es hold, no se convierte aquí
+  if (
+    new Date(hold.expiresAt).getTime() <= now.getTime() ||
+    new Date(hold.startAt).getTime() <= now.getTime()
+  ) {
+    await releaseExpiredAppointmentHolds(db, {
+      tenantId: tenant.id, appointmentId: hold.id, now,
+    }).catch(() => 0);
+    return null;
+  }
+  const service = await requireService(db, tenant.id, hold.serviceId, {
+    allowInactive: true,
+  });
+  const patient = await db
+    .prepare(
+      'SELECT id, full_name, phone, email, messenger_psid FROM patients WHERE id = ? AND tenant_id = ?',
+    )
+    .bind(hold.patientId, tenant.id)
+    .first<PatientRow>();
+  if (!patient) return null;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const code = generateAppointmentCode();
+    const manageSecret = attempt === 0 ? strongManageSecret(opts.env) : '';
+    const manageToken = manageSecret
+      ? await deriveManageToken(manageSecret, tenant.id, hold.id, patient.id)
+      : generateManageToken();
+    const manageTokenHash = await hashToken(manageToken);
+    const jobs = planNotificationJobs(
+      hold.startAt, input.notifyChannel, now, 'created',
+      tenant.timezone || DEFAULT_TIMEZONE,
+    );
+    const payload = {
+      appointmentId: hold.id,
+      appointmentCode: code,
+      appointment_code: code,
+      code,
+      serviceName: service.name,
+      service_name: service.name,
+      startsAt: hold.startAt,
+      endsAt: hold.endAt,
+      timezone: tenant.timezone || DEFAULT_TIMEZONE,
+    };
+    const stamp = operationStamp(now);
+    const guard: BatchGuard = {
+      conditionSql: 'id = ? AND tenant_id = ? AND status = ? AND updated_at = ?',
+      binds: [hold.id, tenant.id, 'reserved', stamp],
+    };
+    let changes = 0;
+    try {
+      const batch = await db.batch([
+        db
+          .prepare(
+            `UPDATE appointments
+                SET status = 'reserved', code = ?, manage_token_hash = ?,
+                    consent_given = 1, consent_at = ?, notify_channel = ?,
+                    notes = COALESCE(?, notes), internal_notes = NULL,
+                    updated_at = ?
+              WHERE id = ? AND tenant_id = ? AND ${APPOINTMENT_HOLD_SQL}
+                AND ${HOLD_EXPIRY_SQL} > ? AND starts_at > ?`,
+          )
+          .bind(
+            code, manageTokenHash, nowIso, input.notifyChannel,
+            input.notes ?? null, stamp, hold.id, tenant.id, nowIso, nowIso,
+          ),
+        ...consentStatements(db, tenant.id, patient.id, hold.id, opts, nowIso, guard),
+        historyStatement(
+          db, tenant.id, hold.id, 'pending', 'reserved',
+          'Reserva Messenger confirmada (apartado convertido)', nowIso, guard,
+        ),
+        ...jobStatements(db, {
+          tenantId: tenant.id,
+          appointmentId: hold.id,
+          patient,
+          jobs,
+          payload,
+          nowIso,
+          guard,
+          jobFilter: opts.notificationJobFilter,
+        }),
+        auditStatement(
+          db, tenant.id, 'appointment.create', hold.id,
+          { code, startsAt: hold.startAt, doctorId: hold.doctorId, serviceId: service.id, via: 'messenger' },
+          opts, nowIso, guard,
+        ),
+      ]);
+      changes = batch[0]?.meta?.changes ?? 0;
+    } catch (error) {
+      const target = uniqueViolationTarget(error);
+      if ((target === 'code' || target === 'manage_token') && attempt < 2) continue;
+      throw error;
+    }
+    if (changes === 0) {
+      // Otra confirmación ganó entre la lectura y el batch (o venció
+      // justo ahí): re-leer una vez y devolver replay/null sin
+      // duplicar nada ni recursar.
+      const current = await db
+        .prepare(
+          `SELECT ${HOLD_COLS}, code, status FROM appointments
+            WHERE id = ? AND tenant_id = ?`,
+        )
+        .bind(hold.id, tenant.id)
+        .first<HoldRow & { code: string; status: AppointmentStatus }>()
+        .catch(() => null);
+      if (current && (current.status === 'reserved' || current.status === 'confirmed')) {
+        return {
+          appointment: {
+            id: current.id,
+            code: current.code,
+            startAt: current.starts_at,
+            endAt: current.ends_at,
+            status: current.status,
+            serviceName: service.name,
+            doctorId: current.doctor_id,
+            clinicId: current.clinic_id,
+          },
+          manageToken: '',
+          manageTokenExpiresAt: manageTokenExpiresAt(current.ends_at),
+          replayed: true,
+        };
+      }
+      return null;
+    }
+    fireCalendarSync(
+      {
+        action: 'created',
+        tenantId: tenant.id,
+        appointmentId: hold.id,
+        doctorId: hold.doctorId,
+        clinicId: hold.clinicId,
+        startsAt: hold.startAt,
+        endsAt: hold.endAt,
+        googleEventId: null,
+      },
+      opts,
+    );
+    return {
+      appointment: {
+        id: hold.id,
+        code,
+        startAt: hold.startAt,
+        endAt: hold.endAt,
+        status: 'reserved',
+        serviceName: service.name,
+        doctorId: hold.doctorId,
+        clinicId: hold.clinicId,
+      },
+      manageToken,
+      manageTokenExpiresAt: manageTokenExpiresAt(hold.endAt),
+    };
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------------ */

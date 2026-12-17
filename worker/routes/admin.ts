@@ -1129,7 +1129,7 @@ adminRouter.patch('/appointments/:id', async (c) => {
   const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
   const db = c.env.DB;
   const id = c.req.param('id');
-  const current = await first(db, 'SELECT id, clinic_id, doctor_id, service_id, patient_id, code, starts_at, ends_at, status, notify_channel, notes, updated_at FROM appointments WHERE tenant_id=? AND id=?', tenant, id);
+  const current = await first(db, 'SELECT id, clinic_id, doctor_id, service_id, patient_id, code, starts_at, ends_at, status, notify_channel, notes, internal_notes, updated_at FROM appointments WHERE tenant_id=? AND id=?', tenant, id);
   if (!current) return fail(c, 404, 'Cita no encontrada.');
   const b = await body(c);
   // Guarda optimista updatedAt (la UI la manda al editar): si la cita
@@ -1183,6 +1183,19 @@ adminRouter.patch('/appointments/:id', async (c) => {
   }
   const wasActive = ACTIVE_STATUSES.includes(String(current.status));
   const willBeActive = ACTIVE_STATUSES.includes(newStatus);
+  // Hold temporal Messenger sin consentimiento: el panel solo puede
+  // liberarlo (cancelar); confirmarlo/reagendarlo aquí saltaría el
+  // aviso de privacidad y fabricaría folio/avisos sin aceptación.
+  const isMessengerHold =
+    String(current.status) === 'pending' &&
+    typeof current.internal_notes === 'string' &&
+    current.internal_notes.startsWith('hold:messenger:v1 expires_at=');
+  if (isMessengerHold && !['pending', 'cancelled'].includes(newStatus)) {
+    return fail(c, 409, 'Es un apartado temporal sin confirmar: solo la paciente puede confirmarlo aceptando el aviso de privacidad, o se libera solo al vencer.', 'appointment_hold_unconfirmed');
+  }
+  if (isMessengerHold && startRaw && new Date(startRaw).toISOString() !== new Date(String(current.starts_at)).toISOString()) {
+    return fail(c, 409, 'Es un apartado temporal sin confirmar: no se reagenda desde el panel.', 'appointment_hold_unconfirmed');
+  }
   // Si el destino es no-activo no se mueve ni se valida traslape/bloqueo
   // del nuevo horario: cancelar/cerrar no debe rebotar por el horario.
   const rescheduling = willBeActive && !!startRaw

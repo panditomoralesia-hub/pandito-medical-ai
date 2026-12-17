@@ -104,11 +104,21 @@ import {
   localDateOf,
   slotStartsFor,
   weekdayOf,
+  zonedTimeToUtc,
 } from '../booking/availability';
 import {
+  APPOINTMENT_HOLD_MARKER_PREFIX,
   BookingError,
+  appointmentHoldExpiresAt,
+  convertAppointmentHold,
   createAppointment,
+  createAppointmentHold,
+  isAppointmentHold,
   planNotificationJobs,
+  releaseAppointmentHold,
+  releaseExpiredAppointmentHolds,
+  renewAppointmentHold,
+  type BookingOptions,
   type PlannedJob,
 } from '../booking/appointments';
 import {
@@ -700,6 +710,29 @@ function isAllowedStaffName(sequence: string): boolean {
   );
 }
 
+/**
+ * Meses que también son nombre de pila («Abril López García»,
+ * «Mayo …», caso Abril 2026-12-16): están en NAME_DOMAIN_WORDS para
+ * que una fecha no se lea como persona, pero eso hacía que el nombre
+ * completo de una paciente llamada Abril NO se redactara y sus
+ * apellidos salieran hacia DeepSeek. Un mes dentro de una secuencia
+ * de nombre no la invalida si el resto son palabras de nombre y hay
+ * al menos una que no sea mes; una secuencia de puros meses
+ * («abril mayo junio») o con otra palabra de dominio sigue sin
+ * contar como nombre, y las fechas con dígitos («16 de abril»,
+ * «abril 16») ni siquiera forman secuencia de nombre.
+ */
+const MONTH_NAME_WORDS = new Set<string>(MONTH_NAMES_ES);
+
+function nameSequenceHasDomainWord(words: string[]): boolean {
+  return (
+    words.every((w) => MONTH_NAME_WORDS.has(w)) ||
+    words.some(
+      (w) => NAME_DOMAIN_WORDS.has(w) && !MONTH_NAME_WORDS.has(w),
+    )
+  );
+}
+
 function redactObfuscatedNames(text: string): string {
   let out = text;
   // Nombre completo en MAYÚSCULAS (la base solo ve Title Case).
@@ -710,7 +743,7 @@ function redactObfuscatedNames(text: string): string {
       if (
         words.length < 2 ||
         isAllowedStaffName(m) ||
-        words.some((w) => NAME_DOMAIN_WORDS.has(w))
+        nameSequenceHasDomainWord(words)
       ) {
         return m;
       }
@@ -724,14 +757,19 @@ function redactObfuscatedNames(text: string): string {
     (m, trigger: string, sep: string, sequence: string) => {
       const rawWords = sequence.split(/\s+/);
       const norm = rawWords.map((w) => normalizeForGuardrail(w));
-      const cutoff = norm.findIndex((w) => NAME_DOMAIN_WORDS.has(w));
+      // El mes-nombre no corta la secuencia («soy abril lópez
+      // garcía»): solo corta otra palabra de dominio («soy abril
+      // lópez quiero cita» corta en «quiero»).
+      const cutoff = norm.findIndex(
+        (w) => NAME_DOMAIN_WORDS.has(w) && !MONTH_NAME_WORDS.has(w),
+      );
       const nameWords = cutoff === -1 ? rawWords : rawWords.slice(0, cutoff);
       const rest = cutoff === -1 ? '' : ` ${rawWords.slice(cutoff).join(' ')}`;
       const meaningful = normalizedWords(nameWords.join(' '));
       if (
         meaningful.length < 2 ||
         isAllowedStaffName(nameWords.join(' ')) ||
-        meaningful.some((w) => NAME_DOMAIN_WORDS.has(w))
+        nameSequenceHasDomainWord(meaningful)
       ) {
         return m;
       }
@@ -746,7 +784,7 @@ function redactObfuscatedNames(text: string): string {
       const words = normalizedWords(sequence);
       if (
         isAllowedStaffName(sequence) ||
-        words.some((w) => NAME_DOMAIN_WORDS.has(w))
+        nameSequenceHasDomainWord(words)
       ) {
         return m;
       }
@@ -1230,20 +1268,48 @@ export const PRIVACY_NOTICE_URL = 'https://recepcionmedica.com/privacidad';
  * 2026-12-16 porque dependía del modelo y el dedupe podía suprimir
  * la explicación como si repitiera la confirmación anterior.
  */
-export function isPrivacyNoticeQuestion(text: string): boolean {
+export function isPrivacyNoticeQuestion(
+  text: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+): boolean {
   const t = normalizeForGuardrail(text);
-  if (!/\b(aviso de privacidad|privacidad)\b/.test(t)) return false;
+  const asksToShare =
+    /\b(me lo|melo|lo)\s+(comparte|comparta|compartame|comparteme|pasa|pase|pasame|paseme|manda|mande|mandame|mandeme|envia|envie|enviame|envieme|muestra|muestre|muestrame|muestreme)\b/.test(t) ||
+    /\b(compartamelo|compartemelo|pasamelo|pasemelo|mandamelo|mandemelo|enviamelo|enviemelo|muestramelo|muestremelo)\b/.test(t);
+  if (!/\b(aviso de privacidad|privacidad)\b/.test(t)) {
+    // «Me lo comparte por favor» (Erika 2026-12-16) se refiere al
+    // aviso solo si Inés acababa de pedir su aceptación; fuera de
+    // ese contexto no se secuestra cualquier «compártame lo…».
+    const lastAssistant = [...history].reverse().find((h) => h.role === 'assistant');
+    const lastAskedPrivacy = /aviso de privacidad/.test(
+      normalizeForGuardrail(lastAssistant?.content ?? ''),
+    );
+    return asksToShare && lastAskedPrivacy;
+  }
   if (/\b(acepto|acepta|de acuerdo|confirmo|confirmado)\b/.test(t) &&
-      !/\b(cual|que|donde|como|link|liga|enlace|ver|leer|manda|pasa|explica)\b/.test(t)) {
+      !/\b(cual|que|donde|como|link|liga|enlace|ver|leer|manda|pasa|comparte|comparta|explica)\b/.test(t)) {
     return false;
   }
-  return /\b(cual es|que es|que dice|donde esta|donde puedo|como puedo|puedo ver|quiero ver|mandame|pasame|comparteme|link|liga|enlace|no entiendo|explicame|explica|en que consiste|para que es)\b/.test(t) ||
+  return asksToShare ||
+    /\b(cual es|que es|que dice|donde esta|donde puedo|como puedo|puedo ver|quiero ver|mandame|pasame|comparteme|compartame|link|liga|enlace|no entiendo|explicame|explica|en que consiste|para que es)\b/.test(t) ||
     /^\s*(el\s+)?aviso de privacidad\s*\??\s*$/.test(t);
 }
 
-export function privacyNoticeExplanationReply(slotLabel?: string | null): string {
+export function privacyNoticeExplanationReply(
+  slotLabel?: string | null,
+  held = false,
+  askAcceptance = true,
+): string {
+  if (!askAcceptance) {
+    return (
+      'Claro 😊 En resumen, su nombre, teléfono, correo y datos de la cita se usan solo para apartarla, enviarle confirmación y recordatorios, y darle atención administrativa. No vendemos sus datos ni los usamos para publicidad de terceros.\n' +
+      `📄 Aviso completo: ${PRIVACY_NOTICE_URL}`
+    );
+  }
   const next = slotLabel
-    ? `Seguimos con su cita del ${slotLabel}. ¿Acepta el aviso de privacidad para apartarla?`
+    ? held
+      ? `Seguimos con su cita del ${slotLabel}; su horario sigue apartado mientras me confirma. ¿Acepta el aviso de privacidad para apartarla?`
+      : `Seguimos con su cita del ${slotLabel}. ¿Acepta el aviso de privacidad para apartarla?`
     : '¿Acepta el aviso de privacidad para continuar?';
   return (
     'Claro 😊 En resumen, su nombre, teléfono, correo y datos de la cita se usan solo para apartarla, enviarle confirmación y recordatorios, y darle atención administrativa. No vendemos sus datos ni los usamos para publicidad de terceros.\n' +
@@ -1262,6 +1328,10 @@ export interface BookingCollectedState {
 export interface BookingFlowState {
   active: boolean;
   slotLabel: string | null;
+  /** Fecha local YYYY-MM-DD del horario elegido (para el hold). */
+  slotDate: string | null;
+  /** Hora local HH:MM 24 h del horario elegido (para el hold). */
+  slotTime: string | null;
   privacyConfirmed: boolean;
   has: {
     nombre: boolean;
@@ -1269,6 +1339,226 @@ export interface BookingFlowState {
     correo: boolean;
     cobertura: boolean;
     visita: boolean;
+  };
+}
+
+export interface ParsedBookingSlot {
+  label: string;
+  date: string;
+  time: string;
+}
+
+const VALID_BOOKING_STARTS = new Map<string, { label: string; time: string }>([
+  ['4:40', { label: '4:40 p.m.', time: '16:40' }],
+  ['16:40', { label: '4:40 p.m.', time: '16:40' }],
+  ['5:20', { label: '5:20 p.m.', time: '17:20' }],
+  ['17:20', { label: '5:20 p.m.', time: '17:20' }],
+  ['6', { label: '6:00 p.m.', time: '18:00' }],
+  ['6:00', { label: '6:00 p.m.', time: '18:00' }],
+  ['18:00', { label: '6:00 p.m.', time: '18:00' }],
+  ['6:40', { label: '6:40 p.m.', time: '18:40' }],
+  ['18:40', { label: '6:40 p.m.', time: '18:40' }],
+  ['7:20', { label: '7:20 p.m.', time: '19:20' }],
+  ['19:20', { label: '7:20 p.m.', time: '19:20' }],
+  ['8', { label: '8:00 p.m.', time: '20:00' }],
+  ['8:00', { label: '8:00 p.m.', time: '20:00' }],
+  ['20:00', { label: '8:00 p.m.', time: '20:00' }],
+]);
+
+function bookingSlotFromDateTime(
+  date: string | null,
+  timeRaw: string,
+  todayLocal: string,
+): ParsedBookingSlot | null {
+  const start = VALID_BOOKING_STARTS.get(timeRaw);
+  if (!date || !start || date < todayLocal) return null;
+  const weekday = weekdayOf(date);
+  if (weekday < 1 || weekday > 5) return null;
+  // La oferta real se mueve en días/semanas, no meses: una fecha
+  // lejana se deja al modelo con get_available_slots, no se anota
+  // determinista como si ya estuviera confirmada.
+  const diffDays =
+    (Date.parse(`${date}T00:00:00Z`) - Date.parse(`${todayLocal}T00:00:00Z`)) /
+    86_400_000;
+  if (!Number.isFinite(diffDays) || diffDays > 45) return null;
+  return {
+    label: `${dateLabelEs(date)} a las ${start.label}`,
+    date,
+    time: start.time,
+  };
+}
+
+function lastValidBookingTime(text: string): string | null {
+  const matches = [
+    ...text.matchAll(
+      /\b(16:40|17:20|18:00|18:40|19:20|20:00|4:40|5:20|6:00|6:40|7:20|8:00)\s*(?:p\.?\s?m\.?|pm)?\b/g,
+    ),
+  ];
+  if (matches.length) return matches[matches.length - 1][1];
+  // Hora en punto desnuda solo con contexto («a las 6», «6 pm»):
+  // un «6» suelto puede ser cualquier cosa.
+  const bare = [
+    ...text.matchAll(
+      /\b(?:a las?|las?)\s+(6|8)(?::00)?(?!\d|:\d)|\b(6|8)(?::00)?\s*(?:p\.?\s?m\.?|pm)\b/g,
+    ),
+  ];
+  const last = bare[bare.length - 1];
+  return last ? (last[1] ?? last[2]) : null;
+}
+
+/**
+ * Elección natural de horario (caso Nadia 2026-12-16): tras ofrecer
+ * viernes 18 y lunes 21, «Me gustaría la del lunes 21 de diciembre
+ * a las 6:40» cayó al fallback «¿Me repite su pregunta?» porque el
+ * flujo solo reconocía el primer horario ofrecido por Inés y la
+ * última pregunta era de ubicación. La elección de la paciente se
+ * parsea en servidor (fecha real, día recalculado, inicio válido
+ * lun–vie) y manda sobre la lista ofrecida. Preguntar disponibilidad
+ * («¿tienen el lunes…?»), cancelar o reagendar NO es elección.
+ */
+export function parseNaturalSlotChoice(
+  text: string,
+  todayLocal: string,
+): ParsedBookingSlot | null {
+  const t = normalizeForGuardrail(text);
+  if (
+    /\b(cancelar|cancela|reagendar|reagenda|cambiar|mover|no quiero|no me gustaria|no prefiero|mejor no)\b/.test(
+      t,
+    )
+  ) {
+    return null;
+  }
+  const strongChoice =
+    /\b(me gustaria|quisiera|quiero|prefiero|elijo|escojo|me queda|me acomoda|agendar|agendeme|aparteme|apartar|reservar|confirmo|anoteme|me anota|dejeme|pongame)\b/.test(
+      t,
+    );
+  const softChoice =
+    /\b(la del|el del|ese horario|esa hora|ese dia|esa fecha)\b/.test(t) ||
+    /^\s*(el\s+|la\s+)?(lunes|martes|miercoles|jueves|viernes)\b/.test(t) ||
+    /^\s*(hoy|manana)\b/.test(t) ||
+    /^\s*\d{1,2}\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b/.test(
+      t,
+    );
+  if (!strongChoice && !softChoice) return null;
+  // Pregunta de disponibilidad sin elección firme: la responde el
+  // flujo de horarios, no se anota como si ya hubiera elegido.
+  if (
+    !strongChoice &&
+    /\?/.test(text) &&
+    /\b(tienen|hay|disponible|puedo|se puede|cuanto|donde|que incluye)\b/.test(t)
+  ) {
+    return null;
+  }
+  const timeRaw = lastValidBookingTime(t);
+  if (!timeRaw) return null;
+
+  const monthAlt = MONTH_NAMES_ES.join('|');
+  const full = new RegExp(
+    String.raw`\b(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo)?\s*(\d{1,2})\s+de\s+(${monthAlt})\b(?:\s+de\s+(\d{4}))?`,
+  ).exec(t);
+  if (full) {
+    const day = Number(full[1]);
+    const month =
+      MONTH_NAMES_ES.indexOf(full[2] as (typeof MONTH_NAMES_ES)[number]) + 1;
+    const date = full[3]
+      ? isRealCalendarDate(Number(full[3]), month, day)
+        ? isoDate(Number(full[3]), month, day)
+        : null
+      : resolveDayMonthNearToday(day, month, todayLocal);
+    return bookingSlotFromDateTime(date, timeRaw, todayLocal);
+  }
+  const numeric = /\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\b/.exec(t);
+  if (numeric) {
+    const day = Number(numeric[1]);
+    const month = Number(numeric[2]);
+    const date = numeric[3]
+      ? isRealCalendarDate(Number(numeric[3]), month, day)
+        ? isoDate(Number(numeric[3]), month, day)
+        : null
+      : resolveDayMonthNearToday(day, month, todayLocal);
+    return bookingSlotFromDateTime(date, timeRaw, todayLocal);
+  }
+  const weekdayDay =
+    /\b(lunes|martes|miercoles|jueves|viernes)\s+(\d{1,2})\b/.exec(t);
+  if (weekdayDay) {
+    const wantedWeekday = WEEKDAY_INDEX_ES[weekdayDay[1]];
+    const wantedDay = Number(weekdayDay[2]);
+    for (let offset = 0; offset <= 45; offset += 1) {
+      const date = addDaysToIso(todayLocal, offset);
+      if (
+        weekdayOf(date) === wantedWeekday &&
+        Number(date.slice(8, 10)) === wantedDay
+      ) {
+        return bookingSlotFromDateTime(date, timeRaw, todayLocal);
+      }
+    }
+    return null;
+  }
+  if (/\bhoy\b/.test(t)) {
+    return bookingSlotFromDateTime(todayLocal, timeRaw, todayLocal);
+  }
+  if (/\bmanana\b/.test(t)) {
+    return bookingSlotFromDateTime(
+      addDaysToIso(todayLocal, 1),
+      timeRaw,
+      todayLocal,
+    );
+  }
+  const weekdayOnly =
+    /\b(lunes|martes|miercoles|jueves|viernes)\b/.exec(t);
+  if (weekdayOnly) {
+    const wantedWeekday = WEEKDAY_INDEX_ES[weekdayOnly[1]];
+    for (let offset = 0; offset <= 7; offset += 1) {
+      const date = addDaysToIso(todayLocal, offset);
+      if (weekdayOf(date) === wantedWeekday) {
+        return bookingSlotFromDateTime(date, timeRaw, todayLocal);
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Horario que Inés ya anotó/confirmó en un mensaje (uno solo), no
+ * la lista de opciones: ofrecer viernes y lunes no elige el viernes.
+ */
+function parseAssistantAnnotatedSlot(
+  text: string,
+  todayLocal: string,
+): ParsedBookingSlot | null {
+  const t = normalizeForGuardrail(text);
+  const monthAlt = MONTH_NAMES_ES.join('|');
+  const matches = [
+    ...t.matchAll(
+      new RegExp(
+        String.raw`\b(?:lunes|martes|miercoles|jueves|viernes)?\s*(\d{1,2})\s+de\s+(${monthAlt})\b(?:\s+de\s+\d{4})?[^.!?]{0,60}?\b(16:40|17:20|18:00|18:40|19:20|20:00|4:40|5:20|6:00|6:40|7:20|8:00)\s*(?:p\.?\s?m\.?|pm)?\b`,
+        'g',
+      ),
+    ),
+  ];
+  if (matches.length !== 1) return null;
+  const offerCue =
+    /\b(cual horario|que horario|horarios disponibles|tengo estos|otras opciones|le comparto|le confirmo alguno|alguno de los horarios)\b/.test(
+      t,
+    );
+  const annotatedCue =
+    /\b(le anoto|seguimos con|su cita|apartad|queda reservada|le confirmo el|confirmo el|datos para el|agendar el|para el|horario de las|me deja su nombre|nombre completo|aviso de privacidad)\b/.test(
+      t,
+    );
+  if (offerCue && !annotatedCue) return null;
+  const m = matches[0];
+  const month =
+    MONTH_NAMES_ES.indexOf(m[2] as (typeof MONTH_NAMES_ES)[number]) + 1;
+  const date = resolveDayMonthNearToday(Number(m[1]), month, todayLocal);
+  // El historial puede nombrar una cita ya pasada al cerrar; el
+  // estado de flujo la conserva como referencia, no como elección
+  // nueva, así que aquí no se exige fecha futura.
+  const start = VALID_BOOKING_STARTS.get(m[3]);
+  if (!date || !start) return null;
+  return {
+    label: `${dateLabelEs(date)} a las ${start.label}`,
+    date,
+    time: start.time,
   };
 }
 
@@ -1318,7 +1608,7 @@ export function bookingFlowState(
       normalizedAssistants,
     );
   const lastIsBookingPrompt =
-    /nombre completo|como se llama|a nombre de quien|telefono|celular|numero para contactarla|su correo|correo electronico|red medica o particular|por seguro o paga|recurrente o (es )?su primera vez|primera vez con|ya es paciente|aviso de privacidad|que dia le gustaria|que dia le acomoda|que dia prefiere|para cuando|le agendo|le queda bien|cual horario le acomoda|que horario le acomoda|horarios disponibles|horarios:|para agendar el|confirmar.*agendar|confirma el horario/.test(
+    /nombre completo|como se llama|a nombre de quien|telefono|celular|numero para contactarla|su correo|correo electronico|red medica o particular|por seguro o paga|recurrente o (es )?su primera vez|primera vez con|ya es paciente|aviso de privacidad|que dia le gustaria|que dia le acomoda|que dia prefiere|para cuando|le agendo|le queda bien|cual horario|que horario le acomoda|horarios disponibles|horarios que le comparti|le confirmo alguno|alguno de los horarios|horarios:|para agendar el|confirmar.*agendar|confirma el horario/.test(
       normalizedLast,
     );
   const userDataAnswer = Boolean(
@@ -1329,34 +1619,47 @@ export function bookingFlowState(
       extractVisitTypeFromText(userText),
   );
   const anyCollected = Object.values(has).some(Boolean);
-  const active =
-    lastIsBookingPrompt || (dataPrompt && (anyCollected || userDataAnswer));
 
-  let slotLabel: string | null = null;
-  for (const text of [...assistantTexts].reverse()) {
-    const m = text.match(
-      /\b(lunes|martes|miércoles|miercoles|jueves|viernes)\s+(\d{1,2})\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre)\b[^.!?\n]{0,40}?\b(\d{1,2}:\d{2})\s*(a\.?\s?m\.?|p\.?\s?m\.?)?/i,
-    );
-    if (m) {
-      // El día de semana NO se copia del historial (pudo venir mal,
-      // p. ej. «martes 16» siendo miércoles): se recalcula desde la
-      // fecha real más cercana a hoy en la zona del tenant.
-      const monthIndex =
-        MONTH_NAMES_ES.indexOf(
-          m[3].toLowerCase() as (typeof MONTH_NAMES_ES)[number],
-        ) + 1;
-      const resolved = resolveDayMonthNearToday(
-        Number(m[2]),
-        monthIndex,
-        todayLocal,
-      );
-      const weekday =
-        (resolved && weekdayNameEsForDate(resolved)) ||
-        m[1].toLowerCase().replace('miercoles', 'miércoles');
-      slotLabel = `${weekday} ${m[2]} de ${m[3].toLowerCase()} a las ${m[4]}${m[5] ? ` ${m[5].toLowerCase().replace(/\s+/g, '')}` : ''}`;
-      break;
+  // Línea de tiempo del horario: manda la ÚLTIMA elección de la
+  // paciente o anotación de Inés, nunca el primer renglón de una
+  // lista de opciones (Nadia eligió lunes 21 6:40 tras ofrecerse
+  // viernes 18 primero y el estado se quedaba con el viernes).
+  const turns = [
+    ...history,
+    ...(userText ? [{ role: 'user' as const, content: userText }] : []),
+  ];
+  const slotHolder: { current: ParsedBookingSlot | null } = { current: null };
+  let lastChoiceIndex = -1;
+  let bookedIndex = -1;
+  turns.forEach((turn, index) => {
+    if (turn.role === 'user') {
+      const choice = parseNaturalSlotChoice(turn.content, todayLocal);
+      if (choice) {
+        slotHolder.current = choice;
+        lastChoiceIndex = index;
+      }
+      return;
     }
-  }
+    const annotated = parseAssistantAnnotatedSlot(turn.content, todayLocal);
+    if (annotated) slotHolder.current = annotated;
+    if (
+      /\b(cita quedo reservada|cita quedo agendada|su cita quedo|cita cancelada)\b/.test(
+        normalizeForGuardrail(turn.content),
+      )
+    ) {
+      bookedIndex = index;
+    }
+  });
+  const choiceAfterBooking = lastChoiceIndex > bookedIndex;
+  const active =
+    choiceAfterBooking ||
+    (bookedIndex === -1 &&
+      (lastIsBookingPrompt ||
+        (dataPrompt && (anyCollected || userDataAnswer))));
+
+  let slotLabel: string | null = slotHolder.current?.label ?? null;
+  let slotDate: string | null = slotHolder.current?.date ?? null;
+  let slotTime: string | null = slotHolder.current?.time ?? null;
   if (!slotLabel) {
     // «Hoy a las 8» tras ofrecer hoy 6:40/8:00: el slot elegido no
     // siempre trae «miércoles 16 de diciembre a las 8:00» junto; sin
@@ -1392,6 +1695,9 @@ export function bookingFlowState(
     }
     if (chosenTodayTime) {
       slotLabel = `${dateLabelEs(todayLocal)} a las ${chosenTodayTime}`;
+      slotDate = todayLocal;
+      const [rawHour, rawMinute] = chosenTodayTime.replace(/\s*p\.m\.$/, '').split(':').map(Number);
+      slotTime = `${String(rawHour + 12).padStart(2, '0')}:${String(rawMinute).padStart(2, '0')}`;
     }
   }
   const privacyAsked = /aviso de privacidad/.test(normalizedAssistants);
@@ -1402,7 +1708,7 @@ export function bookingFlowState(
         normalizeForGuardrail(t),
       ),
     );
-  return { active, slotLabel, privacyConfirmed, has };
+  return { active, slotLabel, slotDate, slotTime, privacyConfirmed, has };
 }
 
 /**
@@ -1419,7 +1725,7 @@ export function bookingContinuationFallback(
   todayLocal?: string,
 ): string | null {
   const state = bookingFlowState(history, userText, collected, todayLocal);
-  if (isPrivacyNoticeQuestion(userText)) {
+  if (isPrivacyNoticeQuestion(userText, history)) {
     return privacyNoticeExplanationReply(state.slotLabel);
   }
   if (!state.active) return null;
@@ -1496,6 +1802,56 @@ export function bookingContinuationFallback(
 }
 
 /**
+ * Respuesta determinista a una elección natural de horario: anota
+ * el horario elegido y pide SOLO el siguiente dato faltante, sin
+ * depender del modelo ni pedir que repita (Nadia 2026-12-16). Si
+ * ya tiene todos los datos, sigue privacidad/confirmación; con hold
+ * vivo lo dice sin prometer folio.
+ */
+export function naturalSlotChoiceReply(
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+  userText = '',
+  collected?: BookingCollectedState | null,
+  todayLocal?: string,
+  held = false,
+): string | null {
+  const choice = parseNaturalSlotChoice(
+    userText,
+    todayLocal ?? localDateOf(new Date(), 'America/Mexico_City'),
+  );
+  if (!choice) return null;
+  const state = bookingFlowState(history, userText, collected, todayLocal);
+  if (!state.active || state.slotDate !== choice.date || state.slotTime !== choice.time) {
+    return null;
+  }
+  const allData =
+    state.has.nombre &&
+    state.has.telefono &&
+    state.has.correo &&
+    state.has.cobertura &&
+    state.has.visita;
+  // Con datos completos y privacidad ya aceptada no se frena aquí:
+  // el modelo/herramienta reserva de inmediato con el hold vivo.
+  if (allData && state.privacyConfirmed) return null;
+  if (held && allData && !state.privacyConfirmed) {
+    return `Perfecto 😊 Le anoto el ${choice.label}; su horario sigue apartado mientras me confirma. ¿Acepta el aviso de privacidad para apartarla?`;
+  }
+  const continuation = bookingContinuationFallback(
+    history,
+    userText,
+    collected,
+    todayLocal,
+  );
+  if (!continuation) return null;
+  if (continuation.startsWith('Gracias 🙏 Seguimos con el ')) {
+    return continuation
+      .replace('Gracias 🙏 Seguimos con el ', 'Perfecto 😊 Le anoto el ')
+      .replace(/\bp\.m\.\./g, 'p.m.');
+  }
+  return continuation;
+}
+
+/**
  * Fallback con contexto para webhook/runAssistant: si el flujo de
  * agendar está activo continúa el flujo; si no, oferta principal.
  */
@@ -1510,6 +1866,19 @@ export async function contextualFallbackMessage(
   const collected = await collectedWithKnownPatient(env, ctx, userText).catch(
     () => null,
   );
+  // Hold antes de pedir privacidad/confirmación también en fallback
+  // (IA apagada/sin clave): preguntar no debe costar el horario.
+  const holdOutcome = await ensureMessengerAppointmentHold(
+    env,
+    ctx,
+    bookingFlowState(history, userText, collected, localDateOf(new Date(), tenantTimezone(env))),
+    collected,
+  );
+  if (holdOutcome.status === 'taken') {
+    return isPrivacyNoticeQuestion(userText, history)
+      ? `${privacyNoticeExplanationReply(null, false, false)}\n${holdOutcome.reply}`
+      : holdOutcome.reply;
+  }
   if (isRedMedicaDefinitionQuestion(userText, history)) {
     return (
       await deterministicRedMedicaReply(env, ctx, userText, history, collected)
@@ -1517,7 +1886,7 @@ export async function contextualFallbackMessage(
   }
   const continuation = bookingContinuationFallback(history, userText, collected, localDateOf(new Date(), tenantTimezone(env)));
   if (continuation) return continuation;
-  if (isPrivacyNoticeQuestion(userText)) return privacyNoticeExplanationReply();
+  if (isPrivacyNoticeQuestion(userText, history)) return privacyNoticeExplanationReply();
   const info = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
   if (info) return info;
   if (history.some((h) => h.role === 'assistant')) {
@@ -2696,7 +3065,15 @@ export function validateAssistantReply(
     if (
       words.length >= 3 &&
       !isAllowedStaffName(m[0]) &&
-      !words.some((w) => NAME_DOMAIN_WORDS.has(w)) &&
+      // Nombre de pila que es mes («Abril López García») sí es dato
+      // sensible en la salida; el mes solo se tolera en primera
+      // posición, así «Abril Mayo Junio» o una fecha en Title Case
+      // con otra palabra de dominio no se marca como nombre.
+      !words.some(
+        (w, i) =>
+          NAME_DOMAIN_WORDS.has(w) &&
+          !(i === 0 && MONTH_NAME_WORDS.has(w)),
+      ) &&
       !corpus.includes(words.join(' '))
     ) {
       reasons.add('datos_sensibles_en_salida');
@@ -2930,6 +3307,11 @@ async function toolGetAvailableSlots(
   const clinicId =
     str(args.clinicId) ?? service.clinic_id ?? (await firstClinicId(env, ctx.tenantId));
   if (!clinicId) return { error: 'No hay clínica activa configurada.' };
+  // Hold vencido ajeno no esconde horarios reales aunque el cron de
+  // 5 min aún no lo haya liberado.
+  await releaseExpiredAppointmentHolds(env.DB, { tenantId: ctx.tenantId }).catch(
+    () => 0,
+  );
   const timeZone = tenantTimezone(env);
   const availability = await getAvailability(env.DB, {
     tenantId: ctx.tenantId,
@@ -2990,7 +3372,9 @@ async function findOwnAppointment(
   const appt = await env.DB.prepare(
     `SELECT a.*, p.messenger_psid, p.full_name AS patient_name, p.email AS patient_email
        FROM appointments a JOIN patients p ON p.id = a.patient_id
-      WHERE a.tenant_id = ? AND upper(a.code) = ?`,
+      WHERE a.tenant_id = ? AND upper(a.code) = ?
+        AND NOT (a.status = 'pending'
+                 AND a.internal_notes LIKE '${APPOINTMENT_HOLD_MARKER_PREFIX}%')`,
   )
     .bind(ctx.tenantId, code.trim().toUpperCase())
     .first<Record<string, unknown>>()
@@ -3029,6 +3413,8 @@ async function findOwnUpcomingAppointments(
        FROM appointments a JOIN patients p ON p.id = a.patient_id
       WHERE a.tenant_id = ? AND p.messenger_psid = ?
         AND a.status NOT IN ('cancelled', 'completed', 'no_show')
+        AND NOT (a.status = 'pending'
+                 AND a.internal_notes LIKE '${APPOINTMENT_HOLD_MARKER_PREFIX}%')
         AND a.starts_at > ?
       ORDER BY a.starts_at ASC
       LIMIT 5`,
@@ -3654,6 +4040,11 @@ export function extractEmailFromText(text: string): string | null {
 }
 
 const NAME_PARTICLES = new Set(['de', 'del', 'la', 'las', 'los', 'y']);
+// OJO: los meses NO van en NAME_BANNED a propósito. «Abril»/«Mayo»
+// son nombre de pila válido dado al agendar («Abril López García»,
+// «me llamo Abril …»); las fechas reales («16 de abril», «abril 16»,
+// «en abril») ya quedan fuera por dígitos/estructura, no por la
+// palabra mes. La regresión vive en tests/nombre-mes-ines.test.ts.
 const NAME_BANNED = new Set([
   'hola', 'buenas', 'buenos', 'dias', 'tardes', 'noches', 'gracias',
   'quiero', 'quisiera', 'agendar', 'agenda', 'cita', 'chequeo',
@@ -4278,6 +4669,402 @@ async function collectedWithKnownPatient(
   };
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Hold temporal del horario (caso Abril 2026-12-16)                   */
+/*                                                                     */
+/* En cuanto la paciente eligió horario y ya dio TODOS sus datos       */
+/* (nombre, teléfono, correo obligatorio, RED MEDICA/particular y      */
+/* recurrente/primera vez), el horario se aparta en servidor ANTES de  */
+/* pedirle el aviso de privacidad / la confirmación. Así, preguntar   */
+/* «¿cuál es el aviso de privacidad?» o tardar en confirmar ya no le   */
+/* cuesta el lugar. El hold no confirma nada: sin folio, sin jobs,     */
+/* sin Google y sin consentimiento hasta que ella acepta y             */
+/* request_appointment lo convierte atómicamente a reserved. Si al     */
+/* apartar el horario ya lo tomó otra persona, se le avisa en ese      */
+/* momento con alternativas reales, sin pedirle privacidad para un    */
+/* horario muerto y sin hacerla repetir sus datos.                     */
+/* ------------------------------------------------------------------ */
+
+export type MessengerHoldOutcome =
+  | { status: 'held'; expiresAt: string }
+  | { status: 'taken'; reply: string }
+  | { status: 'skip' };
+
+async function deterministicSlotTakenReply(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  slotDate: string,
+  slotLabel: string | null,
+): Promise<string> {
+  // Alternativas reales desde el mismo día elegido; si ese día ya no
+  // tiene lugares, el siguiente día con disponibilidad real.
+  for (let offset = 0; offset < 14; offset += 1) {
+    const date = addDaysIso(slotDate, offset);
+    const result = (await toolGetAvailableSlots(env, ctx, { date }).catch(
+      () => null,
+    )) as { slots?: { localTime?: string }[] } | null;
+    const times = [
+      ...new Set(
+        (result?.slots ?? [])
+          .map((slot) => slot.localTime)
+          .filter((time): time is string => Boolean(time)),
+      ),
+    ].slice(0, 6);
+    if (!times.length) continue;
+    return [
+      `Disculpe 🙏 El horario${slotLabel ? ` del ${slotLabel}` : ''} acaba de ocuparse y ya no se lo puedo apartar.`,
+      `El ${dateLabelEs(date)} tengo estos horarios reales:`,
+      times.map((time) => `• ${time}`).join('\n'),
+      'Ya tengo sus datos, no necesita repetirlos. ¿Cuál le acomoda?',
+    ].join('\n');
+  }
+  return 'Disculpe 🙏 Ese horario acaba de ocuparse. Ya tengo sus datos, no necesita repetirlos. ¿Qué otro día le acomoda para su chequeo?';
+}
+
+/**
+ * Aparta/renueva el hold si el flujo ya tiene horario + datos
+ * completos. Nunca lanza: cualquier duda (identidad, servicio, DB)
+ * devuelve 'skip' y el flujo de siempre sigue; solo un slot_taken
+ * confirmado produce respuesta determinista con alternativas.
+ */
+export async function ensureMessengerAppointmentHold(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  flow: BookingFlowState,
+  collected: BookingCollectedState | null,
+): Promise<MessengerHoldOutcome> {
+  try {
+    if (!flow.active || !flow.slotDate || !flow.slotTime || !collected) {
+      return { status: 'skip' };
+    }
+    const fullName = collected.fullName ?? null;
+    const patientPhone = collected.phone ?? null;
+    const patientEmail = collected.email ?? null;
+    const coverage = collected.coverage ?? null;
+    const visitType = collected.visitType ?? null;
+    if (!fullName || !patientPhone || !patientEmail || !coverage || !visitType) {
+      return { status: 'skip' };
+    }
+    const timeZone = tenantTimezone(env);
+    const startAt = zonedTimeToUtc(flow.slotDate, flow.slotTime, timeZone).toISOString();
+    if (new Date(startAt).getTime() <= Date.now()) return { status: 'skip' };
+
+    // Identidad: mismas guardas que request_appointment. Si los datos
+    // parecen de otra persona no se aparta nada a su nombre.
+    const knownPatient = ctx.psid
+      ? await env.DB.prepare(
+          `SELECT id, full_name, phone, email, preferred_channel FROM patients
+            WHERE tenant_id = ? AND messenger_psid = ?`,
+        )
+          .bind(ctx.tenantId, ctx.psid)
+          .first<{
+            id: string;
+            full_name: string | null;
+            phone: string | null;
+            email: string | null;
+            preferred_channel: string;
+          }>()
+          .catch(() => null)
+      : null;
+    const chatContact = await contactFromConversation(env, ctx);
+    if (
+      knownPatient?.full_name &&
+      chatContact.fullName &&
+      !samePersonName(knownPatient.full_name, chatContact.fullName) &&
+      !chatContact.fullNameCorrection
+    ) {
+      return { status: 'skip' };
+    }
+    type PatientOwner = {
+      id: string;
+      full_name: string | null;
+      messenger_psid: string | null;
+    };
+    const ownerByEmail = await env.DB.prepare(
+      `SELECT id, full_name, messenger_psid FROM patients
+        WHERE tenant_id = ? AND lower(email) = ?`,
+    )
+      .bind(ctx.tenantId, patientEmail)
+      .first<PatientOwner>()
+      .catch(() => null);
+    const ownerByPhone = await env.DB.prepare(
+      `SELECT id, full_name, messenger_psid FROM patients
+        WHERE tenant_id = ? AND phone IN (?, ?, ?)`,
+    )
+      .bind(
+        ctx.tenantId,
+        patientPhone,
+        patientPhone.startsWith('+')
+          ? patientPhone
+          : `52${patientPhone.replace(/\D/g, '').slice(-10)}`,
+        patientPhone.startsWith('+')
+          ? patientPhone
+          : `+52${patientPhone.replace(/\D/g, '').slice(-10)}`,
+      )
+      .first<PatientOwner>()
+      .catch(() => null);
+    if (ownerByEmail && ownerByPhone && ownerByEmail.id !== ownerByPhone.id) {
+      return { status: 'skip' };
+    }
+    const contactOwner = ownerByEmail ?? ownerByPhone;
+    if (contactOwner) {
+      if (knownPatient && contactOwner.id !== knownPatient.id) {
+        return { status: 'skip' };
+      }
+      if (
+        contactOwner.messenger_psid &&
+        ctx.psid &&
+        contactOwner.messenger_psid !== ctx.psid
+      ) {
+        return { status: 'skip' };
+      }
+      if (
+        contactOwner.full_name &&
+        !samePersonName(contactOwner.full_name, fullName) &&
+        !chatContact.fullNameCorrection
+      ) {
+        return { status: 'skip' };
+      }
+    }
+
+    const now = new Date();
+    await releaseExpiredAppointmentHolds(env.DB, {
+      tenantId: ctx.tenantId,
+      now,
+    }).catch(() => 0);
+
+    // ¿Ya tiene un hold vivo? Mismo horario = renovar (preguntar no
+    // pierde el lugar). Otro horario = liberarlo y apartar el nuevo.
+    const ownHoldRow = await env.DB.prepare(
+      `SELECT a.id, a.tenant_id, a.clinic_id, a.doctor_id, a.service_id,
+              a.patient_id, a.starts_at, a.ends_at, a.internal_notes, a.created_at
+         FROM appointments a JOIN patients p ON p.id = a.patient_id
+        WHERE a.tenant_id = ? AND (a.status = 'pending' AND a.internal_notes LIKE '${APPOINTMENT_HOLD_MARKER_PREFIX}%')
+          AND a.starts_at > ?
+          AND ((? IS NOT NULL AND p.messenger_psid = ?)
+               OR lower(p.email) = ? OR p.phone = ?)
+        ORDER BY a.created_at DESC LIMIT 1`,
+    )
+      .bind(
+        ctx.tenantId,
+        now.toISOString(),
+        ctx.psid ?? null,
+        ctx.psid ?? null,
+        patientEmail,
+        patientPhone,
+      )
+      .first<{
+        id: string;
+        tenant_id: string;
+        clinic_id: string;
+        doctor_id: string;
+        service_id: string;
+        patient_id: string;
+        starts_at: string;
+        ends_at: string;
+        internal_notes: string | null;
+        created_at: string;
+      }>()
+      .catch(() => null);
+    if (ownHoldRow) {
+      const expiresAt = appointmentHoldExpiresAt(ownHoldRow.internal_notes);
+      if (expiresAt && new Date(expiresAt).getTime() > now.getTime()) {
+        if (ownHoldRow.starts_at === startAt) {
+          const renewed = await renewAppointmentHold(
+            env.DB,
+            {
+              id: ownHoldRow.id,
+              tenantId: ownHoldRow.tenant_id,
+              clinicId: ownHoldRow.clinic_id,
+              doctorId: ownHoldRow.doctor_id,
+              serviceId: ownHoldRow.service_id,
+              patientId: ownHoldRow.patient_id,
+              startAt: ownHoldRow.starts_at,
+              endAt: ownHoldRow.ends_at,
+              expiresAt,
+              createdAt: ownHoldRow.created_at,
+            },
+            now,
+          );
+          if (renewed) return { status: 'held', expiresAt: renewed.expiresAt };
+          // Llegó al tope duro: se libera y se re-aparta solo si el
+          // horario sigue libre de verdad (abajo).
+          await releaseAppointmentHold(env.DB, ctx.tenantId, ownHoldRow.id, now);
+        } else {
+          await releaseAppointmentHold(env.DB, ctx.tenantId, ownHoldRow.id, now);
+        }
+      }
+    }
+
+    // Ya confirmó (reserved/confirmed en ese horario): no apartar de
+    // nuevo ni decirle que «se ocupó» su propio lugar al agradecer.
+    const ownBooked = await env.DB.prepare(
+      `SELECT a.id FROM appointments a JOIN patients p ON p.id = a.patient_id
+        WHERE a.tenant_id = ? AND a.starts_at = ?
+          AND a.status IN ('reserved', 'confirmed', 'waiting', 'in_consultation')
+          AND ((? IS NOT NULL AND p.messenger_psid = ?)
+               OR lower(p.email) = ? OR p.phone = ?)
+        LIMIT 1`,
+    )
+      .bind(
+        ctx.tenantId, startAt,
+        ctx.psid ?? null, ctx.psid ?? null,
+        patientEmail, patientPhone,
+      )
+      .first<{ id: string }>()
+      .catch(() => null);
+    if (ownBooked) return { status: 'skip' };
+
+    const service = await getService(env, ctx.tenantId);
+    if (!service) return { status: 'skip' };
+    const clinicId = service.clinic_id ?? (await firstClinicId(env, ctx.tenantId));
+    if (!clinicId) return { status: 'skip' };
+    // Doctora: la del servicio o la que tenga ese inicio libre real.
+    const availability = await getAvailability(env.DB, {
+      tenantId: ctx.tenantId,
+      clinicId,
+      doctorId: service.doctor_id ?? undefined,
+      date: flow.slotDate,
+      durationMinutes: service.duration_minutes,
+      bufferMinutes: service.buffer_after_minutes,
+      bufferBeforeMinutes: service.buffer_before_minutes,
+      timeZone,
+      env,
+    }).catch(() => []);
+    const match = availability.find((d) =>
+      d.slots.some((s) => new Date(s.startAt).toISOString() === startAt),
+    );
+    if (!match) {
+      // No está libre: o lo tomó otra persona o ya no es ofertable.
+      // Se avisa con alternativas reales en vez de pedir privacidad.
+      return {
+        status: 'taken',
+        reply: await deterministicSlotTakenReply(
+          env, ctx, flow.slotDate, flow.slotLabel,
+        ),
+      };
+    }
+
+    // Ficha propia al día antes de apartar (mismo criterio que al
+    // confirmar): así el hold queda a nombre de SU ficha por PSID y
+    // no nace una paciente duplicada. Sin consentimiento todavía no
+    // hay folio, jobs ni confirmación de ningún tipo.
+    if (knownPatient) {
+      await updateKnownPatientFicha(env, ctx, knownPatient, chatContact, {
+        fullName,
+        patientPhone,
+        patientEmail,
+      });
+    }
+    const hold = await createAppointmentHold(
+      env.DB,
+      {
+        tenantSlug: ctx.tenantSlug,
+        serviceId: service.id,
+        clinicId,
+        doctorId: match.doctorId,
+        startAt,
+        patient: {
+          fullName,
+          phone: patientPhone,
+          email: patientEmail,
+        },
+        notes: `Reserva vía Messenger con asistente IA · Paciente: ${coverage} · ${visitType}`,
+      },
+      { env: env as never, now },
+    ).catch((err: unknown) => {
+      if (err instanceof BookingError && err.code === 'slot_taken') return null;
+      throw err;
+    });
+    if (!hold) {
+      return {
+        status: 'taken',
+        reply: await deterministicSlotTakenReply(
+          env, ctx, flow.slotDate, flow.slotLabel,
+        ),
+      };
+    }
+    // Vincula el PSID a la ficha del hold (identidad ya verificada):
+    // así la conversión y la renovación la reconocen como suya.
+    if (ctx.psid) {
+      await env.DB.prepare(
+        `UPDATE patients SET messenger_psid = ?, updated_at = ?
+          WHERE id = ? AND tenant_id = ?
+            AND (messenger_psid IS NULL OR messenger_psid = ?)`,
+      )
+        .bind(ctx.psid, nowIso(), hold.patientId, ctx.tenantId, ctx.psid)
+        .run()
+        .catch(() => undefined);
+    }
+    return { status: 'held', expiresAt: hold.expiresAt };
+  } catch {
+    return { status: 'skip' };
+  }
+}
+
+/**
+ * Datos nuevos en SU ficha (por PSID), sin pisar otra ficha: nombre
+ * solo si es la misma persona o corrección explícita; teléfono/correo
+ * solo si ninguna otra ficha los posee. Lo usan el hold y la
+ * confirmación, con el mismo criterio.
+ */
+async function updateKnownPatientFicha(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  knownPatient: { id: string; full_name: string | null; email: string | null },
+  chatContact: { fullNameCorrection: boolean },
+  data: { fullName: string; patientPhone: string; patientEmail: string | null },
+): Promise<void> {
+  if (
+    !knownPatient.full_name ||
+    chatContact.fullNameCorrection ||
+    samePersonName(knownPatient.full_name, data.fullName)
+  ) {
+    await env.DB.prepare(
+      `UPDATE patients SET full_name = ?, updated_at = ?
+        WHERE id = ? AND tenant_id = ?`,
+    )
+      .bind(data.fullName, nowIso(), knownPatient.id, ctx.tenantId)
+      .run()
+      .catch(() => undefined);
+  }
+  await env.DB.prepare(
+    `UPDATE patients SET phone = ?, updated_at = ?
+      WHERE id = ? AND tenant_id = ?
+        AND NOT EXISTS (
+          SELECT 1 FROM patients
+           WHERE tenant_id = ? AND phone = ? AND id <> ?
+        )`,
+  )
+    .bind(
+      data.patientPhone, nowIso(), knownPatient.id, ctx.tenantId,
+      ctx.tenantId, data.patientPhone, knownPatient.id,
+    )
+    .run()
+    .catch(() => undefined);
+  if (
+    data.patientEmail &&
+    validatePatientEmail(knownPatient.email) !== data.patientEmail
+  ) {
+    await env.DB.prepare(
+      `UPDATE patients
+          SET email = ?, preferred_channel = 'both', updated_at = ?
+        WHERE id = ? AND tenant_id = ?
+          AND NOT EXISTS (
+            SELECT 1 FROM patients
+             WHERE tenant_id = ? AND email = ? AND id <> ?
+          )`,
+    )
+      .bind(
+        data.patientEmail, nowIso(), knownPatient.id, ctx.tenantId,
+        ctx.tenantId, data.patientEmail, knownPatient.id,
+      )
+      .run()
+      .catch(() => undefined);
+  }
+}
+
 export async function executeTool(
   env: IntegrationEnv,
   ctx: ToolContext,
@@ -4723,7 +5510,7 @@ async function executeToolInternal(
           const normalizedStartAt = new Date(startAt).toISOString();
           const existingOwn = await env.DB.prepare(
             `SELECT a.id, a.code, a.service_id, a.clinic_id, a.doctor_id,
-                    a.starts_at, a.ends_at, a.status
+                    a.starts_at, a.ends_at, a.status, a.internal_notes
                FROM appointments a JOIN patients p ON p.id = a.patient_id
               WHERE a.tenant_id = ? AND a.starts_at = ?
                 AND a.status NOT IN ('cancelled', 'completed', 'no_show')
@@ -4741,7 +5528,24 @@ async function executeToolInternal(
             )
             .first<Record<string, unknown>>()
             .catch(() => null);
-          if (existingOwn) {
+          // Su hold temporal en este horario NO es una cita ya
+          // registrada: es el apartado que ahora se convierte (folio
+          // recién al confirmar). Un hold suyo en otro horario/combo
+          // se libera para no bloquear dos lugares.
+          let ownHoldId: string | null = null;
+          if (existingOwn && isAppointmentHold(existingOwn)) {
+            if (
+              String(existingOwn.service_id) === serviceId &&
+              String(existingOwn.clinic_id) === clinicId &&
+              String(existingOwn.doctor_id) === doctorId
+            ) {
+              ownHoldId = String(existingOwn.id);
+            } else {
+              await releaseAppointmentHold(
+                env.DB, ctx.tenantId, String(existingOwn.id),
+              );
+            }
+          } else if (existingOwn) {
             if (
               String(existingOwn.service_id) === serviceId &&
               String(existingOwn.clinic_id) === clinicId &&
@@ -4817,67 +5621,57 @@ async function executeToolInternal(
           // ninguna otra ficha posee correo/teléfono: así
           // createAppointment resuelve a la misma paciente.
           if (knownPatient) {
-            if (
-              !knownPatient.full_name ||
-              chatContact.fullNameCorrection ||
-              samePersonName(knownPatient.full_name, fullName)
-            ) {
-              await env.DB.prepare(
-                `UPDATE patients
-                    SET full_name = ?, updated_at = ?
-                  WHERE id = ? AND tenant_id = ?`,
-              )
-                .bind(fullName, nowIso(), knownPatient.id, ctx.tenantId)
-                .run()
-                .catch(() => undefined);
-            }
-            await env.DB.prepare(
-              `UPDATE patients
-                  SET phone = ?, updated_at = ?
-                WHERE id = ? AND tenant_id = ?
-                  AND NOT EXISTS (
-                    SELECT 1 FROM patients
-                     WHERE tenant_id = ? AND phone = ? AND id <> ?
-                  )`,
-            )
-              .bind(
-                patientPhone,
-                nowIso(),
-                knownPatient.id,
-                ctx.tenantId,
-                ctx.tenantId,
-                patientPhone,
-                knownPatient.id,
-              )
-              .run()
-              .catch(() => undefined);
-            if (
-              patientEmail &&
-              validatePatientEmail(knownPatient.email) !== patientEmail
-            ) {
-              await env.DB.prepare(
-                `UPDATE patients
-                    SET email = ?, preferred_channel = 'both', updated_at = ?
-                  WHERE id = ? AND tenant_id = ?
-                    AND NOT EXISTS (
-                      SELECT 1 FROM patients
-                       WHERE tenant_id = ? AND email = ? AND id <> ?
-                    )`,
-              )
-                .bind(
-                  patientEmail,
-                  nowIso(),
-                  knownPatient.id,
-                  ctx.tenantId,
-                  ctx.tenantId,
-                  patientEmail,
-                  knownPatient.id,
-                )
-                .run()
-                .catch(() => undefined);
-            }
+            await updateKnownPatientFicha(env, ctx, knownPatient, chatContact, {
+              fullName,
+              patientPhone,
+              patientEmail,
+            });
           }
-          const created = await createAppointment(
+          // Holds suyos en OTRO horario: se liberan al confirmar este.
+          const otherHolds = await env.DB.prepare(
+            `SELECT a.id FROM appointments a JOIN patients p ON p.id = a.patient_id
+              WHERE a.tenant_id = ?
+                AND a.status = 'pending'
+                AND a.internal_notes LIKE '${APPOINTMENT_HOLD_MARKER_PREFIX}%'
+                AND (? IS NULL OR a.id <> ?)
+                AND ((? IS NOT NULL AND p.messenger_psid = ?)
+                     OR lower(p.email) = ? OR p.phone = ?)
+              LIMIT 5`,
+          )
+            .bind(
+              ctx.tenantId,
+              ownHoldId, ownHoldId,
+              ctx.psid ?? null, ctx.psid ?? null,
+              patientEmail, patientPhone,
+            )
+            .all<{ id: string }>()
+            .catch(() => ({ results: [] as { id: string }[] }));
+          for (const other of otherHolds.results ?? []) {
+            await releaseAppointmentHold(env.DB, ctx.tenantId, other.id);
+          }
+          // Con hold vivo: conversión atómica pending->reserved (folio,
+          // consents, jobs y Google nacen aquí, una sola vez). Si venció
+          // justo antes de confirmar, convert devuelve null y se intenta
+          // la reserva normal contra disponibilidad real.
+          const bookingOpts: BookingOptions = {
+            env: env as never,
+            notificationJobFilter: (job) =>
+              automationAllowsNotification(automations, job.kind, job.channel),
+          };
+          const converted = ownHoldId
+            ? await convertAppointmentHold(
+                env.DB,
+                {
+                  tenantSlug: ctx.tenantSlug,
+                  holdId: ownHoldId,
+                  notifyChannel: patientEmail ? 'both' : 'messenger',
+                  consent: true,
+                  notes: `Reserva vía Messenger con asistente IA · Paciente: ${coverage} · ${visitType}`,
+                },
+                bookingOpts,
+              )
+            : null;
+          const created = converted ?? (await createAppointment(
             env.DB,
             {
               tenantSlug: ctx.tenantSlug,
@@ -4901,12 +5695,8 @@ async function executeToolInternal(
             // snapshot de automations va como filtro pre-batch: el aviso
             // apagado/fuera de canal ni nace 'pending' (el cron no puede
             // reclamarlo entre commit y despacho).
-            {
-              env: env as never,
-              notificationJobFilter: (job) =>
-                automationAllowsNotification(automations, job.kind, job.channel),
-            },
-          );
+            bookingOpts,
+          ));
           if (created.replayed) {
             // Replay idempotente: misma cita, sin duplicar avisos ni
             // adjuntar un enlace de gestión vacío (el token no se
@@ -5111,9 +5901,11 @@ async function executeToolInternal(
           return {
             created: false,
             error:
-              err instanceof BookingError
-                ? err.message
-                : 'No se pudo reservar en este momento.',
+              err instanceof BookingError && err.code === 'slot_taken'
+                ? 'Ese horario acaba de ocuparse. Discúlpate breve, consulta get_available_slots y ofrécele horarios reales alternativos; ya tienes sus datos, no se los vuelvas a pedir ni le des folio.'
+                : err instanceof BookingError
+                  ? err.message
+                  : 'No se pudo reservar en este momento.',
             bookingUrl: bookingUrl(env, ctx.tenantSlug, { serviceId, clinicId, doctorId }),
           };
         }
@@ -6613,6 +7405,20 @@ export async function runAssistant(
         ctx,
         userText,
       ).catch(() => null);
+      const holdOutcome = await ensureMessengerAppointmentHold(
+        env,
+        ctx,
+        bookingFlowState(history, userText, collected, localDateOf(new Date(), tenantTimezone(env))),
+        collected,
+      );
+      if (holdOutcome.status === 'taken') {
+        return {
+          reply: holdOutcome.reply,
+          status: 'ok',
+          toolsUsed: ['get_available_slots'],
+          transferredToHuman: false,
+        };
+      }
       const continuation = bookingContinuationFallback(
         history,
         userText,
@@ -6683,11 +7489,32 @@ export async function runAssistant(
   const cancelNegation = isCancelNegation(normalizedUser);
   const wantsCancel = wantsCancelIntent(normalizedUser);
   const wantsReschedule = /\b(reagendar|reagenda|cambiar|mover)\b[^.!?\n]{0,30}\bcita\b|\bcita\b[^.!?\n]{0,30}\b(reagendar|reagenda|cambiar|mover)\b/.test(normalizedUser);
+  // Hold temporal ANTES de pedir privacidad/confirmación: con horario
+  // elegido + datos completos el lugar queda apartado en servidor, así
+  // preguntar por el aviso o tardar en confirmar no lo pierde (Abril
+  // 2026-12-16). Si ya lo tomó otra persona, alternativas reales ya.
+  const holdOutcome =
+    !wantsCancel && !wantsReschedule && !cancelNegation
+      ? await ensureMessengerAppointmentHold(env, ctx, flowState, collectedEarly)
+      : ({ status: 'skip' } as MessengerHoldOutcome);
+  if (holdOutcome.status === 'taken') {
+    return {
+      reply: isPrivacyNoticeQuestion(userText, history)
+        ? `${privacyNoticeExplanationReply(null, false, false)}\n${holdOutcome.reply}`
+        : holdOutcome.reply,
+      status: 'ok',
+      toolsUsed: ['get_available_slots'],
+      transferredToHuman: false,
+    };
+  }
   // Aviso de privacidad: explicación breve + liga + aceptación,
   // sin perder horario/datos ya recolectados ni depender del modelo.
-  if (isPrivacyNoticeQuestion(userText)) {
+  if (isPrivacyNoticeQuestion(userText, history)) {
     return {
-      reply: privacyNoticeExplanationReply(flowState.slotLabel),
+      reply: privacyNoticeExplanationReply(
+        flowState.slotLabel,
+        holdOutcome.status === 'held',
+      ),
       status: 'ok',
       toolsUsed: [],
       transferredToHuman: false,
@@ -6812,6 +7639,28 @@ export async function runAssistant(
       toolsUsed: [],
       transferredToHuman: false,
     };
+  }
+  // Elección natural de horario («Me gustaría la del lunes 21…»):
+  // determinista, sin modelo y sin pedir que repita. Va después de
+  // multi-info/requisitos/RED/admin para no tapar una pregunta
+  // compuesta, y antes de clave/demo/IA apagada porque no necesita
+  // DeepSeek. Cancelar/reagendar nunca entra aquí.
+  if (!wantsCancel && !wantsReschedule && !cancelNegation) {
+    const choiceReply = naturalSlotChoiceReply(
+      history,
+      userText,
+      collectedEarly,
+      localDateOf(new Date(), tenantTimezone(env)),
+      holdOutcome.status === 'held',
+    );
+    if (choiceReply) {
+      return {
+        reply: choiceReply,
+        status: 'ok',
+        toolsUsed: [],
+        transferredToHuman: false,
+      };
+    }
   }
   const apiKey = deepSeekApiKey(env);
   if (!apiKey) {
@@ -7014,7 +7863,12 @@ export async function runAssistant(
     `privacidad en la conversación, llama request_appointment DE ` +
     `INMEDIATO sin pedir ningún dato más ni reconfirmar datos. ` +
     `FLUJO ACTIVO: no reinicies con saludo, presentación, precio, ` +
-    `liga de reserva ni 911 salvo que lo pida o sea emergencia real.`
+    `liga de reserva ni 911 salvo que lo pida o sea emergencia real.` +
+    (holdOutcome.status === 'held'
+      ? ` HORARIO APARTADO TEMPORALMENTE en servidor mientras confirma: ` +
+        `no digas que ya quedó su cita ni des folio; solo falta que ` +
+        `acepte el aviso de privacidad y confirme para registrarla.`
+      : '')
     : 'SIN FLUJO ACTIVO DE AGENDAR: responde solo lo preguntado. Si agradece, se despide o solo pide información, cierra amable sin insistir en agendar y sin pedir nombre, teléfono, correo, RED MEDICA/particular ni recurrente/primera vez.';
   const messages: ChatMessage[] = [
     { role: 'system', content: systemPrompt(ctx, env, settings) },

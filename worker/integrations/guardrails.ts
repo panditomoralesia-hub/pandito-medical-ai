@@ -956,6 +956,36 @@ function hasNonNameWord(sequence: string, words: Set<string>): boolean {
     .some((w) => words.has(normalizeGuardrailText(w)));
 }
 
+/**
+ * Meses que también son nombre de pila («Abril López García», caso
+ * Abril 2026-12-16): en la secuencia capitalizada suelta el mes no
+ * invalida el nombre si el resto son palabras de nombre y hay al
+ * menos una que no sea mes; si no, los apellidos de una paciente
+ * llamada Abril salían sin redactar hacia DeepSeek. Puros meses
+ * («Abril Mayo Junio») u otra palabra genérica («Semana Santa
+ * Abril», «Chequeo Ginecológico Completo») siguen sin ser nombre, y
+ * las fechas con dígitos («16 de abril») no forman esta secuencia.
+ * Tras disparador («me llamo Abril …») ya se redactaba: la lista de
+ * disparador no trae meses.
+ */
+const MONTH_NAME_WORDS = new Set([
+  'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio',
+  'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+]);
+
+function capitalizedSequenceIsNonName(sequence: string): boolean {
+  const words = sequence
+    .split(/[\s-]+/)
+    .map((w) => normalizeGuardrailText(w))
+    .filter((w) => w && !NAME_PARTICLES.has(w));
+  return (
+    words.every((w) => MONTH_NAME_WORDS.has(w)) ||
+    words.some(
+      (w) => GENERIC_NON_NAME_WORDS.has(w) && !MONTH_NAME_WORDS.has(w),
+    )
+  );
+}
+
 function firstNameOnly(sequence: string): string {
   return `${sequence.split(/\s+/)[0]} [nombre redactado]`;
 }
@@ -976,7 +1006,7 @@ function redactFullNames(text: string): string {
         : `${trigger}${sep}${firstNameOnly(sequence)}`,
   );
   out = out.replace(CAPITALIZED_NAME_RE, (m) =>
-    hasNonNameWord(m, GENERIC_NON_NAME_WORDS) ? m : firstNameOnly(m),
+    capitalizedSequenceIsNonName(m) ? m : firstNameOnly(m),
   );
   return out;
 }

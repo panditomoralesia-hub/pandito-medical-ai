@@ -119,6 +119,7 @@ import {
   type ProcessSummary,
 } from './notifications';
 import { processZapierMessengerQueue } from '../routes/webhooks';
+import { releaseExpiredAppointmentHolds } from '../booking/appointments';
 import {
   hasContradictoryDemoSignals,
   isDemo,
@@ -399,6 +400,16 @@ export async function processNotificationJobs(
   // último a propósito: aunque tarde o truene, los recordatorios y el
   // sync ya terminaron y su resumen no cambia.
   let summary: ProcessSummary = { ...EMPTY_SUMMARY };
+  // Holds temporales vencidos: se liberan en cada tick para que un
+  // apartado sin confirmar nunca bloquee la agenda más de su TTL
+  // (15 min + este cron). Rama independiente, solo conteo en log.
+  await releaseExpiredAppointmentHolds(env.DB)
+    .then((n) => {
+      if (n) console.log('[cron] holds vencidos liberados:', n);
+    })
+    .catch((err) =>
+      console.error('[cron] liberar holds vencidos falló:', safeErrorName(err)),
+    );
   try {
     summary = await processDueNotificationJobs(env);
   } catch (err) {
