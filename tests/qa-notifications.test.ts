@@ -1243,7 +1243,9 @@ describe('QA enlace seguro / dedupe / demo cero envíos / plantilla cálida', ()
     expect(body.text).toContain('👩 Paciente: Ana Ficha');
     expect(body.text).toContain('📍 Dirección: Plaza Ejemplo 20');
     expect(body.text).toContain('🚫🩸 No venir menstruando');
-    expect(body.text.match(/https?:\/\//g)).toBeNull();
+    expect(body.text.match(/https?:\/\/[^\s]+/g)).toEqual([
+      'https://recepcionmedica.com/privacidad',
+    ]);
     expect(JSON.stringify(body)).not.toContain('/manage/');
     expect(JSON.stringify(body)).not.toContain('phishing.test');
     expect(JSON.stringify(body)).not.toContain('SECRETO');
@@ -1511,6 +1513,8 @@ describe('QA enlace seguro / dedupe / demo cero envíos / plantilla cálida', ()
         '🚫🧴 No lavado vaginal',
         '🚫💑 No relaciones sexuales 48 horas antes',
         '🚫💊 No crema ni óvulos vaginales',
+        '',
+        '🔒 Sus datos son privados. Aviso: https://recepcionmedica.com/privacidad',
         '',
         '💬 ¿Necesita cancelar o reagendar?',
         'Escríbanos por Messenger y le ayudamos 😊',

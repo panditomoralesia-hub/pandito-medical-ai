@@ -62,6 +62,8 @@ describe('buildAppointmentConfirmation', () => {
         '📩 Su confirmación y sus recordatorios le llegan a su correo.',
         '💬 Por Messenger solo podemos recordarle si nos escribió en las últimas 24 horas.',
         '',
+        '🔒 Sus datos son privados. Aviso: https://recepcionmedica.com/privacidad',
+        '',
         '💬 ¿Necesita cancelar o reagendar?',
         'Escríbanos por Messenger y le ayudamos 😊',
         '',
@@ -99,6 +101,10 @@ describe('buildAppointmentConfirmation', () => {
     expect(recordatorio).toContain(
       '🚫💑 No relaciones sexuales 48 horas antes',
     );
+    expect(reagendada).toContain(
+      '🔒 Sus datos son privados. Aviso: https://recepcionmedica.com/privacidad',
+    );
+    expect(recordatorio).not.toContain('recepcionmedica.com/privacidad');
     expect(hasInformalTu(reagendada)).toBe(false);
     expect(hasInformalTu(recordatorio)).toBe(false);
   });

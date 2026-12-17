@@ -75,6 +75,12 @@ export const STUDY_REQUIREMENTS_BLOCK = [
   ...STUDY_REQUIREMENTS_LINES,
 ].join('\n');
 
+/** Privacidad invisible/simple: la liga va en la confirmación, sin
+ * convertirla en un paso extra que trabe el agendado. */
+export const PRIVACY_NOTICE_URL = 'https://recepcionmedica.com/privacidad';
+export const PRIVACY_CONFIRMATION_LINE =
+  `🔒 Sus datos son privados. Aviso: ${PRIVACY_NOTICE_URL}`;
+
 /** Correo enmascarado para mostrar: `a***@dominio.mx`; inválido = ''. */
 export function maskEmail(email: unknown): string {
   if (typeof email !== 'string') return '';
@@ -187,6 +193,7 @@ export function buildAppointmentConfirmation(
       '',
     );
   }
+  if (!input.reminder) lines.push(PRIVACY_CONFIRMATION_LINE, '');
   lines.push(
     '💬 ¿Necesita cancelar o reagendar?',
     'Escríbanos por Messenger y le ayudamos 😊',
@@ -250,6 +257,8 @@ export const DEFAULT_TEMPLATES: Record<string, DefaultTemplate> = {
       '',
       STUDY_REQUIREMENTS_BLOCK,
       '',
+      PRIVACY_CONFIRMATION_LINE,
+      '',
       '💬 ¿Necesita cancelar o reagendar?',
       'Escríbanos por Messenger y le ayudamos 😊',
       '',
@@ -307,6 +316,8 @@ export const DEFAULT_TEMPLATES: Record<string, DefaultTemplate> = {
       '🎟️ Folio: {{code}}',
       '',
       STUDY_REQUIREMENTS_BLOCK,
+      '',
+      PRIVACY_CONFIRMATION_LINE,
       '',
       '💬 ¿Necesita cancelar o reagendar?',
       'Escríbanos por Messenger y le ayudamos 😊',

@@ -315,6 +315,67 @@ describe('hold temporal Inés (Abril 2026-12-16)', () => {
     )?.n).toBe(0);
   });
 
+  it('«Si» al visto bueno de privacidad reserva en servidor sin segunda confirmación ni modelo', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (String(url).includes('api.deepseek.com')) {
+        return new Response(JSON.stringify({
+          choices: [{ message: { role: 'assistant', content: '¿Acepta el aviso de privacidad?' } }],
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ id: 'ok' }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const db = new RealD1();
+    setupConversation(db);
+    const slot = futureSlot();
+    const env = makeEnv(db);
+    await runAssistant(env, ctx(), 'Es primera vez', historyFor(slot.label));
+    const callsBeforeAccept = fetchMock.mock.calls.filter(
+      ([url]) => String(url).includes('api.deepseek.com'),
+    ).length;
+    const history = [
+      ...historyFor(slot.label),
+      { role: 'user' as const, content: 'Es primera vez' },
+      {
+        role: 'assistant' as const,
+        content: `Gracias 😊 Solo falta confirmar el aviso de privacidad: ¿me da su visto bueno para apartar su cita del ${slot.label}?`,
+      },
+    ];
+    const accepted = await runAssistant(env, ctx(), 'Si', history);
+    expect(accepted.toolsUsed).toContain('request_appointment');
+    expect(accepted.reply).toContain('cita quedó reservada');
+    expect(accepted.reply).toMatch(/Folio: PM-[A-Z0-9]{6}/);
+    expect(accepted.reply).not.toContain('¿Me confirma que le agende');
+    // La aceptación no depende de DeepSeek.
+    expect(fetchMock.mock.calls.filter(
+      ([url]) => String(url).includes('api.deepseek.com'),
+    ).length).toBe(callsBeforeAccept);
+    const appt = db.one(
+      `SELECT id, code, status, consent_given FROM appointments
+        WHERE tenant_id='tenant-demo' AND starts_at=?`,
+      slot.startAt,
+    );
+    expect(appt?.status).toBe('reserved');
+    expect(appt?.consent_given).toBe(1);
+    const jobs = Number(db.one(
+      'SELECT COUNT(*) n FROM notification_jobs WHERE appointment_id=?', appt?.id,
+    )?.n);
+    expect(jobs).toBeGreaterThan(0);
+
+    // Repetir «Si» devuelve el mismo folio, sin duplicar cita/jobs.
+    const again = await runAssistant(env, ctx(), 'Si', history);
+    expect(again.reply).toContain(String(appt?.code));
+    expect(db.one(
+      `SELECT COUNT(*) n FROM appointments
+        WHERE tenant_id='tenant-demo' AND starts_at=?
+          AND status NOT IN ('cancelled','completed','no_show')`,
+      slot.startAt,
+    )?.n).toBe(1);
+    expect(Number(db.one(
+      'SELECT COUNT(*) n FROM notification_jobs WHERE appointment_id=?', appt?.id,
+    )?.n)).toBe(jobs);
+  });
+
   it('si el horario ya estaba ocupado al apartar, avisa alternativas sin pedir privacidad', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
     const db = new RealD1();
