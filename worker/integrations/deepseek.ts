@@ -123,6 +123,12 @@ import {
   type PlannedJob,
 } from '../booking/appointments';
 import {
+  applyBookingIntakeEvent,
+  loadBookingIntake,
+  saveBookingIntake,
+  type IntakePendingQuestion,
+} from './booking-intake';
+import {
   VACATION_CLOSURE_NOTICE,
   VACATION_RETURN_DATE,
   isVacationClosureDate,
@@ -1340,6 +1346,11 @@ export interface BookingCollectedState {
   email?: string | null;
   coverage?: string | null;
   visitType?: string | null;
+  /** Intake durable: horario/privacidad ya guardados en D1. */
+  slotDate?: string | null;
+  slotTime?: string | null;
+  slotLabel?: string | null;
+  privacyConfirmed?: boolean;
 }
 
 export interface BookingFlowState {
@@ -1794,15 +1805,27 @@ export function bookingFlowState(
     }
   });
   const choiceAfterBooking = lastChoiceIndex > bookedIndex;
+  const durableSlot = Boolean(
+    collected?.slotDate && collected?.slotTime && bookedIndex === -1,
+  );
   const active =
     choiceAfterBooking ||
     (bookedIndex === -1 &&
-      (lastIsBookingPrompt ||
+      (durableSlot ||
+        lastIsBookingPrompt ||
         (dataPrompt && (anyCollected || userDataAnswer))));
 
   let slotLabel: string | null = slotHolder.current?.label ?? null;
   let slotDate: string | null = slotHolder.current?.date ?? null;
   let slotTime: string | null = slotHolder.current?.time ?? null;
+  // Intake durable manda si el historial recortado ya no trae la
+  // elección: el horario guardado en D1 no se pierde ni se re-pregunta.
+  // Una elección nueva en el historial (arriba) sí lo sustituye.
+  if (!slotDate && collected?.slotDate && collected?.slotTime && bookedIndex === -1) {
+    slotDate = collected.slotDate;
+    slotTime = collected.slotTime;
+    slotLabel = collected.slotLabel ?? slotLabel;
+  }
   if (!slotLabel) {
     // «Hoy a las 8» tras ofrecer hoy 6:40/8:00: el slot elegido no
     // siempre trae «miércoles 16 de diciembre a las 8:00» junto; sin
@@ -1861,7 +1884,18 @@ export function bookingFlowState(
       privacyConfirmed = true;
     }
   });
-  return { active, slotLabel, slotDate, slotTime, privacyConfirmed, has };
+  return {
+    active,
+    slotLabel,
+    slotDate,
+    slotTime,
+    // Privacidad durable solo si no hubo elección de horario nueva
+    // después de aceptarla (cambiar horario exige confirmar de nuevo).
+    privacyConfirmed:
+      privacyConfirmed ||
+      Boolean(collected?.privacyConfirmed && lastChoiceIndex <= privacyAskedAt),
+    has,
+  };
 }
 
 /**
@@ -4374,8 +4408,25 @@ export function extractFullNameFromText(
   text: string,
   prompted = false,
 ): string | null {
-  // «¿Puedo ir reglando?» es preparación, nunca nombre de la paciente.
-  if (isStudyPreparationQuestion(text)) return null;
+  // Pregunta/preparación + datos en el mismo mensaje: el nombre puede
+  // venir antes o después de la pregunta («¿Cuánto cuesta? correo,
+  // teléfono, Ana María López García, particular» o «datos, ¿puedo ir
+  // reglando?»). Se revisan segmentos sin pregunta; la pregunta misma
+  // nunca es identidad.
+  if (/[?¿]/.test(text) || isStudyPreparationQuestion(text)) {
+    const segments = [
+      ...text.split(/\n|;|\?/),
+      text.split('¿')[0] ?? '',
+    ];
+    for (const segment of segments) {
+      const clean = segment.replace(/,\s*$/, '').trim();
+      if (!clean || /[?¿]/.test(clean) || clean === text.trim()) continue;
+      if (isStudyPreparationQuestion(clean)) continue;
+      const found = extractFullNameFromText(clean, prompted);
+      if (found) return found;
+    }
+    if (isStudyPreparationQuestion(text)) return null;
+  }
   // Una pregunta sin disparador explícito de nombre nunca es identidad
   // («¿Alguna recomendación?» se guardó como nombre falso 2026-12-15).
   // Pero el nombre puede venir en otro renglón/cláusula del mismo
@@ -4725,7 +4776,10 @@ export function extractCoverageFromText(text: string): string | null {
       /\b(vengo|voy|me manda|me mandan|referida|referido|cubierta|cubierto) (de|por|del|el|la)\b[^.!?\n]{0,35}\b(gobierno|institucion|imss|issste)\b/.test(t) ||
       /\b(tengo|compre|cuento con|pago|traigo) (un |una |mi )?seguro\b/.test(t) ||
       /\b(tengo|soy de|soy del|vengo del|vengo de|traigo) (el |la )?(imss|issste|iste|ims+|is+te)\b/.test(t) ||
-      /^(del|de la|por el|por la|el|la)?\s*(imss|issste|iste)\.?$/.test(t.trim()) ||
+      /^(del|de la|por el|por la|el|la)?\s*(imss|issste|iste)\b/.test(t.trim()) ||
+      (!/[?¿]/.test(text) &&
+        /\b(imss|issste|iste)\b/.test(t) &&
+        /\b(gracias|recurrente|primera ve[sz]|soy|tengo|vengo|del|por el)\b/.test(t)) ||
       /\bsoy de gobierno\b/.test(t) ||
       /\b(seguro medico|seguro de gastos medicos|por mi seguro|con mi seguro)\b/.test(t))
   ) {
@@ -4767,11 +4821,17 @@ export function extractCoverageFromAnswer(
     .replace(/\s+/g, ' ')
     .trim();
   if (
-    /^(no|no gracias|no soy|no es|ninguna|ninguno|no tengo seguro|sin seguro|no cuento con seguro|no vengo de gobierno|no es de gobierno|no me manda el gobierno)$/.test(
+    /^(no|nop|nel|no gracias|gracias no|no soy|no es|ninguna|ninguno|no tengo seguro|sin seguro|no cuento con seguro|no vengo de gobierno|no es de gobierno|no me manda el gobierno)(\s+(gracias|primera vez|recurrente|es mi primera vez|soy recurrente))?$/.test(
       t,
     )
   ) {
     return 'Particular';
+  }
+  if (/^(no tengo|sin|no cuento con) (seguro|imss|issste|iste)(\s+(gracias|primera vez|recurrente))?$/.test(t)) {
+    return 'Particular';
+  }
+  if (/^(seguro|gobierno|imss|issste|iste)(\s+(gracias|recurrente|primera vez))?$/.test(t)) {
+    return 'RED MEDICA';
   }
   return null;
 }
@@ -4798,7 +4858,8 @@ export function extractVisitTypeFromText(text: string): string | null {
     { value: 'Recurrente', re: /\b(recurrente|ya soy paciente|ya tengo expediente|ya me atiendo)\b/ },
     { value: 'Primera vez', re: /\b(primera ve[sz]|primer ve[sz]|primera ocasion|soy nueva|paciente nueva|nunca he (ido|venido|consultado)|no he ido antes|es mi primera|es la primera ve[sz]|primera con ella|primera aqui)\b/ },
   ]).filter((o) => !o.thirdParty);
-  const wentBefore = /\b(ya he (ido|venido|consultado)|ya fui)\b/.test(t);
+  const wentBefore =
+    /\b(ya he (ido|venido|consultado)|ya fui|ya e ido|ya vine|ya me atendi|soy paciente de ella|ya soy su paciente|ya la conozco)\b/.test(t);
   const otherDoctor = /\b(otra doctora|otro doctor)\b/.test(t);
   // Recurrente CON OTRA doctora no es recurrente aquí: null salvo que
   // afirme primera vez aquí/con ella o recurrente aquí/con la Dra.
@@ -4959,7 +5020,9 @@ async function collectedWithKnownPatient(
   ctx: ToolContext,
   userText = '',
   history: { role: 'user' | 'assistant'; content: string }[] = [],
-): Promise<Awaited<ReturnType<typeof contactFromConversation>>> {
+): Promise<
+  Awaited<ReturnType<typeof contactFromConversation>> & BookingCollectedState
+> {
   const chat = await contactFromConversation(env, ctx);
   let patient: {
     full_name: string | null;
@@ -4996,7 +5059,9 @@ async function collectedWithKnownPatient(
   } catch {
     patient = null;
   }
-  return {
+  const lastAssistantText =
+    [...history].reverse().find((h) => h.role === 'assistant')?.content ?? '';
+  const scanned = {
     ...chat,
     fullName:
       extractFullNameFromText(userText) ??
@@ -5011,14 +5076,99 @@ async function collectedWithKnownPatient(
       chat.email ??
       validatePatientEmail(patient?.email),
     coverage:
-      extractCoverageFromAnswer(
-        userText,
-        [...history].reverse().find((h) => h.role === 'assistant')
-          ?.content ?? '',
-      ) ?? chat.coverage,
+      extractCoverageFromAnswer(userText, lastAssistantText) ?? chat.coverage,
     visitType: extractVisitTypeFromText(userText) ?? chat.visitType,
     emailDeclined:
       chat.emailDeclined || extractEmailDeclinedFromText(userText),
+  };
+  // Intake durable (raíz): lo ya guardado en D1 manda sobre un
+  // escaneo que este turno no reconoció; lo escaneado/corrección
+  // explícita actualiza el intake y se persiste ANTES de responder.
+  // Sin conversación (llamadas directas) se comporta como antes.
+  if (!ctx.conversationId) return scanned;
+  const durable = await loadBookingIntake(
+    env,
+    ctx.tenantId,
+    ctx.conversationId,
+  );
+  const flow = bookingFlowState(
+    history,
+    userText,
+    {
+      ...scanned,
+      slotDate: durable.slotDate,
+      slotTime: durable.slotTime,
+      slotLabel: durable.slotLabel,
+      privacyConfirmed: Boolean(durable.privacyConfirmedAt),
+    },
+    localDateOf(new Date(), tenantTimezone(env)),
+  );
+  const bookedOrCancelled = history.some(
+    (h) =>
+      h.role === 'assistant' &&
+      /\b(cita quedo reservada|cita quedo agendada|su cita quedo|cita cancelada)\b/.test(
+        normalizeForGuardrail(h.content),
+      ),
+  );
+  const pendingQuestion: IntakePendingQuestion = !flow.slotDate
+    ? 'slot'
+    : !scanned.fullName && !durable.fullName
+      ? 'fullName'
+      : !scanned.phone && !durable.phone
+        ? 'phone'
+        : !scanned.email && !durable.email
+          ? 'email'
+          : !scanned.coverage && !durable.coverage
+            ? 'coverage'
+            : !scanned.visitType && !durable.visitType
+              ? 'visitType'
+              : !flow.privacyConfirmed
+                ? 'confirmation'
+                : null;
+  const intake = applyBookingIntakeEvent(durable, {
+    fullName: scanned.fullName,
+    phone: scanned.phone,
+    email: scanned.email,
+    coverage: scanned.coverage,
+    visitType: scanned.visitType,
+    slotDate: flow.slotDate,
+    slotTime: flow.slotTime,
+    slotLabel: flow.slotLabel,
+    privacyConfirmed: flow.privacyConfirmed,
+    pendingQuestion: flow.active ? pendingQuestion : durable.pendingQuestion,
+    phase:
+      bookedOrCancelled && !flow.active
+        ? 'booked'
+        : durable.phase === 'booked' || durable.phase === 'cancelled'
+          ? flow.active
+            ? 'collecting'
+            : durable.phase
+          : undefined,
+    corrections: {
+      fullName: scanned.fullNameCorrection,
+      phone: scanned.phoneCorrection,
+      email: scanned.emailCorrection,
+      // Cobertura/visita dichas de nuevo en este turno son la
+      // respuesta vigente de la paciente, no un tercero.
+      coverage: Boolean(
+        extractCoverageFromAnswer(userText, lastAssistantText),
+      ),
+      visitType: Boolean(extractVisitTypeFromText(userText)),
+    },
+    source: 'chat',
+  });
+  await saveBookingIntake(env, ctx.tenantId, ctx.conversationId, intake);
+  return {
+    ...scanned,
+    fullName: intake.fullName ?? scanned.fullName,
+    phone: intake.phone ?? scanned.phone,
+    email: intake.email ?? scanned.email,
+    coverage: intake.coverage ?? scanned.coverage,
+    visitType: intake.visitType ?? scanned.visitType,
+    slotDate: intake.slotDate,
+    slotTime: intake.slotTime,
+    slotLabel: intake.slotLabel,
+    privacyConfirmed: Boolean(intake.privacyConfirmedAt),
   };
 }
 
@@ -7812,13 +7962,13 @@ async function deterministicConsultaSolaReply(
 /** Gracias/despedida/solo info pura: cierre amable sin insistir. */
 export function isThanksOrFarewellOnly(text: string): boolean {
   const t = normalizeForGuardrail(text).replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
-  return /^(muchas gracias|gracias|ok gracias|gracias eso es todo|eso es todo|hasta luego|hasta luego gracias|adios|adios gracias|bye|solo queria informacion|solo quiero informacion|solo informacion|nada mas gracias|perfecto gracias|igualmente gracias|igualmente)$/.test(t);
+  return /^(muchas gracias|gracias|ok gracias|gracias eso es todo|eso es todo|hasta luego|hasta luego gracias|adios|adios gracias|bye|solo queria informacion|solo quiero informacion|solo informacion|nada mas gracias|perfecto gracias|igualmente gracias|igualmente|muchas gracias buen dia|gracias buen dia|hola gracias|buenas|buenas gracias|gracias buenas tardes|muchas gracias buenas tardes)$/.test(t);
 }
 
 /** Saludo/cierre cortés suelto («Buen día»): en pleno flujo no cierra. */
 export function isPoliteGreetingOnly(text: string): boolean {
   const t = normalizeForGuardrail(text).replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
-  return /^(buen dia|buenos dias|buena tarde|buenas tardes|buena noche|buenas noches|hola|hola buen dia|hola buenos dias)$/.test(t);
+  return /^(buen dia|buenos dias|buena tarde|buenas tardes|buena noche|buenas noches|hola|hola buen dia|hola buenos dias|buenas|hola buenas|buen dia gracias)$/.test(t);
 }
 
 /**
@@ -8655,7 +8805,6 @@ export async function runAssistant(
   // faltante o la confirmación final, sin repetir datos.
   if (
     flowState.active &&
-    flowState.slotLabel &&
     (isThanksOrFarewellOnly(userText) || isPoliteGreetingOnly(userText))
   ) {
     const continuation = bookingContinuationFallback(
