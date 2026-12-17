@@ -4,6 +4,10 @@ import dayGridPlugin from '@fullcalendar/daygrid';
 import timeGridPlugin from '@fullcalendar/timegrid';
 import listPlugin from '@fullcalendar/list';
 import interactionPlugin from '@fullcalendar/interaction';
+// Sin este plugin FullCalendar ignora timeZone="America/Mexico_City"
+// (solo conoce local/UTC) y pinta las citas en UTC: 19:20 México se
+// veía 1:20 a.m. y Día/Semana salían libres. Luxon le da la zona real.
+import luxonPlugin from '@fullcalendar/luxon3';
 import esLocale from '@fullcalendar/core/locales/es';
 import type { DateSelectArg, DatesSetArg, EventClickArg, EventInput } from '@fullcalendar/core';
 import { Ban, CalendarPlus, CheckCircle2, Clock3, PhoneCall, RefreshCw, RotateCcw, XCircle } from 'lucide-react';
@@ -1465,7 +1469,7 @@ export default function Agenda({ toast }: { toast: Toast }) {
       <div className="a-surface relative min-w-0 rounded-2xl p-2 sm:rounded-3xl sm:p-5 [&_.fc-button]:min-h-11 [&_.fc-button]:min-w-11 [&_.fc-toolbar]:items-center [&_.fc-toolbar-chunk]:flex [&_.fc-toolbar-chunk]:flex-wrap [&_.fc-toolbar-chunk]:items-center [&_.fc-toolbar-chunk]:justify-center [&_.fc-toolbar-title]:text-center [&_.fc-timegrid-slot]:h-11 [&_.fc-list-event_td]:py-3.5 [&_.fc-list-event-title]:break-words [&_.fc-daygrid-event]:py-2.5 [&_.fc-daygrid-event_.fc-event-title]:break-words" aria-busy={loading || refreshing}>
         {loading && <div className="absolute inset-0 z-10 grid place-items-center rounded-2xl bg-[var(--a-surface)]/70 sm:rounded-3xl"><Spinner label="Cargando agenda…" /></div>}
         <FullCalendar
-          plugins={[dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin]}
+          plugins={[dayGridPlugin, timeGridPlugin, listPlugin, interactionPlugin, luxonPlugin]}
           initialView={isNarrow ? 'timeGridDay' : 'timeGridWeek'}
           locale={esLocale}
           timeZone="America/Mexico_City"
@@ -1627,7 +1631,7 @@ export default function Agenda({ toast }: { toast: Toast }) {
         </div>
         <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
           <Button variant="ghost" className="w-full sm:w-auto" disabled={busy} onClick={() => setCreateOpen(false)}>Cancelar</Button>
-          <Button className="w-full sm:w-auto" loading={busy} disabled={activeServices.length === 0 || !form.clinicId || !form.doctorId || formComboBroken} onClick={() => void create()}>Agendar cita</Button>
+          <Button className="w-full sm:w-auto" loading={busy} disabled={activeServices.length === 0 || !form.clinicId || !form.doctorId || formComboBroken} title={activeServices.length===0?'Activa un servicio en Servicios para agendar':!form.clinicId||!form.doctorId?'Elige consultorio y doctora para agendar':formComboBroken?'Esa combinación servicio/consultorio/doctora no es válida':undefined} onClick={() => void create()}>Agendar cita</Button>
         </div>
       </Modal>
 

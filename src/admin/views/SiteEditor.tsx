@@ -884,7 +884,7 @@ export default function SiteEditor({ toast }: { toast: Toast }) {
   // otra sección está guardando, espera: dos PUT de settings.site a la
   // vez se pisarían entre sí.
   const saveSiteButton = (section: SiteSection, text: string) => (
-    <Button loading={busy === section} disabled={!dirty[section] || (!!busy && busy !== section)}
+    <Button loading={busy === section} disabled={!dirty[section] || (!!busy && busy !== section)} title={!dirty[section]?'Haz un cambio en esta sección para poder guardar':busy&&busy!==section?'Espera a que termine el guardado en curso':undefined}
       onClick={() => void saveSiteSection(section)}>
       <Save className="size-4" /> {text}
     </Button>
@@ -1166,7 +1166,7 @@ export default function SiteEditor({ toast }: { toast: Toast }) {
                   </div>
                   <div className="mt-5 flex flex-wrap justify-end gap-2">
                     {saveSiteButton('nota', 'Guardar nota')}
-                    <Button loading={busy === 'horarios'} disabled={!hoursDirty || (!!busy && busy !== 'horarios')} onClick={() => void saveHours()}>
+                    <Button loading={busy === 'horarios'} disabled={!hoursDirty || (!!busy && busy !== 'horarios')} title={!hoursDirty?'Haz un cambio en los horarios para poder guardar':busy&&busy!=='horarios'?'Espera a que termine el guardado en curso':undefined} onClick={() => void saveHours()}>
                       <Save className="size-4" /> Guardar horarios
                     </Button>
                   </div>
@@ -1201,7 +1201,7 @@ export default function SiteEditor({ toast }: { toast: Toast }) {
                         aria-invalid={errorFor('doctora', 'site-doctor-photo') ? true : undefined}
                         onChange={(e) => setDoctorPhotoUrl(e.target.value)} />
                       <div className="mt-2 flex flex-wrap gap-2">
-                        <Button size="sm" variant="outline" disabled={!doctorPhotoUrl}
+                        <Button size="sm" variant="outline" disabled={!doctorPhotoUrl} title={!doctorPhotoUrl?'Primero sube o elige una foto para poder quitarla':undefined}
                           onClick={() => setDoctorPhotoUrl('')}>
                           <Trash2 className="size-4" /> Quitar foto
                         </Button>
@@ -1319,7 +1319,7 @@ export default function SiteEditor({ toast }: { toast: Toast }) {
                 ))}
               </div>
               <div className="mt-5 flex justify-end">
-                <Button loading={busy === 'faq'} disabled={!dirty.faq || (!!busy && busy !== 'faq')} onClick={() => void saveFaq()}>
+                <Button loading={busy === 'faq'} disabled={!dirty.faq || (!!busy && busy !== 'faq')} title={!dirty.faq?'Haz un cambio en preguntas frecuentes para poder guardar':busy&&busy!=='faq'?'Espera a que termine el guardado en curso':undefined} onClick={() => void saveFaq()}>
                   <Save className="size-4" /> Guardar preguntas
                 </Button>
               </div>
@@ -1349,7 +1349,7 @@ export default function SiteEditor({ toast }: { toast: Toast }) {
                   <Input id="site-privacy-version" value={privacy.version ?? ''} onChange={(e) => setPrivacy({ ...privacy, version: e.target.value })} /></div>
               </div>
               <div className="mt-5 flex justify-end">
-                <Button loading={busy === 'privacidad'} disabled={!dirty.privacidad || (!!busy && busy !== 'privacidad')} onClick={() => void savePrivacy()}>
+                <Button loading={busy === 'privacidad'} disabled={!dirty.privacidad || (!!busy && busy !== 'privacidad')} title={!dirty.privacidad?'Haz un cambio en privacidad para poder guardar':busy&&busy!=='privacidad'?'Espera a que termine el guardado en curso':undefined} onClick={() => void savePrivacy()}>
                   <Save className="size-4" /> Guardar aviso
                 </Button>
               </div>

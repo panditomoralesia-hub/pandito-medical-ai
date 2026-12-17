@@ -941,7 +941,7 @@ describe('REVIEW-3 #3: resolvePatientForBooking nunca sobrescribe contacto', () 
     const resolved = await resolvePatientForBooking(
       db.asD1(),
       'tenant-1',
-      { fullName: 'Paciente Nueva', phone: '-------', email: 'Nueva@Ejemplo.com' },
+      { fullName: 'Carmen López', phone: '-------', email: 'Nueva@Ejemplo.com' },
       'email',
       NOW.toISOString(),
     );
@@ -1886,7 +1886,7 @@ describe('cierre final booking: idempotencia, folio, huérfanos, waitlist', () =
         {
           ...CREATE_INPUT,
           idempotencyKey: key,
-          patient: { fullName: 'Otra Persona', phone: '4770001122', email: 'otra@ejemplo.com' },
+          patient: { fullName: 'Beatriz López', phone: '4770001122', email: 'otra@ejemplo.com' },
         },
         { now: NOW },
       ),

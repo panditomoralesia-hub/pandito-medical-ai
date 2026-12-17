@@ -4,6 +4,8 @@
  * (si existen) tienen prioridad sobre estos textos por defecto.
  */
 
+import { patientNameForDisplay } from '../lib/patient-name';
+
 export interface RenderResult {
   text: string;
   missing: string[];
@@ -151,7 +153,9 @@ const cleanLine = (v: string | null | undefined): string =>
 export function buildAppointmentConfirmation(
   input: AppointmentConfirmationInput,
 ): string {
-  const patient = cleanLine(input.patientName);
+  const patient = input.patientName?.trim()
+    ? patientNameForDisplay(input.patientName)
+    : '';
   const service = cleanLine(input.serviceName);
   const doctor = cleanLine(input.doctorName);
   const date = cleanLine(input.date);

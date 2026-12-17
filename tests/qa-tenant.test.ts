@@ -610,7 +610,7 @@ describe('QA tenant: salidas sin hashes ni secretos', () => {
   });
 
   it('integraciones reportan solo configured/status/detail, sin valores de credenciales', () => {
-    const integ = slice(ADMIN, 'function integrations(c: Ctx)', "adminRouter.get('/integrations'");
+    const integ = slice(ADMIN, 'async function integrations(c: Ctx, tenant: string)', "adminRouter.get('/integrations'");
     const configured = integ.match(/configured: !!/g) ?? [];
     expect(configured.length, 'Cada proveedor debe reportar configured como booleano').toBeGreaterThanOrEqual(4);
     expect(integ).not.toMatch(/\$\{env\./);

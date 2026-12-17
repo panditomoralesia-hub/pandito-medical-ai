@@ -13,6 +13,10 @@ import type { IntegrationEnv } from '../integrations/types';
 import { audit, bytesToBase64Url, clientIp, id, nowIso, sha256hex } from '../lib/db';
 import { checkRateLimit } from '../lib/ratelimit';
 import type { AppEnv } from '../lib/types';
+import {
+  patientNameForDisplay,
+  validatePatientFullName,
+} from '../lib/patient-name';
 
 type Ctx = Context<AppEnv>;
 type Row = Record<string, unknown>;
@@ -29,11 +33,12 @@ export interface MatchPatient { id: string; full_name: string; email?: string | 
 export function matchPatientsByName(name: string, patients: MatchPatient[]) {
   const wanted = normalizePatientName(name);
   if (!wanted) return { matchStatus: 'unmatched' as const, patient: null, candidates: [] as MatchPatient[] };
-  const exact = patients.filter((p) => normalizePatientName(p.full_name) === wanted);
+  const validPatients = patients.filter((p) => validatePatientFullName(p.full_name));
+  const exact = validPatients.filter((p) => normalizePatientName(p.full_name) === wanted);
   if (exact.length === 1) return { matchStatus: 'exact' as const, patient: exact[0], candidates: exact };
   if (exact.length > 1) return { matchStatus: 'ambiguous' as const, patient: null, candidates: exact };
   const wt = new Set(wanted.split(' '));
-  const scored = patients.map((p) => {
+  const scored = validPatients.map((p) => {
     const pt = normalizePatientName(p.full_name).split(' ').filter(Boolean);
     const hits = pt.filter((t) => wt.has(t)).length;
     return { p, hits, ratio: pt.length ? hits / pt.length : 0 };
@@ -90,11 +95,12 @@ resultsAdminRouter.get('/', async (c) => {
         const ph = ids.map(() => '?').join(',');
         const rows = await c.env.DB.prepare(`SELECT id,full_name,email FROM patients WHERE tenant_id=? AND id IN (${ph})`)
           .bind(tenantId, ...ids).all<Row>();
-        candidates = rows.results.map((p) => ({ id: p.id, fullName: p.full_name, emailMasked: maskEmail(p.email) }));
+        candidates = rows.results.map((p) => ({ id: p.id, fullName: patientNameForDisplay(p.full_name), emailMasked: maskEmail(p.email) }));
       }
     } catch { candidates = []; }
     out.push({
-      id: r.id, title: r.title, patientId: r.patient_id, patientName: r.patient_name,
+      id: r.id, title: r.title, patientId: r.patient_id,
+      patientName: r.patient_name == null ? null : patientNameForDisplay(r.patient_name),
       status: r.status, matchStatus: r.match_status, originalFilename: r.original_filename,
       contentType: r.content_type, sizeBytes: r.size_bytes, createdAt: r.created_at,
       approvedAt: r.approved_at, notifiedAt: r.notified_at, viewedAt: r.viewed_at,
@@ -141,7 +147,7 @@ resultsAdminRouter.post('/', async (c) => {
         matchStatus, JSON.stringify(candidates.map((p) => p.id)), c.get('user').id).run();
   } catch (e) { await c.env.MEDIA.delete(key).catch(() => {}); throw e; }
   await audit(c.env.DB, { tenantId, userId: c.get('user').id, action: 'result.uploaded', entityType: 'lab_result', entityId: resultId, metadata: { match_status: matchStatus, content_type: valid.contentType }, ip: clientIp(c.req.raw) });
-  return c.json({ result: { id: resultId, status: patient ? 'pending_approval' : 'pending_match', matchStatus, patientId: patient?.id ?? null, candidates: candidates.map((p) => ({ id: p.id, fullName: p.full_name, emailMasked: maskEmail(p.email) })) } }, 201);
+  return c.json({ result: { id: resultId, status: patient ? 'pending_approval' : 'pending_match', matchStatus, patientId: patient?.id ?? null, candidates: candidates.map((p) => ({ id: p.id, fullName: patientNameForDisplay(p.full_name), emailMasked: maskEmail(p.email) })) } }, 201);
 });
 
 resultsAdminRouter.post('/:id/match', async (c) => {
@@ -164,6 +170,7 @@ async function issueAndNotify(c: Ctx, tenantId: string, resultId: string, approv
      JOIN patients p ON p.id=r.patient_id AND p.tenant_id=r.tenant_id
      WHERE r.id=? AND r.tenant_id=?`).bind(resultId, tenantId).first<Row>();
   if (!row) return c.json({ error: 'Resultado sin paciente emparejada', code: 'not_matched' }, 409);
+  if (!validatePatientFullName(row.full_name)) return c.json({ error: 'Corrige primero el nombre completo de la paciente en su ficha.', code: 'patient_name_pending' }, 409);
   if (approve && row.status !== 'pending_approval') return c.json({ error: 'Solo se aprueba un resultado pendiente', code: 'not_pending' }, 409);
   if (!approve && row.status !== 'approved') return c.json({ error: 'Solo se reenvía un resultado aprobado', code: 'not_approved' }, 409);
   const tokenBytes = new Uint8Array(32); crypto.getRandomValues(tokenBytes);

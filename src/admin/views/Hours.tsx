@@ -330,7 +330,7 @@ export default function Hours({ toast }: { toast: Toast }) {
             <Select id="hr-clinic" className="min-w-0 flex-1 sm:!w-auto sm:flex-none" value={clinicId} onChange={(e) => switchClinic(e.target.value)}>
               {data!.clinics.map((cl) => <option key={cl.id} value={cl.id}>{cl.name}</option>)}
             </Select></>)}
-          {canEditHours && <Button className="flex-1 sm:flex-none" loading={busy} disabled={!dirty}
+          {canEditHours && <Button className="flex-1 sm:flex-none" loading={busy} disabled={!dirty} title={!dirty?'Haz un cambio en el horario para poder guardar':undefined}
             aria-describedby={dirty ? 'hr-dirty-status' : undefined}
             onClick={() => void save()}><Save className="size-4" aria-hidden /> Guardar horarios</Button>}
         </>} />

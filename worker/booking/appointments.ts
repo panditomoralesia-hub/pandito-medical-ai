@@ -94,6 +94,10 @@
  */
 
 import { PRIVACY_NOTICE_VERSION } from '../lib/legal-version';
+import {
+  patientNameForDisplay,
+  validatePatientFullName,
+} from '../lib/patient-name';
 import { deriveManageToken, strongManageSecret } from './manage-token';
 import type { Env } from '../lib/types';
 import {
@@ -169,12 +173,21 @@ function assertBookingInputBasics(input: {
       'Canal de avisos no válido (solo correo o Messenger).',
     );
   }
-  if (
-    typeof input.patient?.fullName !== 'string' ||
-    !input.patient.fullName.trim()
-  ) {
+  const fullName = validatePatientFullName(input.patient?.fullName);
+  if (!fullName) {
     throw new BookingError(400, 'invalid_patient', 'Escribe tu nombre completo.');
   }
+  // Normaliza una sola vez para que waitlist/resolve no guarden la
+  // variante cruda que el validador ya limpió.
+  (input.patient as { fullName: string }).fullName = fullName;
+}
+
+function assertPatientFullName(patient: { fullName?: unknown } | null | undefined): string {
+  const fullName = validatePatientFullName(patient?.fullName);
+  if (!fullName) {
+    throw new BookingError(400, 'invalid_patient', 'Escribe tu nombre completo.');
+  }
+  return fullName;
 }
 
 /**
@@ -901,6 +914,8 @@ function cleanPhone(phone: string | undefined): string | null {
 }
 
 export interface PatientContactPlan {
+  /** Solo repara una ficha legada cuyo nombre no valida; nunca renombra una válida. */
+  nameToFill: string | null;
   phoneToFill: string | null;
   emailToFill: string | null;
   /** Paciente efectivo para avisos: datos existentes + rellenos. */
@@ -917,9 +932,13 @@ export interface PatientContactPlan {
  */
 export function planPatientContactFill(
   existing: PatientRow,
-  input: { phone: string | null; email: string | null },
+  input: { fullName?: string | null; phone: string | null; email: string | null },
   conflicts: { phoneTakenByOther: boolean; emailTakenByOther: boolean },
 ): PatientContactPlan {
+  const nameToFill =
+    !validatePatientFullName(existing.full_name) && input.fullName
+      ? validatePatientFullName(input.fullName)
+      : null;
   const phoneToFill =
     !existing.phone?.trim() && input.phone && !conflicts.phoneTakenByOther
       ? input.phone
@@ -929,12 +948,14 @@ export function planPatientContactFill(
       ? input.email
       : null;
   return {
+    nameToFill,
     phoneToFill,
     emailToFill,
     effective: {
       ...existing,
-      // full_name SIEMPRE el existente: el nombre del formulario no
-      // sobrescribe el expediente de otra persona.
+      // full_name existente si valida: el formulario no renombra a otra
+      // persona. Si era una frase legada, se repara con el válido.
+      full_name: nameToFill ?? existing.full_name,
       phone: existing.phone?.trim() ? existing.phone : phoneToFill,
       email: existing.email?.trim() ? existing.email : emailToFill,
     },
@@ -986,6 +1007,7 @@ export async function resolvePatientForBooking(
   notifyChannel: NotifyChannel,
   nowIso: string,
 ): Promise<ResolvedPatient> {
+  const fullName = assertPatientFullName(patient);
   const email = cleanEmail(patient.email);
   const phone = cleanPhone(patient.phone);
   const cols = 'id, full_name, phone, email, messenger_psid';
@@ -1016,39 +1038,63 @@ export async function resolvePatientForBooking(
     ]);
     const plan = planPatientContactFill(
       existing,
-      { phone, email },
+      { fullName, phone, email },
       {
         phoneTakenByOther: !!phoneRow && phoneRow.id !== existing.id,
         emailTakenByOther: !!emailRow && emailRow.id !== existing.id,
       },
     );
-    if (!plan.phoneToFill && !plan.emailToFill) {
+    if (!plan.nameToFill && !plan.phoneToFill && !plan.emailToFill) {
       return { patient: plan.effective, fillStatement: null, insertStatement: null };
     }
     // Relleno condicionado en SQL: solo si el campo sigue vacío al
     // ejecutar el batch y el dato no apareció en otra fila mientras
     // tanto. Nunca sobrescribe un valor presente.
-    const fillStatement = db
-      .prepare(
-        `UPDATE patients
-            SET phone = CASE
-                  WHEN (phone IS NULL OR phone = '') AND ? IS NOT NULL
-                   AND NOT EXISTS (SELECT 1 FROM patients p2
-                                    WHERE p2.tenant_id = ? AND p2.phone = ? AND p2.id <> ?)
-                  THEN ? ELSE phone END,
-                email = CASE
-                  WHEN (email IS NULL OR email = '') AND ? IS NOT NULL
-                   AND NOT EXISTS (SELECT 1 FROM patients p2
-                                    WHERE p2.tenant_id = ? AND p2.email = ? AND p2.id <> ?)
-                  THEN ? ELSE email END,
-                updated_at = ?
-          WHERE id = ? AND tenant_id = ?`,
-      )
-      .bind(
-        plan.phoneToFill, tenantId, plan.phoneToFill, existing.id, plan.phoneToFill,
-        plan.emailToFill, tenantId, plan.emailToFill, existing.id, plan.emailToFill,
-        nowIso, existing.id, tenantId,
-      );
+    const fillStatement = plan.nameToFill
+      ? db
+          .prepare(
+            `UPDATE patients
+                SET full_name = CASE WHEN full_name = ? THEN ? ELSE full_name END,
+                    phone = CASE
+                      WHEN (phone IS NULL OR phone = '') AND ? IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM patients p2
+                                        WHERE p2.tenant_id = ? AND p2.phone = ? AND p2.id <> ?)
+                      THEN ? ELSE phone END,
+                    email = CASE
+                      WHEN (email IS NULL OR email = '') AND ? IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM patients p2
+                                        WHERE p2.tenant_id = ? AND p2.email = ? AND p2.id <> ?)
+                      THEN ? ELSE email END,
+                    updated_at = ?
+              WHERE id = ? AND tenant_id = ?`,
+          )
+          .bind(
+            existing.full_name, plan.nameToFill,
+            plan.phoneToFill, tenantId, plan.phoneToFill, existing.id, plan.phoneToFill,
+            plan.emailToFill, tenantId, plan.emailToFill, existing.id, plan.emailToFill,
+            nowIso, existing.id, tenantId,
+          )
+      : db
+          .prepare(
+            `UPDATE patients
+                SET phone = CASE
+                      WHEN (phone IS NULL OR phone = '') AND ? IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM patients p2
+                                        WHERE p2.tenant_id = ? AND p2.phone = ? AND p2.id <> ?)
+                      THEN ? ELSE phone END,
+                    email = CASE
+                      WHEN (email IS NULL OR email = '') AND ? IS NOT NULL
+                       AND NOT EXISTS (SELECT 1 FROM patients p2
+                                        WHERE p2.tenant_id = ? AND p2.email = ? AND p2.id <> ?)
+                      THEN ? ELSE email END,
+                    updated_at = ?
+              WHERE id = ? AND tenant_id = ?`,
+          )
+          .bind(
+            plan.phoneToFill, tenantId, plan.phoneToFill, existing.id, plan.phoneToFill,
+            plan.emailToFill, tenantId, plan.emailToFill, existing.id, plan.emailToFill,
+            nowIso, existing.id, tenantId,
+          );
     return { patient: plan.effective, fillStatement, insertStatement: null };
   };
 
@@ -1079,9 +1125,9 @@ export async function resolvePatientForBooking(
          (id, tenant_id, full_name, phone, email, preferred_channel, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .bind(id, tenantId, patient.fullName, phone, email, notifyChannel, nowIso, nowIso);
+    .bind(id, tenantId, fullName, phone, email, notifyChannel, nowIso, nowIso);
   return {
-    patient: { id, full_name: patient.fullName, phone, email, messenger_psid: null },
+    patient: { id, full_name: fullName, phone, email, messenger_psid: null },
     fillStatement: null,
     insertStatement,
   };
@@ -1268,7 +1314,7 @@ function jobStatements(
           ...safePayload,
           appointmentId: args.appointmentId,
           kind: job.kind,
-          patient_name: args.patient.full_name,
+          patient_name: patientNameForDisplay(args.patient.full_name),
           ...(job.channel === 'messenger' && !args.patient.messenger_psid
             ? { messengerPsidPending: true }
             : {}),
@@ -2255,6 +2301,7 @@ export async function createAppointmentHold(
   input: CreateAppointmentHoldInput,
   opts: BookingOptions = {},
 ): Promise<AppointmentHold> {
+  assertPatientFullName(input.patient);
   const now = opts.now ?? new Date();
   const nowIso = now.toISOString();
   const tenant = await requireTenant(db, input.tenantSlug);
@@ -2373,6 +2420,8 @@ export interface ConvertAppointmentHoldInput {
   notifyChannel: NotifyChannel;
   /** Solo true tras aceptación explícita del aviso de privacidad. */
   consent: true;
+  /** Nombre real del chat para reparar una ficha legada inválida. */
+  patientFullName?: string;
   notes?: string;
 }
 
@@ -2456,6 +2505,15 @@ export async function convertAppointmentHold(
     .bind(hold.patientId, tenant.id)
     .first<PatientRow>();
   if (!patient) return null;
+  const repairedName = validatePatientFullName(patient.full_name)
+    ? null
+    : validatePatientFullName(input.patientFullName);
+  if (!validatePatientFullName(patient.full_name) && !repairedName) {
+    throw new BookingError(400, 'invalid_patient', 'Escribe tu nombre completo.');
+  }
+  const effectivePatient = repairedName
+    ? { ...patient, full_name: repairedName }
+    : patient;
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const code = generateAppointmentCode();
@@ -2501,6 +2559,25 @@ export async function convertAppointmentHold(
             code, manageTokenHash, nowIso, input.notifyChannel,
             input.notes ?? null, stamp, hold.id, tenant.id, nowIso, nowIso,
           ),
+                ...(repairedName
+          ? [
+              db
+                .prepare(
+                  `UPDATE patients
+                      SET full_name = ?, updated_at = ?
+                    WHERE id = ? AND tenant_id = ? AND full_name = ?
+                      AND EXISTS (
+                        SELECT 1 FROM appointments
+                         WHERE id = ? AND tenant_id = ? AND status = 'reserved'
+                           AND updated_at = ?
+                      )`,
+                )
+                .bind(
+                  repairedName, nowIso, patient.id, tenant.id,
+                  patient.full_name, hold.id, tenant.id, stamp,
+                ),
+            ]
+          : []),
         ...consentStatements(db, tenant.id, patient.id, hold.id, opts, nowIso, guard),
         historyStatement(
           db, tenant.id, hold.id, 'pending', 'reserved',
@@ -2509,7 +2586,7 @@ export async function convertAppointmentHold(
         ...jobStatements(db, {
           tenantId: tenant.id,
           appointmentId: hold.id,
-          patient,
+          patient: effectivePatient,
           jobs,
           payload,
           nowIso,
@@ -2759,7 +2836,7 @@ export async function getManagedAppointment(
       fullName: doctor?.full_name ?? '',
       specialty: doctor?.specialty ?? null,
     },
-    patient: { fullName: patient?.full_name ?? '' },
+    patient: { fullName: patientNameForDisplay(patient?.full_name) },
     tenant: tenant
       ? {
           id: tenant.id,

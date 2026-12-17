@@ -415,7 +415,7 @@ export default function AdminApp() {
       terminado = true;
       actualizandoRef.current = false;
       setActualizando(false);
-      setRecargadaA(new Date().toLocaleTimeString('es-MX', { hour: 'numeric', minute: '2-digit' }));
+      setRecargadaA(new Date().toLocaleTimeString('es-MX', { timeZone: 'America/Mexico_City', hour: 'numeric', minute: '2-digit', hour12: true }));
     };
     const revisar = () => {
       const wrap = viewWrapRef.current;
@@ -567,6 +567,29 @@ export default function AdminApp() {
       .catch(() => { if (vivo) setTenantsError(true); });
     return () => { vivo = false; };
   }, [user?.role]);
+
+  // Con un solo consultorio en toda la plataforma no hay nada que elegir:
+  // entrar sin ?tenantId= dejaba Agenda/Pacientes sin cargar y parecía que
+  // las citas no existían. Se selecciona ese único consultorio una vez.
+  // Si la persona pulsa «Quitar tenant», sessionStorage recuerda esa
+  // decisión en esta pestaña y no se vuelve a imponer.
+  const autoTenantIntentadoRef = useRef(false);
+  useEffect(() => {
+    if (user?.role !== 'superadmin' || tenants === null || tenantsTruncados
+      || tenants.length !== 1 || view === 'cuenta' || autoTenantIntentadoRef.current) return;
+    autoTenantIntentadoRef.current = true;
+    try {
+      if (sessionStorage.getItem('pandito-superadmin-tenant-auto') === 'off') return;
+    } catch { /* sin storage: igual se auto-selecciona una vez */ }
+    const unico = tenants[0];
+    const params = new URLSearchParams(location.search);
+    const actual = params.get('tenantId')?.trim() ?? '';
+    if (actual === unico.id && params.getAll('tenantId').length === 1) return;
+    params.set('tenantId', unico.id);
+    params.delete('google'); params.delete('reason'); params.delete('doctorId');
+    const qs = params.toString();
+    location.assign(`${location.pathname}${qs ? `?${qs}` : ''}${location.hash}`);
+  }, [tenants, tenantsTruncados, user?.role, view]);
 
   // Badge de cola humana fuera de Conversaciones: se consulta al entrar,
   // al cambiar de sección (volver de atender actualiza el contador) y
@@ -865,12 +888,12 @@ export default function AdminApp() {
             aria-label={n.id === 'conversaciones' && esperandoPersona
               ? `Conversaciones, ${esperandoPersona} esperando persona`
               : undefined}>
-            <n.icon className="size-5 shrink-0" />{n.label}
+            <n.icon className="size-5 shrink-0" /><span className="min-w-0 break-words">{n.label}</span>
             {n.id === 'conversaciones' && esperandoPersona !== null && esperandoPersona > 0 && (
               <span className="ml-auto shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold"
                 style={{ background: '#b91c1c', color: '#fff' }}
                 title={`${esperandoPersona} paciente(s) esperando persona`}>
-                {esperandoPersona} esperando persona
+                {esperandoPersona} esperando
               </span>
             )}
             {activeView === n.id && sucio && (
@@ -932,11 +955,11 @@ export default function AdminApp() {
               {esperandoPersona !== null && esperandoPersona > 0 && (
                 <span className="shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold"
                   style={{ background: '#b91c1c', color: '#fff' }}>
-                  {esperandoPersona} esperando persona
+                  {esperandoPersona}
                 </span>
               )}
             </button>
-            <p className="font-serif text-lg">Ginecología Integral Gto</p>
+            <p className="min-w-0 flex-1 truncate px-2 text-center font-serif text-lg">Ginecología Integral Gto</p>
             <button type="button" aria-label={theme === 'dark' ? 'Cambiar a tema claro' : 'Cambiar a tema oscuro'} className="a-surface grid size-11 cursor-pointer place-items-center rounded-full"
               onClick={toggleTheme}>
               {theme === 'dark' ? <Sun className="size-5" /> : <Moon className="size-5" />}
@@ -1114,6 +1137,10 @@ function SuperadminTenantBar({ toast, antesDeAplicar, tenants, tenantsError, ten
   const [value, setValue] = useState(current);
   const apply = (tenantId: string) => {
     if (antesDeAplicar && !antesDeAplicar()) return;
+    try {
+      if (tenantId) sessionStorage.removeItem('pandito-superadmin-tenant-auto');
+      else sessionStorage.setItem('pandito-superadmin-tenant-auto', 'off');
+    } catch { /* sin storage */ }
     const params = new URLSearchParams(location.search);
     if (tenantId) params.set('tenantId', tenantId); else params.delete('tenantId');
     // Parámetros del callback de Google del tenant anterior: cambiar de
@@ -1205,7 +1232,7 @@ function fmtFechaHora(iso: string | null): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return 'sin registro';
   return d.toLocaleString('es-MX', {
-    day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit',
+    timeZone: 'America/Mexico_City', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true,
   });
 }
 

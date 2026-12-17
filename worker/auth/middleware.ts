@@ -143,6 +143,12 @@ export function rbacDenies(role: Role, method: string, rawPath: string): boolean
   path = path.toLowerCase().replace(/\/{2,}/g, '/').replace(/\/+$/, '') || '/';
   if (!path.startsWith('/api/admin/')) return false;
   const verb = method.toUpperCase();
+  // Resultados clínicos: recepción nunca (ni lista ni sube); la doctora sí.
+  // Segunda barrera además del requireRole del router de resultados.
+  if (role === 'receptionist'
+    && (path === '/api/admin/results' || path.startsWith('/api/admin/results/'))) {
+    return true;
+  }
   if (path === '/api/admin/payments' || path.startsWith('/api/admin/payments/')) {
     return !(role === 'receptionist' && verb === 'POST' && path === '/api/admin/payments');
   }

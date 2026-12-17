@@ -99,6 +99,7 @@ import type { Env } from '../lib/types';
 import { clientIp, safeErrorName, sha256hex } from '../lib/db';
 import { checkLocalRateLimit, checkRateLimit } from '../lib/ratelimit';
 import { resolveTenantHost } from '../lib/tenant-host';
+import { validatePatientFullName } from '../lib/patient-name';
 import { getTurnstileBlocker, isTurnstileRequired } from '../auth/demo-guard';
 import {
   DEFAULT_TIMEZONE,
@@ -905,7 +906,14 @@ async function requirePublicTenant(
 }
 
 const patientSchema = z.object({
-  fullName: z.string({ error: 'Escribe tu nombre completo.' }).trim().min(2, 'Escribe tu nombre completo.').max(120, 'Tu nombre es demasiado largo.'),
+  fullName: z
+    .string({ error: 'Escribe tu nombre completo.' })
+    .trim()
+    .max(120, 'Tu nombre es demasiado largo.')
+    .refine((value) => validatePatientFullName(value) !== null, {
+      error: 'Escribe tu nombre completo.',
+    })
+    .transform((value) => validatePatientFullName(value) as string),
   phone: z
     .string({ error: 'Escribe un teléfono válido.' })
     .trim()

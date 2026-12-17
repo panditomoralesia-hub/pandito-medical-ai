@@ -542,7 +542,7 @@ function wireManage(
     if (sql.includes('FROM doctors')) {
       return { id: 'doctor-1', full_name: 'Dra. Ejemplo', specialty: 'Ginecología' };
     }
-    if (sql.includes('FROM patients')) return { full_name: 'Paciente Ejemplo' };
+    if (sql.includes('FROM patients')) return { full_name: 'Ana López' };
     if (sql.includes('FROM tenants')) {
       return {
         id: 'tenant-1', slug: opts.tenantSlug ?? 'demo', name: TENANT.name,
@@ -839,7 +839,7 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
     const { status, body } = await apiPost(db, '/appointments', {
       tenantSlug: 'demo', serviceId: 'service-1', clinicId: 'clinic-1',
       doctorId: 'doctor-1', startAt: '2099-01-04T22:40:00.000Z',
-      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
       notifyChannel: 'whatsapp', consent: true,
     });
     expect(status).toBe(400);
@@ -867,7 +867,7 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
     const reserva = await apiPost(db, '/appointments', {
       tenantSlug: 'demo', serviceId: 'service-1', clinicId: 'clinic-1',
       doctorId: 'doctor-1', startAt: '2099-01-04T22:40:00.000Z',
-      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
       notifyChannel: 'messenger', consent: true,
     }, vars);
     expect(reserva.status).toBe(403);
@@ -878,7 +878,7 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
     wireWrites(db2);
     const espera = await apiPost(db2, '/waitlist', {
       tenantSlug: 'demo',
-      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
       notifyChannel: 'email', consent: true,
     }, vars);
     expect(espera.status).toBe(403);
@@ -897,7 +897,7 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
       const { status, body, text } = await apiPost(db, '/appointments', {
         tenantSlug: 'demo', serviceId: 'service-1', clinicId: 'clinic-1',
         doctorId: 'doctor-1', startAt: '2099-01-04T22:40:00.000Z',
-        patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+        patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
         notifyChannel: 'messenger', consent: true, turnstileToken: 'token-ejemplo',
       }, {
         APP_ENV: 'production', DEMO_MODE: 'false',
@@ -918,9 +918,9 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
 
   it('reserva pública: correo obligatorio siempre, también canal Messenger', async () => {
     for (const patient of [
-      { fullName: 'Paciente Ejemplo', phone: '4620000000' },
-      { fullName: 'Paciente Ejemplo', phone: '4620000000', email: '' },
-      { fullName: 'Paciente Ejemplo', phone: '4620000000', email: 'no-es-correo' },
+      { fullName: 'Ana López', phone: '4620000000' },
+      { fullName: 'Ana López', phone: '4620000000', email: '' },
+      { fullName: 'Ana López', phone: '4620000000', email: 'no-es-correo' },
     ]) {
       const db = new FakeDb();
       wireWrites(db);
@@ -951,7 +951,7 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
     const reserva = {
       tenantSlug: 'demo', serviceId: 'service-1', clinicId: 'clinic-1',
       doctorId: 'doctor-1', startAt: '2099-01-04T22:40:00.000Z',
-      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
       notifyChannel: 'messenger', consent: true, turnstileToken: 'token-ejemplo',
     };
     // success=true pero token de otro hostname o de otra acción: 403.
@@ -1000,7 +1000,7 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
       wireWrites(db);
       const { status, body } = await apiPost(db, '/waitlist', {
         tenantSlug: 'demo',
-        patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+        patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
         notifyChannel: 'email', consent: true, turnstileToken: 'token-ejemplo',
       }, vars);
       expect(status).toBe(403);
@@ -1017,12 +1017,12 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
     const reserva = {
       tenantSlug: 'demo', serviceId: 'service-1', clinicId: 'clinic-1',
       doctorId: 'doctor-1', startAt: '2099-01-04T22:40:00.000Z',
-      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
       notifyChannel: 'messenger', consent: true,
     };
     const espera = {
       tenantSlug: 'demo',
-      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
       notifyChannel: 'email', consent: true,
     };
     // Producción sin ninguna llave: 503 en ambas escrituras públicas.
@@ -1157,7 +1157,7 @@ describe('re-auditoría API pública: availability, waitlist, idempotencia, rate
     wireWrites(db);
     const canal = await apiPost(db, '/waitlist', {
       tenantSlug: 'demo',
-      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
       notifyChannel: 'whatsapp', consent: true,
     });
     expect(canal.status).toBe(400);
@@ -1171,7 +1171,7 @@ describe('re-auditoría API pública: availability, waitlist, idempotencia, rate
     };
     const ajeno = await apiPost(db2, '/waitlist', {
       tenantSlug: 'demo', serviceId: 'service-ajeno',
-      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
       notifyChannel: 'email', consent: true,
     });
     expect(ajeno.status).toBe(404);
@@ -1209,12 +1209,12 @@ describe('re-auditoría API pública: availability, waitlist, idempotencia, rate
       ['/appointments', {
         tenantSlug: 'demo', serviceId: 'service-1', clinicId: 'clinic-1',
         doctorId: 'doctor-1', startAt: '2099-01-04T22:40:00.000Z',
-        patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+        patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
         notifyChannel: 'messenger', consent: true,
       }],
       ['/waitlist', {
         tenantSlug: 'demo',
-        patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+        patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
         notifyChannel: 'email', consent: true,
       }],
       [`/manage/${token}/cancel`, {}],
@@ -1245,7 +1245,7 @@ describe('re-auditoría API pública: availability, waitlist, idempotencia, rate
         };
       }
       if (sql.includes('FROM patients')) {
-        return { full_name: 'Paciente Ejemplo', phone: null, email: 'paciente@ejemplo.test' };
+        return { full_name: 'Ana López', phone: null, email: 'paciente@ejemplo.test' };
       }
       return null;
     };
@@ -1253,7 +1253,7 @@ describe('re-auditoría API pública: availability, waitlist, idempotencia, rate
     const { status, body, text } = await apiPost(db, '/appointments', {
       tenantSlug: 'demo', serviceId: 'service-1', clinicId: 'clinic-1',
       doctorId: 'doctor-1', startAt: '2099-01-04T22:40:00.000Z',
-      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
       notifyChannel: 'messenger', consent: true,
     }, {}, { 'Idempotency-Key': key });
     expect(status).toBe(200);
@@ -1274,7 +1274,7 @@ describe('re-auditoría API pública: availability, waitlist, idempotencia, rate
     const payload = {
       tenantSlug: 'demo', serviceId: 'service-1', clinicId: 'clinic-1',
       doctorId: 'doctor-1', startAt: '2099-01-04T22:40:00.000Z',
-      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
       notifyChannel: 'messenger', consent: true,
     };
     const db = new FakeDb();
@@ -1645,7 +1645,7 @@ describe('reserva pública: settings.automations y despacho inmediato', () => {
     const { status, body } = await apiPost(db, '/appointments', {
       tenantSlug: 'demo', serviceId: 'service-1', clinicId: 'clinic-1',
       doctorId: 'doctor-1', startAt,
-      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
       notifyChannel, consent: true,
     }, {}, {}, ctx);
     return { db, status, body, waited };
@@ -1760,7 +1760,7 @@ describe('reserva pública: settings.automations y despacho inmediato', () => {
         };
       }
       if (sql.includes('FROM patients')) {
-        return { full_name: 'Paciente Ejemplo', phone: null, email: 'paciente@ejemplo.test' };
+        return { full_name: 'Ana López', phone: null, email: 'paciente@ejemplo.test' };
       }
       return null; // settings automations: sin fila
     };
@@ -1768,7 +1768,7 @@ describe('reserva pública: settings.automations y despacho inmediato', () => {
     const { status, body } = await apiPost(db, '/appointments', {
       tenantSlug: 'demo', serviceId: 'service-1', clinicId: 'clinic-1',
       doctorId: 'doctor-1', startAt: '2099-01-04T22:40:00.000Z',
-      patient: { fullName: 'Paciente Ejemplo', email: 'paciente@ejemplo.test' },
+      patient: { fullName: 'Ana López', email: 'paciente@ejemplo.test' },
       notifyChannel: 'messenger', consent: true,
     }, {}, { 'Idempotency-Key': 'clave-ejemplo-1234567890' }, ctx);
     expect(status).toBe(200);
@@ -1877,7 +1877,7 @@ describe('manage público: settings.automations y despacho inmediato', () => {
       }
       if (sql.includes('FROM patients')) {
         return {
-          id: 'patient-1', full_name: 'Paciente Ejemplo',
+          id: 'patient-1', full_name: 'Ana López',
           phone: '5551234567', email: 'paciente@ejemplo.test',
           messenger_psid: 'psid-ejemplo',
         };

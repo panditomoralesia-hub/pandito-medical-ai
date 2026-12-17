@@ -138,7 +138,19 @@ export async function processIncompleteFollowups(
       // Keep claim: never retry blindly / insist.
       summary.failed++;
     } else {
-      await env.DB.prepare('DELETE FROM messages WHERE id=?').bind(claimId).run();
+      // Keep the failed claim too (auditoría 2026-12-17): deleting it
+      // made the cron retry every 5 min until the 23h window closed
+      // (e.g. pre-Zernio conversations with no discoverable identity:
+      // not_configured on every tick). Rule is max 1 followup and no
+      // insisting, so one attempt per inbound; the kept row also
+      // feeds the 7-day cooldown and stays visible as failed.
+      // send_status='dead_letter' (not the raw result status): the
+      // outbound retry queue only takes 'failed'/'not_configured',
+      // and this followup must never be resent by that queue.
+      await env.DB.prepare(
+        "UPDATE messages SET metadata_json=json_set(metadata_json,'$.transport',?,'$.delivery','failed','$.send_status','dead_letter','$.send_result',?) WHERE id=?",
+      ).bind(result.provider ?? provider.active, result.status, claimId).run()
+        .catch(() => undefined);
       summary.failed++;
     }
   }

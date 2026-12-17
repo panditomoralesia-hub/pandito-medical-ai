@@ -20,6 +20,11 @@ export const BRAND_HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="description" content="Recepcion Medica es la secretaria con inteligencia artificial para consultorios: atiende por Messenger, agenda citas, envía confirmaciones y recordatorios por correo y sincroniza la agenda con Google Calendar.">
 <meta name="referrer" content="no-referrer">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Recepcion Medica">
+<meta property="og:title" content="Recepcion Medica · Secretaria IA para consultorios">
+<meta property="og:description" content="Atiende por Messenger, agenda citas sin empalmes y manda confirmación y recordatorios. $2,500 MXN/mes con instalación y soporte incluidos.">
+<meta property="og:url" content="https://recepcionmedica.com/">
 <link rel="canonical" href="https://recepcionmedica.com/">
 <title>Recepcion Medica · Secretaria IA para consultorios</title>
 <style>
@@ -56,6 +61,7 @@ footer a{color:#8a4b58;margin-right:1rem}
 <a class="logo" href="/">Recepcion <span>Medica</span></a>
 <nav>
 <a href="#como-funciona">Cómo funciona</a>
+<a href="#precio">Precio</a>
 <a href="/privacidad">Privacidad</a>
 <a href="mailto:${CONTACT_EMAIL}">Contacto</a>
 </nav>
@@ -72,7 +78,8 @@ Tu consultorio deja de perder pacientes por no contestar a tiempo.</p>
 <a class="btn" href="mailto:${CONTACT_EMAIL}?subject=Quiero%20Recepcion%20Medica%20para%20mi%20consultorio">Quiero Recepcion Medica</a>
 <a class="btn secondary" href="https://ginecologia.recepcionmedica.com/">Ver la página de un consultorio</a>
 </div>
-<p class="note">Escríbenos a <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>
+<p class="note"><strong>$2,500 MXN/mes</strong> con instalación y soporte
+incluidos. Escríbenos a <a href="mailto:${CONTACT_EMAIL}">${CONTACT_EMAIL}</a>
 y te contamos cómo se activa en tu consultorio.</p>
 </div>
 
@@ -115,6 +122,19 @@ servicios, horarios y reserven en línea, con la misma agenda que atiende
 por Messenger.</p>
 </div>
 </div>
+
+<section class="wide" id="precio">
+<h2>Precio y activación</h2>
+<p><strong>$2,500 MXN al mes</strong> por consultorio, con instalación y
+soporte incluidos. Tú no instalas nada: nosotros conectamos tu página de
+Facebook y Messenger, tu agenda y tus avisos, y te dejamos el panel listo
+para usar.</p>
+<p>La contratación se acuerda por escrito antes de activar el servicio,
+incluida la forma de pago: ningún cargo se realiza sin ese acuerdo previo.
+Por el momento Recepcion Medica atiende por Messenger y correo; no incluye
+WhatsApp ni llamadas.</p>
+<p><a class="btn" href="mailto:${CONTACT_EMAIL}?subject=Quiero%20Recepcion%20Medica%20para%20mi%20consultorio">Quiero Recepcion Medica</a></p>
+</section>
 
 <section class="wide">
 <h2>Cómo usa Recepcion Medica tu Google Calendar</h2>

@@ -107,6 +107,7 @@ import {
   tenantTimezone,
   type IntegrationEnv,
 } from './types';
+import { patientNameForDisplay } from '../lib/patient-name';
 
 /**
  * Nombre de error seguro para logs: solo identificador de clase simple.
@@ -2864,7 +2865,7 @@ export function googleMirrorSummary(input: {
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
-  const name = input.patientName?.replace(/\s+/g, ' ').trim() || 'Paciente';
+  const name = patientNameForDisplay(input.patientName);
   const source = (input.source ?? '').toLowerCase();
   const channel =
     source === 'messenger' ||

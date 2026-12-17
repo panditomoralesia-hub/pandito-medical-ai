@@ -149,6 +149,13 @@ import {
 
 export { detectAssistantGuardrail } from './guardrails';
 import { checkRateLimit } from '../lib/ratelimit';
+import {
+  PATIENT_NAME_BANNED as NAME_BANNED,
+  PATIENT_NAME_PARTICLES as NAME_PARTICLES,
+  isPlausiblePatientNameArg,
+  patientNameForDisplay,
+  validatePatientFullName,
+} from '../lib/patient-name';
 import { syncAppointment } from './google-calendar';
 import { enqueueNotification } from './notifications';
 import {
@@ -4094,7 +4101,7 @@ async function enqueueAppointmentNotices(
       payload: {
         code: appt.code,
         appointment_code: appt.code,
-        patient_name: appt.patient_name,
+        patient_name: patientNameForDisplay(appt.patient_name),
         startsAt: appt.starts_at,
         endsAt: appt.ends_at,
         timezone: tenantTimezone(env),
@@ -4308,96 +4315,10 @@ export function extractEmailFromText(text: string): string | null {
   return null;
 }
 
-const NAME_PARTICLES = new Set(['de', 'del', 'la', 'las', 'los', 'y']);
-// OJO: los meses NO van en NAME_BANNED a propósito. «Abril»/«Mayo»
-// son nombre de pila válido dado al agendar («Abril López García»,
-// «me llamo Abril …»); las fechas reales («16 de abril», «abril 16»,
-// «en abril») ya quedan fuera por dígitos/estructura, no por la
-// palabra mes. La regresión vive en tests/nombre-mes-ines.test.ts.
-const NAME_BANNED = new Set([
-  'hola', 'buenas', 'buenos', 'dias', 'tardes', 'noches', 'gracias',
-  'quiero', 'quisiera', 'agendar', 'agenda', 'cita', 'chequeo',
-  'completo', 'completa', 'correo', 'telefono', 'celular', 'whatsapp',
-  'messenger', 'paquete', 'promocion', 'doctora', 'doctor', 'ginecologia',
-  'integral', 'confirmo', 'confirmar', 'cancelar', 'reagendar', 'precio',
-  'cuesta', 'horario', 'disponible', 'informacion', 'ayuda', 'favor',
-  'nombre', 'llamo', 'soy', 'reserva', 'reservar',
-  'primera', 'vez', 'recurrente', 'particular', 'red', 'medica',
-  'mi', 'su', 'es', 'el', 'la', 'los', 'las', 'un', 'una', 'nuevo',
-  'nueva', 'correcto', 'correcta', 'equivoque', 'mejor', 'este', 'esta',
-  'no', 'se', 'nose', 'desconocido', 'desconocida', 'anonimo', 'anonima',
-  'prueba', 'test', 'fulana', 'fulano', 'mengana', 'mengano',
-  'tal', 'xxx', 'sin', 'tel', 'cel', 'movil', 'numero',
-  // Frases administrativas / typos de Messenger: nunca son nombre
-  // («kiero sita», «kuanto kuesta», «onde estan», «muchas grasias»,
-  // «mañana en la tarde», «tengo seguro», «estoy reglando»,
-  // «buen dia», «info porfa»).
-  'kiero', 'sita', 'kuanto', 'kuesta', 'onde', 'estan', 'grasias',
-  'muchas', 'manana', 'tarde', 'tengo', 'seguro', 'estoy', 'reglando',
-  'buen', 'dia', 'info', 'porfa', 'donde', 'cuanto', 'cuando', 'cual',
-  'cuales', 'quieres', 'puedo', 'puede', 'tienen', 'atienden',
-  'ubicacion', 'direccion', 'horarios', 'servicios', 'consulta',
-  'sola', 'solo', 'gobierno', 'pago', 'cuenta', 'gusta', 'gustaria',
-  'necesito', 'busco', 'saber', 'quisiera', 'podria', 'manana',
-  'hoy', 'ayer', 'lunes', 'martes', 'miercoles', 'jueves', 'viernes',
-  'sabado', 'domingo', 'semana', 'mes', 'requisitos', 'resultados',
-  'estudio', 'biopsia', 'vph', 'nic', 'persona', 'humano', 'robot',
-  'queja', 'gracias', 'hasta', 'luego', 'adios', 'eso', 'todo',
-  // Preguntas/frases comunes y contexto publicación: nunca nombre
-  // («Alguna recomendación», «¿alguna promoción?», flyer/anuncio).
-  'alguna', 'algun', 'alguno', 'recomendacion', 'recomienda',
-  'recomiendas', 'promocion', 'publicacion', 'flyer', 'anuncio',
-  'foto', 'imagen', 'archivo', 'antes', 'despues', 'para', 'porque',
-  'pero', 'como', 'cuando', 'donde', 'cual', 'quien', 'puedes',
-  'podrias', 'quiero', 'necesito', 'tienen', 'hay', 'viene', 'voy',
-  'ir', 'hacer', 'hacen', 'sirve', 'incluye', 'ofrecen', 'dan',
-]);
-
-function cleanFullName(raw: string): string | null {
-  const words = raw
-    .replace(/[.,;:!?¡¿()[\]{}"]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .split(' ')
-    .filter(Boolean);
-  if (words.length < 2 || words.length > 6) return null;
-  const normalized = words.map((w) =>
-    w.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''),
-  );
-  // Las partículas internas (de la/de los/de las/del) son parte del
-  // nombre, no basura: solo se rechazan si no queda nombre real.
-  if (
-    normalized.some((w) => NAME_BANNED.has(w) && !NAME_PARTICLES.has(w))
-  ) {
-    return null;
-  }
-  if (
-    words.some(
-      (w, i) =>
-        !/^[\p{L}][\p{L}'-]*$/u.test(w) ||
-        (w.length < 2 && !NAME_PARTICLES.has(normalized[i])),
-    )
-  ) {
-    return null;
-  }
-  const meaningful = normalized.filter((w) => !NAME_PARTICLES.has(w));
-  if (meaningful.length < 2) return null;
-  // La secretaria/doctora nombradas en el chat no son la paciente.
-  const joined = meaningful.join(' ');
-  if (joined === 'ines carranza' || joined.startsWith('blanca carranza')) {
-    return null;
-  }
-  const allLower = words.every((w) => w === w.toLowerCase());
-  const allUpper = words.every((w) => w === w.toUpperCase());
-  if (!allLower && !allUpper) return words.join(' ');
-  return words
-    .map((w, i) =>
-      NAME_PARTICLES.has(normalized[i]) && i > 0
-        ? normalized[i]
-        : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase(),
-    )
-    .join(' ');
-}
+// La validación vive en lib/patient-name y la comparten Messenger,
+// booking, panel, intake y notificaciones: una frase conversacional
+// no puede entrar por una ruta y reutilizarse por otra.
+const cleanFullName = validatePatientFullName;
 
 /**
  * Nombre completo dejado en Messenger, extraído EN SERVIDOR. Los
@@ -5282,9 +5203,10 @@ export async function ensureMessengerAppointmentHold(
       : null;
     const chatContact = await contactFromConversation(env, ctx);
     if (
-      knownPatient?.full_name &&
+      knownPatient &&
+      cleanFullName(knownPatient.full_name ?? '') &&
       chatContact.fullName &&
-      !samePersonName(knownPatient.full_name, chatContact.fullName) &&
+      !samePersonName(knownPatient.full_name ?? '', chatContact.fullName) &&
       !chatContact.fullNameCorrection
     ) {
       return { status: 'skip' };
@@ -5333,8 +5255,8 @@ export async function ensureMessengerAppointmentHold(
         return { status: 'skip' };
       }
       if (
-        contactOwner.full_name &&
-        !samePersonName(contactOwner.full_name, fullName) &&
+        cleanFullName(contactOwner.full_name ?? '') &&
+        !samePersonName(contactOwner.full_name ?? '', fullName) &&
         !chatContact.fullNameCorrection
       ) {
         return { status: 'skip' };
@@ -5530,9 +5452,9 @@ async function updateKnownPatientFicha(
   data: { fullName: string; patientPhone: string; patientEmail: string | null },
 ): Promise<void> {
   if (
-    !knownPatient.full_name ||
+    !cleanFullName(knownPatient.full_name ?? '') ||
     chatContact.fullNameCorrection ||
-    samePersonName(knownPatient.full_name, data.fullName)
+    samePersonName(knownPatient.full_name ?? '', data.fullName)
   ) {
     await env.DB.prepare(
       `UPDATE patients SET full_name = ?, updated_at = ?
@@ -5815,10 +5737,7 @@ async function executeToolInternal(
         // Nombre plausible: sin correo, teléfono, dígitos ni símbolos
         // raros que el modelo haya colado como "nombre". El nombre
         // completo definitivo se resuelve abajo en servidor.
-        if (
-          patientName.length > 80 ||
-          !/^[\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){0,5}$/u.test(patientName)
-        ) {
+        if (!isPlausiblePatientNameArg(patientName)) {
           return {
             created: false,
             fullNameRequired: true,
@@ -5949,9 +5868,10 @@ async function executeToolInternal(
               'Los datos no coinciden con la ficha de quien escribe o parecen de otra persona. No reserves ni sobrescribas datos; pide amable que confirme si la cita es para ella y que deje sus propios datos, o escala a una persona del equipo.',
           };
           if (
-            knownPatient?.full_name &&
+            knownPatient &&
+            cleanFullName(knownPatient.full_name ?? '') &&
             chatContact.fullName &&
-            !samePersonName(knownPatient.full_name, chatContact.fullName) &&
+            !samePersonName(knownPatient.full_name ?? '', chatContact.fullName) &&
             !chatContact.fullNameCorrection
           ) {
             return identityConflict;
@@ -6008,8 +5928,8 @@ async function executeToolInternal(
               return identityConflict;
             }
             if (
-              contactOwner.full_name &&
-              !samePersonName(contactOwner.full_name, fullName) &&
+              cleanFullName(contactOwner.full_name ?? '') &&
+              !samePersonName(contactOwner.full_name ?? '', fullName) &&
               !chatContact.fullNameCorrection
             ) {
               return identityConflict;
@@ -6179,6 +6099,7 @@ async function executeToolInternal(
                   holdId: ownHoldId,
                   notifyChannel: patientEmail ? 'both' : 'messenger',
                   consent: true,
+                  patientFullName: fullName,
                   notes: `Reserva vía Messenger con asistente IA · Paciente: ${coverage} · ${visitType}`,
                 },
                 bookingOpts,
@@ -6301,9 +6222,9 @@ async function executeToolInternal(
           // (o corrección explícita): una paciente existente resuelta
           // por contacto conserva su nombre si no coincide.
           if (
-            !contactOwner?.full_name ||
+            !cleanFullName(contactOwner?.full_name ?? '') ||
             chatContact.fullNameCorrection ||
-            samePersonName(contactOwner.full_name, fullName)
+            samePersonName(contactOwner?.full_name ?? '', fullName)
           ) {
             await env.DB.prepare(
               `UPDATE patients
@@ -6618,7 +6539,7 @@ async function executeToolInternal(
               appointmentId: String(appt.id),
               patientName:
                 typeof appt.patient_name === 'string'
-                  ? appt.patient_name
+                  ? patientNameForDisplay(appt.patient_name)
                   : null,
               serviceName:
                 typeof service.name === 'string' ? service.name : null,

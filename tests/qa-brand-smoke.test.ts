@@ -6,10 +6,21 @@
 import { describe, it, expect } from 'vitest';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { BRAND_HTML } from '../worker/routes/brand';
 
 const execFileAsync = promisify(execFile);
 
 describe('smoke de marca Recepcion Medica', () => {
+  it('landing publica precio vigente y activación concierge sin prometer WhatsApp', () => {
+    expect(BRAND_HTML).toContain('$2,500 MXN/mes');
+    expect(BRAND_HTML).toContain('$2,500 MXN al mes');
+    expect(BRAND_HTML).toContain('instalación y soporte incluidos');
+    expect(BRAND_HTML).toContain('Tú no instalas nada');
+    expect(BRAND_HTML).toContain('no incluye\nWhatsApp ni llamadas');
+    expect(BRAND_HTML).not.toContain('$2,000');
+  });
+
+
   it('self-test sintético pasa 10/10 sin red ni PII', async () => {
     const { stdout } = await execFileAsync(
       process.execPath,

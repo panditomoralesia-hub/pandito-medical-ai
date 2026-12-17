@@ -225,7 +225,7 @@ async function makeWorld(envOver: Record<string, string | undefined> = {}) {
     db.insert(
       `INSERT INTO patients (id, tenant_id, full_name, phone, email, preferred_channel, messenger_psid, notes)
        VALUES (?, ?, ?, '5550000002', ?, 'both', ?, ?)`,
-      `patient-${t}`, `tenant-${t}`, `Paciente-${T}`, `paciente-${t}@ejemplo.mx`,
+      `patient-${t}`, `tenant-${t}`, t === 'a' ? 'Ana López' : 'Beatriz López', `paciente-${t}@ejemplo.mx`,
       t === 'a' ? 'PSID-SECRETO-A-1234567890' : 'PSID-SECRETO-B-0987654321', `NotaPaciente-${T}`,
     );
     db.insert(
@@ -243,7 +243,7 @@ async function makeWorld(envOver: Record<string, string | undefined> = {}) {
                              full_name, phone, email, notify_channel, consent_given, consent_at, status, notes)
        VALUES (?, ?, ?, ?, ?, ?, ?, '5550000003', ?, 'email', 1, ?, 'waiting', ?)`,
       `wait-${t}`, `tenant-${t}`, `clinic-${t}`, `service-${t}`, `doctor-${t}`, `patient-${t}`,
-      `Espera-${T}`, `espera-${t}@ejemplo.mx`, nowIso, `NotaEspera-${T}`,
+      t === 'a' ? 'Espera López' : 'Espera Martínez', `espera-${t}@ejemplo.mx`, nowIso, `NotaEspera-${T}`,
     );
     db.insert(
       `INSERT INTO conversations (id, tenant_id, patient_id, channel, external_id, status, unread_count, last_message_at)
@@ -334,7 +334,7 @@ async function makeWorld(envOver: Record<string, string | undefined> = {}) {
     `INSERT INTO waitlist (id, tenant_id, clinic_id, service_id, doctor_id, patient_id, appointment_id,
                            full_name, notify_channel, status, notes)
      VALUES ('wait-a-cruzada', 'tenant-a', 'clinic-b', 'service-b', 'doctor-b', 'patient-b',
-             'appt-b', 'Espera-Cruzada-A', 'email', 'waiting', 'NotaCruzada-A')`,
+             'appt-b', 'Espera Cruzada', 'email', 'waiting', 'NotaCruzada-A')`,
   );
   db.insert(
     `INSERT INTO conversations (id, tenant_id, patient_id, channel, external_id, status, unread_count)
@@ -730,8 +730,8 @@ describe('QA tenant-audit: roles por endpoint (conductual)', () => {
       const ghostBody = await textOf(ghost);
       expect(ghost.status, `${path} superadmin fantasma`).toBe(404);
       expect(ghostBody, path).toContain('tenant_not_found');
-      expect(ghostBody, path).not.toContain('Paciente-A');
-      expect(ghostBody, path).not.toContain('Paciente-B');
+      expect(ghostBody, path).not.toContain('Ana López');
+      expect(ghostBody, path).not.toContain('Beatriz López');
       expectNoSecrets(ghostBody, `${path} (fantasma)`);
     }
     // Tampoco muta: crear en un tenant fantasma no deja fila huérfana.
@@ -760,9 +760,9 @@ const READ_CASES: [string, string, string][] = [
   ['/api/admin/dashboard', 'Consultorio A', 'Consultorio B'],
   ['/api/admin/meta', 'Clinica-A', 'Clinica-B'],
   ['/api/admin/appointments', 'PM-AUDITA', 'PM-AUDITB'],
-  ['/api/admin/waitlist?status=all', 'Espera-A', 'Espera-B'],
-  ['/api/admin/patients', 'Paciente-A', 'Paciente-B'],
-  ['/api/admin/patients/patient-a', 'Paciente-A', 'Paciente-B'],
+  ['/api/admin/waitlist?status=all', 'Espera López', 'Espera Martínez'],
+  ['/api/admin/patients', 'Ana López', 'Beatriz López'],
+  ['/api/admin/patients/patient-a', 'Ana López', 'Beatriz López'],
   ['/api/admin/services', 'Servicio-A', 'Servicio-B'],
   ['/api/admin/business-hours', 'Clinica-A', 'Clinica-B'],
   ['/api/admin/blocked-slots', 'Bloqueo-A', 'Bloqueo-B'],
@@ -836,7 +836,7 @@ describe('QA tenant-audit: lecturas admin aisladas por tenant', () => {
     expect(normalAppt.patientId).toBe('patient-a');
     // Waitlist cruzada: ids enlazados de B salen null y sin nombres de B.
     const wl = await jsonOf(await w.req('/api/admin/waitlist?status=all', { user: 'user-admin-a' }));
-    const crossWl = (wl.waitlist as Row[]).find((x) => x.fullName === 'Espera-Cruzada-A')!;
+    const crossWl = (wl.waitlist as Row[]).find((x) => x.fullName === 'Espera Cruzada')!;
     expect(crossWl).toBeTruthy();
     for (const k of ['clinicId', 'serviceId', 'doctorId', 'patientId', 'appointmentId']) {
       expect(crossWl[k] ?? null, `waitlist cruzada ${k}`).toBeNull();
@@ -955,7 +955,7 @@ describe('QA tenant-audit: CSV de pacientes solo admin', () => {
       const res = await w.req('/api/admin/patients/export.csv', { user });
       expect(res.status, `CSV como ${user ?? 'sin-sesión'}`).toBe(status);
       const body = await textOf(res);
-      expect(body).not.toContain('Paciente-A');
+      expect(body).not.toContain('Ana López');
       expectNoSecrets(body, `CSV (${user ?? 'sin-sesión'})`);
     }
     const res = await w.req('/api/admin/patients/export.csv', { user: 'user-admin-a' });
@@ -964,15 +964,16 @@ describe('QA tenant-audit: CSV de pacientes solo admin', () => {
     expect(res.headers.get('content-disposition')).toContain('pacientes.csv');
     expect(res.headers.get('cache-control')).toContain('no-store');
     const csv = await textOf(res);
-    expect(csv).toContain('Paciente-A');
-    expect(csv).not.toContain('Paciente-B');
+    expect(csv).toContain('Ana López');
+    expect(csv).not.toContain('Beatriz López');
     // Anti inyección de fórmulas: el nombre que empieza con = va escapado.
-    expect(csv).toContain(`"'=PacienteFormula-A"`);
+    expect(csv).toContain('"Nombre pendiente","5550000004"');
+    expect(csv).not.toContain('=PacienteFormula-A');
     expectNoSecrets(csv, 'CSV A');
     const csvB = await textOf(await w.req(
       '/api/admin/patients/export.csv?tenantId=tenant-b', { user: 'user-superadmin' }));
-    expect(csvB).toContain('Paciente-B');
-    expect(csvB).not.toContain('Paciente-A');
+    expect(csvB).toContain('Beatriz López');
+    expect(csvB).not.toContain('Ana López');
     // La exportación queda auditada en el tenant correcto, sin PII en metadata.
     const auditRow = w.db.one(
       "SELECT tenant_id, metadata_json FROM audit_logs WHERE action='patients.export' ORDER BY created_at DESC LIMIT 1")!;
@@ -1085,7 +1086,7 @@ describe('QA tenant-audit: mutaciones cruzadas rechazadas sin tocar al otro tena
       const res = await w.req(path, { user: 'user-admin-a', method, body });
       const text = await textOf(res);
       if (res.status !== 404) failures.push(`${method} ${path} como A: ${res.status} != 404 (${text.slice(0, 100)})`);
-      if (text.includes('Paciente-B') || text.includes('Mensaje-B')) {
+      if (text.includes('Beatriz López') || text.includes('Mensaje-B')) {
         failures.push(`${method} ${path} como A filtró datos de B`);
       }
       expectNoSecrets(text, `${method} ${path} (A sobre B)`);
@@ -1094,7 +1095,7 @@ describe('QA tenant-audit: mutaciones cruzadas rechazadas sin tocar al otro tena
     expect(w.db.one("SELECT status, notes FROM appointments WHERE id='appt-b'"))
       .toMatchObject({ status: 'confirmed', notes: 'NotaCita-B' });
     expect(w.db.one("SELECT status FROM waitlist WHERE id='wait-b'")!.status).toBe('waiting');
-    expect(w.db.one("SELECT full_name FROM patients WHERE id='patient-b'")!.full_name).toBe('Paciente-B');
+    expect(w.db.one("SELECT full_name FROM patients WHERE id='patient-b'")!.full_name).toBe('Beatriz López');
     expect(w.db.one("SELECT name, is_active FROM services WHERE id='service-b'"))
       .toMatchObject({ name: 'Servicio-B', is_active: 1 });
     expect(w.db.one("SELECT id FROM blocked_slots WHERE id='blocked-b'")).not.toBeNull();
@@ -1165,7 +1166,7 @@ describe('QA tenant-audit: mutaciones cruzadas rechazadas sin tocar al otro tena
       .toBe('tenant-a');
     const patch = await w.req('/api/admin/patients/patient-a', {
       user: 'user-admin-a', method: 'PATCH',
-      body: { fullName: 'Paciente-A', tenantId: 'tenant-b', tenant_id: 'tenant-b', id: 'patient-b' },
+      body: { fullName: 'Ana López', tenantId: 'tenant-b', tenant_id: 'tenant-b', id: 'patient-b' },
     });
     expect(patch.status).toBe(200);
     await textOf(patch);
@@ -1219,7 +1220,7 @@ describe('QA tenant-audit: superficie pública aislada', () => {
     for (const marker of ['Sitio-A', 'Servicio-A', 'Clinica-A', 'Dra-A', 'Pregunta-A', 'Privacidad-A']) {
       expect(bodyA, `site A debe traer ${marker}`).toContain(marker);
     }
-    for (const marker of ['Sitio-B', 'Servicio-B', 'Clinica-B', 'Dra-B', 'Paciente-A',
+    for (const marker of ['Sitio-B', 'Servicio-B', 'Clinica-B', 'Dra-B', 'Ana López',
       'Servicio-A-Inactivo', 'Clinica-A-Inactiva', 'Dra-A-Inactiva', 'Tono-A']) {
       expect(bodyA.includes(marker), `site A no debe traer ${marker}`).toBe(false);
     }
@@ -1266,9 +1267,9 @@ describe('QA tenant-audit: superficie pública aislada', () => {
     expect(res.status).toBe(200);
     const body = await textOf(res);
     expectNoSecrets(body, 'manage A');
-    expect(body).toContain('Paciente-A');
+    expect(body).toContain('Ana López');
     expect(body).toContain('Direccion-A');
-    expect(body).not.toContain('Paciente-B');
+    expect(body).not.toContain('Beatriz López');
     expect(body).not.toContain('Direccion-B');
     expect(body).not.toContain('NotaCita-A');
     const json = JSON.parse(body) as Row;
@@ -1277,8 +1278,8 @@ describe('QA tenant-audit: superficie pública aislada', () => {
     const resB = await w.req(`/api/public/manage/${MANAGE_TOKEN_B}`);
     expect(resB.status).toBe(200);
     const bodyB = await textOf(resB);
-    expect(bodyB).toContain('Paciente-B');
-    expect(bodyB).not.toContain('Paciente-A');
+    expect(bodyB).toContain('Beatriz López');
+    expect(bodyB).not.toContain('Ana López');
     expectNoSecrets(bodyB, 'manage B');
     const bad = await w.req('/api/public/manage/token-invalido-0123456789abcdef');
     expect(bad.status).toBe(404);
@@ -1290,7 +1291,7 @@ describe('QA tenant-audit: superficie pública aislada', () => {
     // siteverify (mock) en cada POST; sin eso sería 503 fail-closed.
     const siteverify = mockTurnstileSiteverify();
     const w = await makeWorld();
-    const patient = { fullName: 'Espera-Publica-A', email: 'espera-publica-a@ejemplo.mx' };
+    const patient = { fullName: 'Espera Pública', email: 'espera-publica-a@ejemplo.mx' };
     for (const [label, extra] of [
       ['servicio B', { serviceId: 'service-b' }],
       ['clínica B', { clinicId: 'clinic-b' }],
@@ -1341,7 +1342,7 @@ describe('QA tenant-audit: superficie pública aislada', () => {
       return (JSON.parse(body) as Row).waitlist as Row;
     };
     // Llave por correo.
-    const byEmail = { fullName: 'Espera-Compartida', email: 'compartida@ejemplo.mx' };
+    const byEmail = { fullName: 'Espera Compartida', email: 'compartida@ejemplo.mx' };
     const a1 = await post('consultorio-a', byEmail);
     const b1 = await post('consultorio-b', byEmail);
     expect(b1.id, 'el alta en B no debe devolver la fila de A').not.toBe(a1.id);
@@ -1355,24 +1356,24 @@ describe('QA tenant-audit: superficie pública aislada', () => {
       "SELECT COUNT(*) n FROM waitlist WHERE tenant_id='tenant-a' AND email='compartida@ejemplo.mx'",
     )!.n)).toBe(1);
     // Llave por teléfono (sin correo: el teléfono identifica).
-    const byPhone = { fullName: 'Espera-Telefono', phone: '5551112222' };
+    const byPhone = { fullName: 'Espera García', phone: '5551112222' };
     const pa1 = await post('consultorio-a', byPhone, { notifyChannel: 'messenger' });
     const pb1 = await post('consultorio-b', byPhone, { notifyChannel: 'messenger' });
     expect(pb1.id, 'el alta telefónica en B no debe devolver la fila de A').not.toBe(pa1.id);
     expect(w.db.query(
-      "SELECT tenant_id FROM waitlist WHERE full_name='Espera-Telefono' ORDER BY tenant_id",
+      "SELECT tenant_id FROM waitlist WHERE full_name='Espera García' ORDER BY tenant_id",
     ).map((r) => r.tenant_id)).toEqual(['tenant-a', 'tenant-b']);
     const pa2 = await post('consultorio-a', byPhone, { notifyChannel: 'messenger' });
     expect(pa2.id).toBe(pa1.id);
     expect(Number(w.db.one(
-      "SELECT COUNT(*) n FROM waitlist WHERE tenant_id='tenant-a' AND full_name='Espera-Telefono'",
+      "SELECT COUNT(*) n FROM waitlist WHERE tenant_id='tenant-a' AND full_name='Espera García'",
     )!.n)).toBe(1);
     expectSiteverifyCalls(siteverify, 6); // un token verificado por POST
   });
 
   it('waitlist fuera de demo sin llaves Turnstile => 503 fail-closed sin insertar; una sola llave => 503 misconfigured', async () => {
     const fetchSpy = spyFetch();
-    const patient = { fullName: 'Espera-Sin-Turnstile', email: 'sin-turnstile@ejemplo.mx' };
+    const patient = { fullName: 'Espera Martínez', email: 'sin-turnstile@ejemplo.mx' };
     for (const [envOver, code] of [
       [{ TURNSTILE_SECRET_KEY: undefined, TURNSTILE_SITE_KEY: undefined }, 'turnstile_not_configured'],
       [{ TURNSTILE_SITE_KEY: undefined }, 'turnstile_misconfigured'],

@@ -11,7 +11,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Hono } from 'hono';
-import { requireSameOrigin } from '../worker/auth/middleware';
+import { rbacDenies, requireSameOrigin } from '../worker/auth/middleware';
 import { sha256hex } from '../worker/lib/db';
 import type { AppEnv } from '../worker/lib/types';
 import {
@@ -378,6 +378,15 @@ describe('subida y emparejamiento', () => {
     const approve = await post(ctx, `/api/admin/results/${result.id}/approve`, ctx.cookies.admin);
     expect(approve.status).toBe(403); // aprueba la doctora, no administración
     expect(ctx.fetchMock).not.toHaveBeenCalled();
+    // Defensa en profundidad: recepción tampoco pasa el RBAC mínimo,
+    // aunque una ruta de resultados perdiera su requireRole.
+    expect(rbacDenies('receptionist', 'GET', '/api/admin/results')).toBe(true);
+    expect(rbacDenies('receptionist', 'POST', '/api/admin/results/x/approve')).toBe(true);
+    expect(rbacDenies('doctor', 'GET', '/api/admin/results')).toBe(false);
+    // La vista no ofrece a clinic_admin el botón que el servidor rechaza.
+    const ui = readFileSync(join(process.cwd(), 'src/admin/views/Results.tsx'), 'utf8');
+    expect(ui).toContain("const puedeAprobar = role === 'doctor' || role === 'superadmin'");
+    expect(ui).toContain('Administración no puede aprobar resultados');
   });
 });
 

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, Bot, Clock, Info, Mail, MessagesSquare, Pause, Play, RefreshCw,
-  Search, Send, TriangleExclamationPoint, UserRound, X, Zap,
+  ArrowLeft, Bot, MessagesSquare, Pause, Play, RefreshCw,
+  Search, Send, UserRound, X, Zap,
 } from 'lucide-react';
-import { Alert, Badge, Button, Input, Textarea } from '../../components';
+import { Alert, Button, Input, Textarea } from '../../components';
 import { adminApi, ApiError, errMsg } from '../../lib/api';
 import { fmtDay, fmtWhen, LoadState, PageHeader, useLoad, type Toast } from '../ui';
 
@@ -219,6 +219,9 @@ function deliveryLabel(m: Message): { text: string; warn: boolean } | null {
   }
   if (m.delivery === 'failed') return { text: 'No se envió (el canal no lo confirmó)', warn: true };
   if (m.delivery === 'sent') return { text: 'Enviado (confirmado por el canal)', warn: false };
+  if (m.delivery === 'accepted_by_zernio') {
+    return { text: 'Aceptado por Zernio: entrega final en Messenger no confirmada', warn: true };
+  }
   if (m.delivery === 'accepted_by_zapier') {
     return { text: 'Aceptado por Zapier (accepted_by_zapier): entrega final en Messenger no confirmada', warn: true };
   }
@@ -232,11 +235,15 @@ function deliveryLabel(m: Message): { text: string; warn: boolean } | null {
 }
 const senderLabel = (m: Message): string => {
   const s = m.senderType ?? m.sender_type;
-  if (s === 'ai') return 'IA';
+  if (s === 'ai') return 'Inés';
   if (s === 'human') return 'Equipo (humano)';
   if (s === 'system') return 'Sistema';
   return 'Paciente';
 };
+
+const initialsOf = (name: string) => name.trim().split(/\s+/).slice(0,2).map(x=>x[0]?.toUpperCase()).join('') || '?';
+const clockOf = (iso?: string | null) => { const t=parseTime(iso); return t===null?'':new Intl.DateTimeFormat('es-MX',{timeZone:'America/Mexico_City',hour:'numeric',minute:'2-digit',hour12:true}).format(t); };
+const shortStatus = (c: Conversation) => isClosedConv(c) ? 'Cerrada' : waitingHuman(c) ? 'Esperando persona' : aiHandling(c) ? 'Inés atiende' : 'Atiende humano';
 
 // Respuestas rápidas: solo datos confirmados. Se pegan en el cuadro para
 // revisarlas antes de enviar; nunca se mandan solas.
@@ -883,11 +890,6 @@ export default function Conversations({ toast }: { toast: Toast }) {
   // (clave utilizable + encendido, confirmado por ai-settings). Con el
   // motor apagado/sin clave, o sin dato del motor, el badge va en oro y
   // nombra el motivo real según el mode del servidor: no miente.
-  const aiBadgeTone = (c: Conversation): 'green' | 'gold' | 'gray' =>
-    isClosedConv(c) ? 'gray'
-      : waitingHuman(c) ? 'gold'
-        : attentionOf(c) === 'ai' ? (aiMotorOff || aiMotor === null ? 'gold' : 'green')
-          : attentionOf(c) === 'paused' || attentionOf(c) === 'unknown' ? 'gold' : 'gray';
   const aiBadgeLabel = (c: Conversation): string =>
     !aiHandling(c) ? attentionLabel(c)
       : aiMotorOff ? `IA en hilo · ${aiMotorOffLabel}`
@@ -918,689 +920,120 @@ export default function Conversations({ toast }: { toast: Toast }) {
           : 'Enviar respuesta';
 
   return (
-    <div>
+    <div className="wa-root">
       <div className={mobileThread ? 'hidden lg:block' : undefined}>
-        <PageHeader
-          title="Conversaciones"
-          desc="Bandeja de Messenger y correo en un solo lugar. La automatización es solo Messenger; el teléfono/WhatsApp 956 509 1964 es contacto humano visible, sin automatización. Las pacientes esperando persona van primero; al responder como persona, Inés se pausa en ese hilo. Revisa la ventana de 24 h antes de responder."
-          actions={
-            <div className="flex flex-wrap gap-2">
-              <Button
-                variant="outline" aria-pressed={!autoRefresh}
-                onClick={() => setAutoRefresh((v) => !v)}
-              >
-                {autoRefresh
-                  ? <><Pause className="size-4" /> Pausar auto-refresco</>
-                  : <><Play className="size-4" /> Reanudar auto-refresco</>}
-              </Button>
-              <Button variant="outline" loading={refreshing} onClick={() => void refreshAll()}>
-                <RefreshCw className="size-4" /> Actualizar
-              </Button>
-            </div>
-          }
-        />
-
-        {/* Estado honesto de canales: token presente no es conexión verificada. */}
-        <div className="mb-4 flex flex-wrap items-center gap-2 text-sm" role="status">
-          <Badge tone={channelConfig.messenger === false ? 'red' : channelConfig.messenger ? 'gold' : 'gray'}>
-            <MessagesSquare className="size-3.5" />
-            Messenger: {channelConfig.messenger === false
-              ? channelConfig.messengerStatus === 'disconnected'
-                ? 'sin token de página · desconectado'
-                : 'no puede enviar de verdad (token presente pero demo bloquea, o credencial no utilizable; detalle en Integraciones)'
-              : channelConfig.messenger ? 'token presente · sin verificar en vivo (se verifica al enviar/recibir)' : 'estado sin dato (solo administración lo consulta)'}
-          </Badge>
-          <Badge tone={channelConfig.email === false ? 'gold' : channelConfig.email ? 'gold' : 'gray'}>
-            <Mail className="size-3.5" />
-            Correo: {channelConfig.email === false
-              ? 'Resend no puede enviar de verdad (clave, remitente de dominio propio o demo por revisar en Integraciones · reply_to no usado)'
-              : channelConfig.email ? 'clave y remitente de dominio propio presentes · verificación en vivo pendiente · reply_to no usado' : 'estado sin dato (solo administración lo consulta)'}
-          </Badge>
-          <Badge tone={aiMotor === null ? 'gray' : 'gold'}>
-            <Bot className="size-3.5" />
-            IA DeepSeek: {aiMotor === null
-              ? 'estado sin dato (solo administración lo consulta)'
-              : aiMotorReason === 'sin_clave'
-                ? `cuenta con saldo pero sin clave cargada · apagada · modelo ${aiMotor.model}`
-                : aiMotorReason === 'no_utilizable'
-                  ? `clave presente pero no utilizable · apagada · modelo ${aiMotor.model}`
-                  : aiMotorReason === 'demo'
-                    ? `clave presente, demo bloquea llamadas reales · apagada · modelo ${aiMotor.model}`
-                    : !aiMotor.configured
-                      ? `motor no utilizable (motivo en IA e integraciones) · apagada · modelo ${aiMotor.model}`
-                      : !aiMotor.enabled
-                        ? `clave presente sin verificar en vivo · apagada en Sistema · modelo ${aiMotor.model}`
-                        : `clave presente sin verificar en vivo · encendida · modelo ${aiMotor.model}`}
-          </Badge>
-          {configStale && (
-            <Badge tone="gold">
-              <TriangleExclamationPoint className="size-3.5" />
-              Canales/motor: última lectura, sin reconfirmar (falló la reconfirmación)
-            </Badge>
-          )}
-          <span className="a-muted inline-flex items-center gap-1 text-xs">
-            <Clock className="size-3.5" /> Messenger solo permite responder dentro de las 24 h del último mensaje de la paciente.
-          </span>
+        <PageHeader title="Conversaciones" desc="Chats de Messenger y correo, como WhatsApp: elige una paciente a la izquierda y responde a la derecha. Esperando persona va primero."
+          actions={<div className="flex flex-wrap gap-2">
+            <Button variant="outline" aria-pressed={!autoRefresh} onClick={() => setAutoRefresh((v) => !v)}>{autoRefresh ? <><Pause className="size-4" /> Pausar auto-refresco</> : <><Play className="size-4" /> Reanudar auto-refresco</>}</Button>
+            <Button variant="outline" loading={refreshing} onClick={() => void refreshAll()}><RefreshCw className="size-4" /> Actualizar</Button>
+          </div>} />
+        <div className="mb-3 flex flex-wrap gap-2">
+          <button type="button" onClick={() => setFilter('pending')} className="wa-pill" style={counts.pending?{background:'#b91c1c',color:'#fff'}:undefined}>Esperando persona: {counts.pending}</button>
+          <button type="button" onClick={() => setFilter('unread')} className="wa-pill">Sin leer: {counts.unreadTotal}</button>
+          <button type="button" onClick={() => setFilter('ai')} className="wa-pill"><Bot className="size-4" /> {aiMotor && !aiMotorOff ? 'Inés atiende' : 'IA en hilo'}: {counts.ai}</button>
+          <button type="button" onClick={() => setFilter('human')} className="wa-pill"><UserRound className="size-4" /> Humano: {counts.human}</button>
         </div>
-        {(channelConfig.messenger === false && channelConfig.messengerDetail) && (
-          <p className="a-muted mb-2 text-xs leading-relaxed"><b>Messenger, según el servidor:</b> {channelConfig.messengerDetail}</p>
-        )}
-        {(channelConfig.email === false && channelConfig.emailDetail) && (
-          <p className="a-muted mb-4 text-xs leading-relaxed"><b>Correo (Resend), según el servidor:</b> {channelConfig.emailDetail}</p>
-        )}
-
-        {channelConfig.messenger === false && (
-          <Alert tone="info" className="mb-4">
-            <span className="font-semibold">
-              {channelConfig.messengerStatus === 'disconnected'
-                ? 'Messenger está desconectado: falta un token utilizable de la página.'
-                : 'Messenger no puede enviar de verdad ahorita (p. ej. el modo demo bloquea el envío aunque haya token; el motivo exacto está en IA e integraciones).'}
-            </span>{' '}
-            Puedes revisar los hilos y preparar respuestas, pero quedarán en cola de prueba
-            (<code>queued_test</code>) y <b>no llegarán a la paciente</b> hasta que el canal pueda enviar.
-            Nada se marca como enviado sin envío real.
-          </Alert>
-        )}
-
-        {/* Resumen de atención sobre los hilos cargados (tope 200): tocar
-            un indicador filtra la lista. «IA en hilo» es el permiso del
-            hilo; con el motor apagado/sin dato hoy atiende una persona. */}
-        <div className="mb-3 flex flex-wrap items-center gap-2" role="group" aria-label="Resumen de atención">
-          <button
-            type="button" aria-pressed={filter === 'pending'} onClick={() => setFilter('pending')}
-            className="min-h-11 cursor-pointer rounded-full px-3.5 text-sm font-semibold transition hover:opacity-85"
-            style={counts.pending > 0
-              ? { background: '#b91c1c', color: '#fff' }
-              : { background: 'var(--a-surface-2)', color: 'var(--a-text)' }}
-          >
-            {counts.pending > 0
-              ? `Esperando persona: ${counts.pending}`
-              : 'Nadie esperando persona'}
-          </button>
-          <button
-            type="button" aria-pressed={filter === 'human'} onClick={() => setFilter('human')}
-            className="min-h-11 cursor-pointer rounded-full px-3.5 text-sm font-semibold transition hover:opacity-85"
-            style={{ background: 'rgba(201,168,106,.28)', color: 'var(--a-text)' }}
-          >
-            <UserRound className="mr-1 inline size-4 align-[-2px]" />
-            Atiende humano: {counts.human}{counts.pending > 0 ? ' (incluye esperando persona)' : ''}
-          </button>
-          <button
-            type="button" aria-pressed={filter === 'ai'} onClick={() => setFilter('ai')}
-            className="min-h-11 cursor-pointer rounded-full px-3.5 text-sm font-semibold transition hover:opacity-85"
-            style={aiMotorOff || aiMotor === null
-              ? { background: 'rgba(201,168,106,.28)', color: 'var(--a-text)' }
-              : { background: 'rgba(46,125,91,.18)', color: 'var(--a-text)' }}
-          >
-            <Bot className="mr-1 inline size-4 align-[-2px]" />
-            IA en hilo: {counts.ai}
-            {aiMotorOff
-              ? ` (motor sin responder: hoy atiende una persona)`
-              : aiMotor === null
-                ? ' (motor sin dato aquí)'
-                : ' (motor encendido, sin verificar en vivo)'}
-          </button>
-          <button
-            type="button" aria-pressed={filter === 'unread'} onClick={() => setFilter('unread')}
-            className="min-h-11 cursor-pointer rounded-full px-3.5 text-sm font-semibold transition hover:opacity-85"
-            style={counts.unreadTotal > 0
-              ? { background: '#8a4b58', color: '#fff' }
-              : { background: 'var(--a-surface-2)', color: 'var(--a-text)' }}
-          >
-            Sin leer: {counts.unreadTotal} mensaje(s) en {counts.unread} hilo(s)
-          </button>
-          {counts.closed > 0 && (
-            <span className="a-muted text-xs">Cerradas (nadie atiende): {counts.closed}</span>
-          )}
-          {conversations.length >= 200 && (
-            <span className="a-muted text-xs">
-              Conteos solo de los 200 hilos cargados; puede haber más antiguos fuera.
-            </span>
-          )}
-        </div>
-
-        {/* Estado del auto-refresco: es lectura del panel, no conexión
-            con Messenger. Sin aria-live: no se anuncia cada 30 s. */}
-        <p className="a-muted mb-4 text-xs leading-relaxed" role="status">
-          {autoRefresh
-            ? <>Auto-refresco del panel cada {AUTO_REFRESH_MS / 1000} s con la pestaña visible
-              (se salta si está oculta, sin conexión, mientras envías o cambias la IA, y no
-              toca tu borrador).{autoRefreshing ? ' Actualizando…' : ''}</>
-            : <>Auto-refresco pausado por ti: los datos no se mueven solos.</>}{' '}
-          Última actualización del panel:{' '}
-          {lastUpdatedAt
-            ? `${relTime(new Date(lastUpdatedAt).toISOString(), now)} · ${fmtWhen(new Date(lastUpdatedAt).toISOString())}`
-            : 'aún sin primera lectura confirmada'}.{' '}
-          Esto solo relee lo guardado en la plataforma: no conecta Messenger ni garantiza
-          mensajes nuevos de la página
-          {channelConfig.messenger === false
-            ? ', y Messenger sigue sin poder enviar de verdad (ver aviso de arriba)'
-            : channelConfig.messenger === true
-              ? '; el token presente sigue sin verificar en vivo'
-              : '; el estado de Messenger sigue sin dato aquí'}.
-          {autoError && (
-            <span className="font-semibold" style={{ color: '#b91c1c' }}>
-              {' '}No se pudo auto-actualizar por completo: {autoError} Se muestran los datos
-              de la última lectura buena de cada parte; el reintento automático espera ~
-              {(AUTO_REFRESH_MS * Math.min(Math.max(autoFailures, 1), AUTO_REFRESH_MAX_MULTIPLIER)) / 1000} s
-              (espera creciente) o pulsa «Actualizar» para reintentarlo ya.
-            </span>
-          )}
-        </p>
+        <details className="a-muted mb-3 text-xs leading-relaxed">
+          <summary className="cursor-pointer font-semibold">Estado de canales e IA</summary>
+          <p className="mt-2">Messenger: {channelConfig.messenger===null ? 'sin dato aquí' : (channelConfig.messengerDetail ?? (channelConfig.messenger ? 'configurado, sin verificar en vivo' : 'no puede enviar de verdad'))} · Correo: {channelConfig.email===null ? 'sin dato aquí' : (channelConfig.emailDetail ?? (channelConfig.email ? 'configurado, sin verificar en vivo' : 'no puede enviar de verdad'))} · IA: {aiMotor===null?'sin dato aquí':aiMotorOff?aiMotorOffLabel:'encendida, sin verificar en vivo'}{configStale?' · última lectura sin reconfirmar':''}</p>
+          <p>{autoRefreshing?'Actualizando… · ':''}Auto-refresco cada 30 s{autoFailures?` · fallos seguidos: ${autoFailures}`:''} con pestaña visible. Última actualización: {lastUpdatedAt ? fmtWhen(new Date(lastUpdatedAt).toISOString()) : 'sin confirmar'}. Solo relee la plataforma; no garantiza mensajes nuevos de Messenger.</p>
+          {autoError && <p className="font-semibold text-red-700">No se pudo auto-actualizar: {autoError}</p>}
+          {channelConfig.messenger===false && <p><b>Messenger no puede enviar de verdad:</b> respuestas quedan en cola de prueba y no llegan a la paciente.</p>}
+        </details>
       </div>
 
-      <LoadState
-        loading={loading} error={error} hasData={!!data} onRetry={() => void reload()}
-        empty={conversations.length === 0}
-        emptyTitle="Sin conversaciones todavía"
-        emptyDesc="Cuando alguien escriba por Messenger o correo, el hilo aparecerá aquí. Si Messenger no puede recibir (sin token utilizable o demo bloqueando), todavía no puede entrar ningún mensaje nuevo de la página."
-      >
-        <div className="grid items-start gap-4 lg:grid-cols-[minmax(320px,5fr)_7fr]">
-          {/* ---------- Lista ---------- */}
-          <section
-            aria-label="Lista de conversaciones"
-            className={`a-surface flex-col rounded-3xl lg:sticky lg:top-6 lg:flex lg:max-h-[calc(100dvh-3rem)] ${mobileThread ? 'hidden' : 'flex'}`}
-          >
-            <div className="a-border sticky top-0 z-10 shrink-0 rounded-t-3xl border-b px-4 pb-3 pt-4 lg:static" style={{ background: 'var(--a-surface)' }}>
+      <LoadState loading={loading} error={error} hasData={!!data} onRetry={() => void reload()} empty={conversations.length===0} emptyTitle="Sin conversaciones todavía" emptyDesc="Cuando alguien escriba por Messenger o correo, el chat aparecerá aquí.">
+        <div className="wa-shell">
+          <section aria-label="Lista de conversaciones" className={`wa-list ${mobileThread?'hidden lg:flex':'flex'}`}>
+            <div className="wa-list-head">
               <div className="relative">
                 <Search className="a-muted pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2" />
-                <Input
-                  className="pl-11 pr-14" type="text" inputMode="search" autoComplete="off" value={query}
-                  placeholder="Buscar por nombre o mensaje…"
-                  aria-label="Buscar conversaciones"
-                  onChange={(e) => setQuery(e.target.value)}
-                />
-                {query && (
-                  <button
-                    type="button" aria-label="Limpiar búsqueda" onClick={() => setQuery('')}
-                    className="a-muted absolute right-1 top-1/2 grid size-11 -translate-y-1/2 cursor-pointer place-items-center rounded-full hover:opacity-70"
-                  >
-                    <X className="size-4" />
-                  </button>
-                )}
+                <Input className="wa-search pl-11 pr-11" type="text" inputMode="search" autoComplete="off" value={query} placeholder="Buscar paciente o mensaje…" aria-label="Buscar conversaciones" onChange={(e)=>setQuery(e.target.value)} />
+                {query && <button type="button" aria-label="Limpiar búsqueda" onClick={()=>setQuery('')} className="absolute right-1 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full"><X className="size-4" /></button>}
               </div>
-              <div className="mt-3 flex gap-2 overflow-x-auto pb-1 lg:flex-wrap" role="group" aria-label="Filtrar conversaciones">
-                {FILTERS.map((f) => (
-                  <button
-                    key={f.id} type="button" aria-pressed={filter === f.id}
-                    onClick={() => setFilter(f.id)}
-                    className="min-h-11 shrink-0 cursor-pointer rounded-full px-3.5 text-sm font-semibold transition hover:opacity-85"
-                    style={filter === f.id
-                      ? { background: '#8a4b58', color: '#fff' }
-                      : { background: 'var(--a-surface-2)', color: 'var(--a-text)' }}
-                  >
-                    {f.label} · {f.count}
-                  </button>
-                ))}
+              <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1" role="group" aria-label="Filtrar conversaciones">
+                {FILTERS.map(f=><button key={f.id} type="button" aria-pressed={filter===f.id} onClick={()=>setFilter(f.id)} className={`wa-chip ${filter===f.id?'wa-chip-on':''}`}>{f.label} · {f.count}</button>)}
               </div>
-              <p className="a-muted mt-2 text-xs">
-                {filtered.length} de {conversations.length} hilo(s). La búsqueda es local sobre lo
-                cargado (la API devuelve hasta 200, los más recientes, y no filtra por servidor).
-                {conversations.length >= 200 && (
-                  <span className="font-semibold"> Se llegó al tope de 200: puede haber hilos
-                  más antiguos que no están cargados ni salen en la búsqueda.</span>
-                )}
-              </p>
+              <p className="a-muted mt-1 text-[11px]">{filtered.length} de {conversations.length} chats cargados{conversations.length>=200?' · tope 200, puede haber más antiguos':''}</p>
             </div>
-
             <div className="min-h-0 flex-1 overflow-y-auto">
-              {filtered.length === 0 ? (
-                <div className="px-5 py-10 text-center">
-                  <p className="font-serif text-lg">Ningún hilo coincide</p>
-                  <p className="a-muted mt-1 text-sm">Prueba con otro nombre o quita el filtro.</p>
-                  <Button
-                    size="sm" variant="outline" className="mt-4"
-                    onClick={() => { setQuery(''); setFilter('all'); }}
-                  >
-                    Ver todas
-                  </Button>
-                </div>
-              ) : (
-                <ul className="divide-y" style={{ borderColor: 'var(--a-border)' }}>
-                  {filtered.map((c) => {
-                    const att = attentionOf(c);
-                    const unread = unreadOf(c);
-                    const lastAt = lastAtOf(c);
-                    return (
-                      <li key={c.id}>
-                        <button
-                          type="button" onClick={() => openConversation(c.id)}
-                          aria-current={c.id === selectedId ? 'true' : undefined}
-                          className="w-full cursor-pointer px-4 py-4 text-left transition hover:opacity-85 sm:px-5"
-                          style={c.id === selectedId
-                            ? { background: 'var(--a-accent-soft)', boxShadow: 'inset 4px 0 0 var(--a-accent)' }
-                            : waitingHuman(c)
-                              ? { boxShadow: 'inset 4px 0 0 #b91c1c' }
-                              : undefined}
-                        >
-                          <span className="flex items-center justify-between gap-2">
-                            <b className="min-w-0 truncate">{nameOf(c)}</b>
-                            <span className="flex shrink-0 items-center gap-1.5">
-                              {unread > 0 && <Badge tone="red">{unread} sin leer</Badge>}
-                              <Badge tone={isEmail(c) ? 'beige' : 'rose'}>
-                                {isEmail(c) ? <Mail className="size-3" /> : <MessagesSquare className="size-3" />}
-                                {isEmail(c) ? 'Correo' : 'Messenger'}
-                              </Badge>
-                            </span>
-                          </span>
-                          <span className="a-muted mt-1 line-clamp-2 block break-words text-sm">
-                            {c.lastMessage ?? c.last_message ?? 'Sin mensajes'}
-                          </span>
-                          <span className="mt-2 flex flex-wrap items-center gap-1.5">
-                            <Badge tone={aiBadgeTone(c)}>
-                              {aiHandling(c) ? <Bot className="size-3" /> : att === 'unknown' && !isClosedConv(c) ? <Info className="size-3" /> : <UserRound className="size-3" />}
-                              {aiBadgeLabel(c)}
-                            </Badge>
-                            {waitingHuman(c) ? (
-                              <Badge tone="red">
-                                <UserRound className="size-3" />
-                                Esperando persona{waitingSinceOf(c)
-                                  ? ` · ${relTime(waitingSinceOf(c)!, now) === 'ahora' ? 'desde ahora' : `desde ${relTime(waitingSinceOf(c)!, now)}`}`
-                                  : ''}
-                              </Badge>
-                            ) : c.status && c.status !== 'open' && (
-                              <Badge tone={c.status === 'closed' ? 'gray' : 'red'}>
-                                {STATUS_LABEL[c.status] ?? c.status}
-                              </Badge>
-                            )}
-                            {lastAt && (
-                              <span className="a-muted text-xs" title={fmtWhen(lastAt)}>
-                                {relTime(lastAt, now)} · {fmtWhen(lastAt)}
-                              </span>
-                            )}
-                          </span>
-                        </button>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
+              {filtered.length===0 ? <div className="px-5 py-10 text-center"><p className="font-serif text-lg">Ningún chat coincide</p><Button size="sm" variant="outline" className="mt-4" onClick={()=>{setQuery('');setFilter('all');}}>Ver todas</Button></div> :
+              <ul>{filtered.map(c=>{const unread=unreadOf(c);const lastAt=lastAtOf(c);return <li key={c.id}>
+                <button type="button" onClick={()=>openConversation(c.id)} aria-current={c.id===selectedId?'true':undefined} className={`wa-row ${c.id===selectedId?'wa-row-on':''}`}>
+                  <span className="wa-avatar" aria-hidden="true">{initialsOf(nameOf(c))}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-baseline justify-between gap-2"><b className="truncate">{nameOf(c)}</b><span className={`shrink-0 text-[11px] ${unread?'font-bold text-[#128c7e]':'a-muted'}`}>{lastAt?clockOf(lastAt):''}</span></span>
+                    <span className="mt-0.5 flex items-center justify-between gap-2">
+                      <span className={`truncate text-sm ${unread?'font-semibold':'a-muted'}`}>{c.lastMessage ?? c.last_message ?? 'Sin mensajes'}</span>
+                      {unread>0 && <span className="wa-unread" aria-label={`${unread} sin leer`}>{unread}</span>}
+                    </span>
+                    <span className="mt-1 flex flex-wrap items-center gap-x-1 gap-y-0.5 text-[11px]">
+                      <span className={waitingHuman(c)?'font-bold text-red-700':'a-muted'}>{shortStatus(c)}</span>
+                      <span className="a-muted">· {isEmail(c)?'Correo':'Messenger'}{lastAt?` · ${relTime(lastAt,now)}`:''}</span>
+                    </span>
+                  </span>
+                </button></li>;})}</ul>}
             </div>
           </section>
 
-          {/* ---------- Hilo ---------- */}
-          <section
-            aria-label="Conversación abierta"
-            className={`a-surface h-[calc(100dvh-7rem)] min-h-[440px] flex-col rounded-3xl lg:sticky lg:top-6 lg:flex lg:h-auto lg:max-h-[calc(100dvh-3rem)] lg:min-h-[560px] ${mobileThread ? 'flex' : 'hidden'}`}
-          >
-            {selected ? (
-              <>
-                <header className="a-border max-h-[42dvh] shrink-0 overflow-y-auto border-b px-4 py-4 sm:px-5 lg:max-h-none lg:overflow-visible">
-                  <div className="flex flex-wrap items-start justify-between gap-3">
-                    <div className="flex min-w-0 items-start gap-2">
-                      <button
-                        type="button" aria-label="Volver a la lista" onClick={() => setMobileThread(false)}
-                        className="a-surface2 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full lg:hidden"
-                      >
-                        <ArrowLeft className="size-5" />
-                      </button>
-                      <div className="min-w-0">
-                        <p className="truncate font-serif text-xl leading-tight">{nameOf(selected)}</p>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                          <Badge tone={isEmail(selected) ? 'beige' : 'rose'}>
-                            {isEmail(selected) ? <Mail className="size-3" /> : <MessagesSquare className="size-3" />}
-                            {isEmail(selected) ? 'Correo' : 'Facebook Messenger'}
-                          </Badge>
-                          <Badge tone={aiBadgeTone(selected)}>
-                            {aiHandling(selected) ? <Bot className="size-3" /> : attentionOf(selected) === 'unknown' && !isClosed ? <Info className="size-3" /> : <UserRound className="size-3" />}
-                            {aiBadgeLabel(selected)}
-                          </Badge>
-                          {selected.status && (
-                            <Badge tone={selected.status === 'closed' ? 'gray' : selected.status === 'pending' ? 'red' : 'beige'}>
-                              {STATUS_LABEL[selected.status] ?? selected.status}
-                            </Badge>
-                          )}
-                          {unreadOf(selected) > 0 && <Badge tone="red">{unreadOf(selected)} sin leer</Badge>}
-                        </div>
-                        {lastAtOf(selected) && (
-                          <p className="a-muted mt-1.5 text-xs">
-                            Última actividad {relTime(lastAtOf(selected), now)} · {fmtWhen(lastAtOf(selected))}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                    {selected.status === 'closed' ? (
-                      <Badge tone="gray"><Bot className="size-3.5" /> Cerrada · sin pausar/reactivar IA</Badge>
-                    ) : (
-                      <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row">
-                        {/* Pausar a Inés para atender yo: solo si aún no está
-                            pausada (responder como persona también la pausa). */}
-                        {!isPaused(selected) && attentionOf(selected) !== 'disabled' && (
-                          <Button
-                            size="sm" className="w-full sm:w-auto" variant="secondary"
-                            loading={toggling} onClick={() => void toggleAi('pause')}
-                          >
-                            <Pause className="size-4" /> Pausar a Inés y atender yo
-                          </Button>
-                        )}
-                        {/* Ya atendí: reactiva a Inés solo en este hilo y
-                            limpia el pendiente. Visible si está pausada o
-                            esperando persona (aunque la IA esté desactivada
-                            en el hilo: limpia el pendiente y se avisa). */}
-                        {(isPaused(selected) || waitingHuman(selected)) && (
-                          <Button
-                            size="sm" className="w-full sm:w-auto"
-                            variant={aiEnabled(selected) ? 'primary' : 'secondary'}
-                            loading={toggling} onClick={() => void toggleAi('resume')}
-                          >
-                            <Play className="size-4" />
-                            {aiEnabled(selected)
-                              ? aiMotorOff
-                                ? 'Ya atendí · devolver a Inés (motor sin responder)'
-                                : 'Ya atendí · devolver a Inés'
-                              : aiFlagKnown(selected)
-                                ? 'Ya atendí · limpiar pendiente (IA desactivada en este hilo)'
-                                : 'Ya atendí · devolver a Inés (IA sin confirmar)'}
-                          </Button>
-                        )}
-                        {!isPaused(selected) && !waitingHuman(selected)
-                          && attentionOf(selected) === 'disabled' && (
-                          <Badge tone="gray"><Bot className="size-3.5" /> IA desactivada en este hilo</Badge>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  <p className="a-surface2 mt-3 flex items-start gap-2 rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed">
-                    {aiHandling(selected) ? <Bot className="a-accent mt-0.5 size-4 shrink-0" /> : attentionOf(selected) === 'unknown' && !isClosed ? <Info className="a-accent mt-0.5 size-4 shrink-0" /> : <UserRound className="a-accent mt-0.5 size-4 shrink-0" />}
-                    <span>
-                      {isClosed && 'Conversación cerrada: nadie atiende aquí, ni la IA ni una persona, hasta que la paciente escriba de nuevo.'}
-                      {!isClosed && waitingHuman(selected) && (
-                        <b>
-                          Esperando persona{waitingSinceOf(selected)
-                            ? ` desde ${relTime(waitingSinceOf(selected)!, now)} (${fmtWhen(waitingSinceOf(selected)!)})`
-                            : ''}.{' '}
-                        </b>
-                      )}
-                      {!isClosed && waitingHuman(selected) && attentionOf(selected) === 'ai' && (
-                        'Inés aún no está pausada en este hilo: podría responder encima de ti. Páusala con el botón de arriba o responde como persona (al enviar se pausa sola en este hilo). '
-                      )}
-                      {!isClosed && attentionOf(selected) === 'ai' && (aiMotorOff
-                        ? (aiMotorReason === 'sin_clave'
-                          ? `Este hilo permite IA, pero el motor está apagado: la cuenta de DeepSeek tiene saldo y aún no tiene clave cargada en la plataforma (modelo ${aiMotor!.model}), así que hoy atiende una persona.`
-                          : aiMotorReason === 'no_utilizable'
-                            ? 'Este hilo permite IA, pero la clave de DeepSeek cargada no es utilizable (revisar en IA e integraciones), así que hoy atiende una persona.'
-                            : aiMotorReason === 'demo'
-                              ? 'Este hilo permite IA, pero el modo demo bloquea las llamadas reales a DeepSeek, así que hoy atiende una persona.'
-                              : aiMotorReason === 'apagado'
-                                ? 'Este hilo permite IA, pero está apagada en Sistema (IA e integraciones), así que hoy atiende una persona.'
-                                : 'Este hilo permite IA, pero el motor no puede responder (motivo en IA e integraciones), así que hoy atiende una persona.')
-                        : aiMotor === null
-                          ? 'Este hilo permite IA, pero aquí no se pudo consultar el estado del motor (solo administración lo ve): si el motor está apagado o sin clave, atiende una persona. Si vas a atender tú, paúsala igual.'
-                          : 'Inés puede responder en este hilo. Si vas a atender tú, páusala o responde como persona: al enviar, Inés se pausa en este hilo y no contesta encima.')}
-                      {!isClosed && attentionOf(selected) === 'paused' && (aiEnabled(selected)
-                        ? 'Inés está pausada solo en esta conversación y no contesta encima. Cuando termines, pulsa «Ya atendí · devolver a Inés»: retoma solo la recepción (información y agendar), no diagnostica ni valora síntomas; ante emergencia o duda clínica sigue derivando a persona/doctora.'
-                        : aiFlagKnown(selected)
-                          ? 'Inés está pausada y además desactivada para este hilo: devolverla limpia el pendiente, pero no la enciende.'
-                          : 'Inés está pausada y no se pudo confirmar si está activada para este hilo.')}
-                      {!isClosed && attentionOf(selected) === 'disabled' && 'Atiende una persona: la IA está desactivada para este hilo, así que aquí no se puede reactivar.'}
-                      {!isClosed && attentionOf(selected) === 'unknown' && 'No se pudo confirmar si la IA está activada en este hilo (el servidor no mandó ese dato): trátalo como que atiende una persona y páusala si vas a responder tú.'}
-                    </span>
-                  </p>
-
-                  {/* Ventana de 24 h (solo Messenger) */}
-                  {!isEmail(selected) ? (
-                    <div
-                      role="status"
-                      className="mt-3 rounded-2xl border px-3.5 py-3 text-sm leading-relaxed"
-                      style={{
-                        borderColor: win.state === 'open' && !windowPending ? 'rgba(46,125,91,.45)'
-                          : win.state === 'soon' || windowUnknown || windowPending ? 'rgba(201,168,106,.65)' : 'rgba(185,28,28,.45)',
-                        background: win.state === 'open' && !windowPending ? 'rgba(46,125,91,.08)'
-                          : win.state === 'soon' || windowUnknown || windowPending ? 'rgba(201,168,106,.14)' : 'rgba(185,28,28,.07)',
-                      }}
-                    >
-                      <p className="flex items-center gap-2 font-semibold">
-                        <Clock className="size-4 shrink-0" />
-                        Ventana de Messenger (24 h):{' '}
-                        {windowPending && 'sin confirmar todavía'}
-                        {!windowPending && win.state === 'open' && `abierta · quedan ${durationLabel(win.remainingMs)}`}
-                        {!windowPending && win.state === 'soon' && `cierra pronto · quedan ${durationLabel(win.remainingMs)}`}
-                        {!windowPending && win.state === 'expired' && 'cerrada'}
-                        {!windowPending && win.state === 'none' && (windowUnknown ? 'no se puede confirmar con lo cargado' : 'sin abrir')}
-                      </p>
-                      <p className="mt-1">
-                        {windowPending && (threadError
-                          ? <>El hilo no se pudo cargar, así que no se sabe si la ventana sigue abierta.
-                            Reintenta la carga antes de responder; el botón queda deshabilitado hasta confirmarlo.</>
-                          : <>Cargando los mensajes para calcular la ventana desde el último mensaje
-                            de la paciente. El botón se habilita al confirmarla.</>)}
-                        {!windowPending && win.lastInboundAt && win.expiresAt && win.state !== 'expired' && (
-                          <>Último mensaje de la paciente {relTime(win.lastInboundAt, now)} ({fmtWhen(win.lastInboundAt)}).
-                          Puedes responder hasta el {fmtWhen(win.expiresAt)}.</>
-                        )}
-                        {!windowPending && win.state === 'expired' && win.expiresAt && !windowUnknown && (
-                          <>Venció el {fmtWhen(win.expiresAt)} ({relTime(win.expiresAt, now)}). Meta no permite
-                          responder fuera de ventana: la paciente tiene que escribir de nuevo para reabrirla.
-                          Por eso el botón de envío está deshabilitado; si ya escribió, pulsa «Actualizar».</>
-                        )}
-                        {!windowPending && win.state === 'none' && !windowUnknown && (
-                          <>No hay mensaje entrante registrado en este hilo, así que la ventana no está abierta.
-                          Hasta que la paciente escriba, no se puede iniciar la conversación por Messenger.</>
-                        )}
-                        {!windowPending && windowUnknown && (
-                          <>Se cargaron los 500 mensajes más recientes y ninguno es de la paciente, así que
-                          su último mensaje pudo quedar fuera del recorte y la ventana no se puede confirmar
-                          aquí (no se inventa abierta ni cerrada). El botón queda habilitado: el servidor
-                          valida la ventana con el último entrante real y, si ya venció, el intento queda
-                          registrado como no enviado, nunca como enviado.</>
-                        )}
-                      </p>
-                      {!windowPending && (win.state === 'open' || win.state === 'soon') && (
-                        <div
-                          className="mt-2 h-1.5 overflow-hidden rounded-full"
-                          style={{ background: 'var(--a-border)' }}
-                          role="progressbar" aria-valuemin={0} aria-valuemax={100}
-                          aria-valuenow={Math.round(win.pct)}
-                          aria-label={`Queda ${durationLabel(win.remainingMs)} de la ventana de 24 horas`}
-                        >
-                          <div
-                            className="h-full rounded-full transition-all"
-                            style={{
-                              width: `${win.pct}%`,
-                              background: win.state === 'soon' ? 'var(--a-gold)' : '#2e7d5b',
-                            }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <p className="a-muted mt-3 flex items-start gap-2 text-sm">
-                      <Info className="mt-0.5 size-4 shrink-0" />
-                      Correo: no aplica la ventana de 24 h de Messenger.
-                      {channelConfig.email === false && ' Pero Resend no puede enviar de verdad (clave, remitente de dominio propio o demo por revisar en IA e integraciones; reply_to no se usa): la respuesta quedará en cola de prueba (queued_test), sin envío real.'}
-                      {channelConfig.email === true && ' Resend solo marca enviado si el proveedor confirma; clave y remitente de dominio propio están presentes según el servidor, con la verificación en vivo pendiente, y reply_to no se usa.'}
-                    </p>
-                  )}
-
-                  {(noTokenKnown || hasQueuedTest) && (
-                    <p className="mt-3 flex items-start gap-2 rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed"
-                      style={{ background: 'rgba(185,28,28,.08)' }}>
-                      <TriangleExclamationPoint className="mt-0.5 size-4 shrink-0 text-red-700 dark:text-red-300" />
-                      <span>
-                        {noTokenKnown
-                          ? <>{isEmail(selected)
-                              ? 'Resend no puede enviar de verdad (clave, remitente de dominio propio o demo; reply_to no se usa)'
-                              : channelConfig.messengerStatus === 'disconnected'
-                                ? 'Sin token utilizable de la página de Messenger'
-                                : 'Messenger no puede enviar de verdad (p. ej. demo bloquea aunque haya token)'}: lo que
-                            respondas se guarda como cola de prueba (<code>queued_test</code>) y{' '}
-                            <b>no se envía</b> a la paciente.</>
-                          : <>Este hilo tiene mensajes en cola de prueba (<code>queued_test</code>): se guardaron
-                            sin canal configurado y <b>nunca se enviaron</b>. Revisa el estado del canal antes de responder.</>}
-                      </span>
-                    </p>
-                  )}
-                  {selected.status === 'closed' && (
-                    <p className="a-muted mt-3 flex items-start gap-2 text-sm">
-                      <Info className="mt-0.5 size-4 shrink-0" />
-                      Esta conversación está cerrada: el servidor rechaza responder o pausar/reactivar la IA en hilos cerrados, así que aquí no se ofrece ninguno de los dos. Si la paciente escribe de nuevo, el hilo nuevo o reabierto aparecerá en la lista.
-                    </p>
-                  )}
-                </header>
-
-                <div
-                  ref={scrollRef}
-                  className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-4 sm:px-5"
-                  onScroll={(e) => {
-                    const el = e.currentTarget;
-                    setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 120);
-                  }}
-                >
-                  {threadLoading && <p className="a-muted text-sm" role="status">Cargando mensajes…</p>}
-                  {threadError && (
-                    <Alert tone="error">
-                      No se pudo cargar el hilo. {threadError}{' '}
-                      <button
-                        type="button" className="inline-flex min-h-11 cursor-pointer items-center px-2 font-semibold underline"
-                        onClick={() => void loadThread(selected.id)}
-                      >
-                        Reintentar
-                      </button>
-                    </Alert>
-                  )}
-                  {!threadLoading && !threadError && messages.length === 0 && (
-                    <p className="a-muted text-sm">Este hilo aún no tiene mensajes registrados.</p>
-                  )}
-                  {threadTruncated && (
-                    <Alert tone="info">
-                      Se cargaron los 500 mensajes más recientes (el tope de la API):
-                      el historial anterior quedó fuera. La ventana de 24 h de arriba se
-                      calcula del último mensaje de la paciente entre los cargados; si
-                      ninguno cargado es suyo, la ventana no se puede confirmar aquí.
-                    </Alert>
-                  )}
-                  {messages.map((m, i) => {
-                    const outbound = m.direction === 'outbound';
-                    const sender = m.senderType ?? m.sender_type;
-                    const delivery = deliveryLabel(m);
-                    const at = m.createdAt ?? m.created_at ?? '';
-                    const prevAt = i > 0 ? (messages[i - 1].createdAt ?? messages[i - 1].created_at ?? '') : '';
-                    const newDay = parseTime(at) !== null
-                      && (parseTime(prevAt) === null || fmtDay(at) !== fmtDay(prevAt));
-                    return (
-                      <div key={m.id}>
-                        {newDay && (
-                          <p className="a-muted my-3 text-center text-xs font-semibold capitalize">{fmtDay(at)}</p>
-                        )}
-                        <div className={outbound ? 'flex justify-end' : 'flex justify-start'}>
-                          <div
-                            className="max-w-[88%] rounded-3xl px-4 py-3 text-sm leading-relaxed [overflow-wrap:anywhere] sm:max-w-[78%]"
-                            style={outbound
-                              ? { background: '#8a4b58', color: '#fff', borderBottomRightRadius: 8 }
-                              : { background: 'var(--a-surface-2)', borderBottomLeftRadius: 8 }}
-                          >
-                            <p className="whitespace-pre-wrap">{m.body}</p>
-                            <p className="mt-1.5 flex flex-wrap items-center gap-1 text-[11px] opacity-80">
-                              {sender === 'ai' ? <Bot className="size-3" /> : <UserRound className="size-3" />}
-                              <span>{senderLabel(m)} · {fmtWhen(at)}</span>
-                              {delivery && (
-                                <span className={delivery.warn ? 'font-bold' : undefined}>
-                                  · {delivery.text}
-                                </span>
-                              )}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+          <section aria-label="Conversación abierta" className={`wa-thread ${mobileThread?'flex':'hidden lg:flex'}`}>
+            {selected ? <>
+              <header className="wa-thread-head">
+                <button type="button" aria-label="Volver a la lista" onClick={()=>setMobileThread(false)} className="grid size-11 shrink-0 place-items-center rounded-full lg:hidden"><ArrowLeft className="size-5" /></button>
+                <span className="wa-avatar wa-avatar-light" aria-hidden="true">{initialsOf(nameOf(selected))}</span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-semibold leading-tight">{nameOf(selected)}</p>
+                  <p className="truncate text-xs opacity-90">{shortStatus(selected)} · {isEmail(selected)?'Correo':'Messenger'}{lastAtOf(selected)?` · última actividad ${relTime(lastAtOf(selected),now)}`:''}</p>
                 </div>
+                {!isClosed && <div className="flex shrink-0 gap-2">
+                  {!isPaused(selected) && attentionOf(selected)!=='disabled' && <button type="button" disabled={toggling} onClick={()=>void toggleAi('pause')} className="wa-head-btn"><Pause className="size-4" /><span className="hidden sm:inline">Pausar a Inés</span><span className="sm:hidden">Pausar</span></button>}
+                  {(isPaused(selected)||waitingHuman(selected)) && <button type="button" disabled={toggling} onClick={()=>void toggleAi('resume')} className="wa-head-btn wa-head-btn-main"><Play className="size-4" /><span className="hidden sm:inline">Ya atendí · devolver a Inés</span><span className="sm:hidden">Devolver</span></button>}
+                </div>}
+              </header>
 
-                {!followingThread && unreadOf(selected) > 0 && (
-                  <div className="a-border flex shrink-0 flex-wrap items-center justify-between gap-2 border-t px-4 py-2.5 text-sm sm:px-5" role="status">
-                    <span>
-                      Hay {unreadOf(selected)} mensaje(s) sin leer en este hilo. No se cargaron
-                      solos porque estás leyendo historial y no se marcan leídos sin verse.
-                    </span>
-                    <Button
-                      size="sm" variant="secondary"
-                      onClick={() => { setFollowing(true); void loadThread(selected.id, true); }}
-                    >
-                      Ver mensajes nuevos
-                    </Button>
-                  </div>
-                )}
-                <footer className="a-border shrink-0 border-t px-4 py-4 sm:px-5">
-                  {lastNotice?.conversationId === selected.id && (
-                    <Alert tone={lastNotice.sent ? 'success' : lastNotice.delivery === 'queued_test' || lastNotice.delivery === 'accepted_by_zapier' ? 'info' : 'error'} className="mb-3">
-                      {lastNotice.detail}
-                    </Alert>
-                  )}
-                  <p className="mb-2 flex items-center gap-1.5 text-sm font-semibold">
-                    <Zap className="a-accent size-4" /> Respuestas rápidas · chequeo $1,200
-                  </p>
-                  <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-2 lg:flex-wrap" aria-label="Respuestas rápidas">
-                    {QUICK_REPLIES.map((q) => (
-                      <button
-                        key={q.label} type="button" disabled={sending || isClosed}
-                        onClick={() => insertQuickReply(q.text)}
-                        className="a-surface2 min-h-11 shrink-0 cursor-pointer rounded-full px-4 text-sm font-medium transition hover:opacity-80 disabled:opacity-50"
-                      >
-                        {q.label}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="a-muted mb-3 hidden text-xs sm:block">
-                    Se pegan en el cuadro para que las revises y ajustes; no se envían solas.
-                  </p>
-                  <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
-                    <Textarea
-                      ref={textareaRef}
-                      className="max-h-[76px] flex-1 sm:max-h-none"
-                      rows={3}
-                      value={reply}
-                      disabled={isClosed}
-                      aria-label="Responder como persona"
-                      placeholder={isClosed
-                        ? 'Conversación cerrada: no se puede responder desde aquí'
-                        : attentionOf(selected) === 'ai'
-                          ? aiMotorOff
-                            ? 'Responder como persona… (IA en hilo, motor sin responder)'
-                            : aiMotor === null
-                              ? 'Responder como persona… (IA en hilo, motor sin dato aquí)'
-                              : 'Responder como persona… (al enviar, Inés se pausa en este hilo)'
-                          : 'Responder como persona…'}
-                      onChange={(e) => setReply(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send();
-                      }}
-                    />
-                    <Button
-                      className="min-h-12 w-full sm:w-auto"
-                      loading={sending}
-                      disabled={replyBlocked || !reply.trim() || reply.trim().length > MAX_REPLY}
-                      onClick={() => void send()}
-                    >
-                      <Send className="size-4" /> {sendLabel}
-                    </Button>
-                  </div>
-                  <div className="a-muted mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className={noTokenKnown || replyBlocked || hasQueuedTest ? undefined : 'hidden sm:inline'}>
-                      {isClosed
-                        ? 'Hilo cerrado: el servidor no acepta respuestas aquí.'
-                        : windowPending
-                          ? 'La ventana de 24 h aún no se confirma (hilo cargando o sin cargar): no se envía a ciegas.'
-                          : noTokenKnown || (configuredForSelected === null && hasQueuedTest)
-                            ? 'Sin canal configurado (o en demo) se guarda en cola de prueba (queued_test) y te lo decimos: no se finge enviado.'
-                            : windowBlocked
-                              ? 'Fuera de la ventana de 24 h no se puede enviar por Messenger; espera a que la paciente escriba y pulsa «Actualizar».'
-                              : 'Solo se marca «Enviado» si Messenger/Resend lo confirma al servidor; si no, queda registrado como no enviado y te avisamos aquí.'}
-                      {!replyBlocked && <span className="hidden sm:inline"> Ctrl/⌘ + Enter para enviar.</span>}
-                    </span>
-                    <span className={reply.trim().length > MAX_REPLY ? 'font-bold text-red-600' : undefined}>
-                      {reply.trim().length}/{MAX_REPLY}
-                    </span>
-                  </div>
-                </footer>
-              </>
-            ) : (
-              <p className="a-muted p-6 text-sm">
-                {selectedId
-                  ? 'La conversación que tenías abierta ya no está entre los hilos cargados (puede haber salido de los 200 más recientes). No se abrió otra sola para no marcar leído un hilo que no elegiste: elige una de la lista.'
-                  : 'Elige una conversación de la lista.'}
-              </p>
-            )}
+              <details className="wa-status">
+                <summary>{waitingHuman(selected)?'Esperando persona · ':''}{aiBadgeLabel(selected)}{!isEmail(selected)?` · Ventana 24 h: ${windowPending?'sin confirmar':win.state==='open'||win.state==='soon'?`quedan ${durationLabel(win.remainingMs)}`:win.state==='expired'?'cerrada':windowUnknown?'sin confirmar':'sin abrir'}`:' · Correo sin ventana 24 h'} <span className="underline">ver detalle</span></summary>
+                <div className="mt-2 space-y-1">
+                  <p>{isClosed?'Conversación cerrada: nadie atiende aquí.':waitingHuman(selected)?`Esperando persona${waitingSinceOf(selected)?` desde ${fmtWhen(waitingSinceOf(selected)!)}`:''}. `:''}{attentionOf(selected)==='ai'?(aiMotorOff?'Este hilo permite IA, pero el motor no responde: hoy atiende una persona.':aiMotor===null?'Este hilo permite IA; estado del motor sin dato aquí.':'Inés puede responder en este hilo. Al responder tú, se pausa aquí.'):attentionOf(selected)==='paused'?'Inés está pausada solo en esta conversación.':attentionOf(selected)==='disabled'?'IA desactivada en este hilo; atiende una persona.':'IA sin confirmar en este hilo; trátalo como atención humana.'}</p>
+                  {!isEmail(selected) && <p>{windowPending?'Cargando mensajes para confirmar la ventana.':win.lastInboundAt&&win.expiresAt?`Último mensaje de la paciente ${fmtWhen(win.lastInboundAt)}; responder hasta ${fmtWhen(win.expiresAt)}.` : windowUnknown?'Historial recortado: ventana sin confirmar aquí; el servidor valida al enviar.':'Sin mensaje entrante: ventana no abierta.'}</p>}
+                  {(noTokenKnown||hasQueuedTest) && <p><b>Cola de prueba:</b> hay mensajes o canal sin envío real confirmado; no se marca enviado sin confirmación.</p>}
+                </div>
+              </details>
+
+              <div ref={scrollRef} className="wa-messages" onScroll={(e)=>{const el=e.currentTarget;setFollowing(el.scrollHeight-el.scrollTop-el.clientHeight<120);}}>
+                {threadLoading && <p className="wa-date">Cargando mensajes…</p>}
+                {threadError && <Alert tone="error">No se pudo cargar el hilo. {threadError} <button type="button" className="font-semibold underline" onClick={()=>void loadThread(selected.id)}>Reintentar</button></Alert>}
+                {!threadLoading&&!threadError&&messages.length===0 && <p className="wa-date">Sin mensajes registrados</p>}
+                {threadTruncated && <p className="wa-date">Se muestran los 500 mensajes más recientes</p>}
+                {messages.map((m,i)=>{const outbound=m.direction==='outbound';const sender=m.senderType??m.sender_type;const delivery=deliveryLabel(m);const at=m.createdAt??m.created_at??'';const prevAt=i>0?(messages[i-1].createdAt??messages[i-1].created_at??''):'';
+                  const newDay=parseTime(at)!==null&&(parseTime(prevAt)===null||fmtDay(at)!==fmtDay(prevAt));
+                  const ticks=!outbound?'':delivery?.warn?'⚠':m.status==='read'?'✓✓':m.status==='delivered'||m.status==='sent'||m.delivery==='sent'?'✓✓':'✓';
+                  return <div key={m.id}>
+                    {newDay && <p className="wa-date capitalize">{fmtDay(at)}</p>}
+                    <div className={outbound?'flex justify-end':'flex justify-start'}>
+                      <div className={`wa-bubble ${!outbound?'wa-bubble-patient':sender==='ai'?'wa-bubble-ines':'wa-bubble-human'}`}>
+                        {outbound && <p className="wa-sender">{sender==='ai'?<Bot className="size-3.5" />:<UserRound className="size-3.5" />}{senderLabel(m)}</p>}
+                        <p className="whitespace-pre-wrap">{m.body}</p>
+                        <p className="wa-meta">{clockOf(at)}{ticks&&<span className={m.status==='read'?'text-[#34b7f1]':''}> {ticks}</span>}{delivery&&<span className={delivery.warn?'font-bold':''}> · {delivery.text}</span>}</p>
+                      </div>
+                    </div>
+                  </div>;})}
+              </div>
+
+              {!followingThread&&unreadOf(selected)>0 && <div className="wa-newbar" role="status"><span>{unreadOf(selected)} mensaje(s) nuevos sin cargar</span><Button size="sm" variant="secondary" onClick={()=>{setFollowing(true);void loadThread(selected.id,true);}}>Ver nuevos</Button></div>}
+
+              <footer className="wa-composer">
+                {lastNotice?.conversationId===selected.id && <Alert tone={lastNotice.sent?'success':lastNotice.delivery==='queued_test'||lastNotice.delivery==='accepted_by_zapier'||lastNotice.delivery==='accepted_by_zernio'?'info':'error'} className="mb-2">{lastNotice.detail}</Alert>}
+                <div className="mb-2 flex gap-1.5 overflow-x-auto pb-1" aria-label="Respuestas rápidas">
+                  {QUICK_REPLIES.map(q=><button key={q.label} type="button" title={isClosed?'Conversación cerrada: no se puede responder':sending?'Espera a que termine el envío':undefined} disabled={sending||isClosed} onClick={()=>insertQuickReply(q.text)} className="wa-chip shrink-0 disabled:opacity-50"><Zap className="size-3.5" />{q.label}</button>)}
+                </div>
+                <div className="flex items-end gap-2">
+                  <Textarea ref={textareaRef} className="wa-input max-h-[110px] flex-1" rows={2} value={reply} disabled={isClosed} aria-label="Responder como persona" placeholder={isClosed?'Conversación cerrada':'Escribe un mensaje…'} onChange={(e)=>setReply(e.target.value)} onKeyDown={(e)=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey))void send();}} />
+                  <button type="button" aria-label={sendLabel} title={sendLabel} disabled={replyBlocked||sending||!reply.trim()||reply.trim().length>MAX_REPLY} onClick={()=>void send()} className="wa-send"><Send className="size-5" /></button>
+                </div>
+                <div className="a-muted mt-1.5 flex justify-between gap-2 text-[11px]"><span>{replyBlocked?sendLabel:!reply.trim()?'Escribe un mensaje para poder enviar':reply.trim().length>MAX_REPLY?`Acorta el mensaje a ${MAX_REPLY} caracteres`:noTokenKnown?'Se guardará en cola de prueba, sin envío real':'Ctrl/⌘ + Enter para enviar · al enviar, Inés se pausa en este chat'}</span><span className={reply.trim().length>MAX_REPLY?'font-bold text-red-600':''}>{reply.trim().length}/{MAX_REPLY}</span></div>
+              </footer>
+            </> : <div className="wa-empty"><MessagesSquare className="size-12 opacity-40" /><p className="font-serif text-xl">Elige un chat</p><p className="a-muted text-sm">Toca una paciente de la lista para ver y responder su conversación.</p></div>}
           </section>
         </div>
       </LoadState>

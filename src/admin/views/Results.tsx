@@ -100,7 +100,11 @@ async function subirResultado(form: FormData): Promise<void> {
   await apiPost('/api/admin/results', form);
 }
 
-export default function Results({ toast }: { toast: Toast; role: Role }) {
+export default function Results({ toast, role }: { toast: Toast; role: Role }) {
+  // Espejo del servidor: aprueba la doctora (superadmin pasa requireRole
+  // como rol máximo); clinic_admin sube/empareja/reenvía/revoca, pero NO
+  // aprueba — no mostrarle un botón que siempre respondería 403.
+  const puedeAprobar = role === 'doctor' || role === 'superadmin';
   const { data, error, loading, refreshing, reload } = useLoad(
     () => apiGet<{ results: ResultItem[] }>('/api/admin/results'));
   const results = Array.isArray(data?.results) ? data.results : [];
@@ -290,9 +294,15 @@ export default function Results({ toast }: { toast: Toast; role: Role }) {
                     </div>
                   )}
 
-                  {r.status === 'pending_approval' && (
+                  {r.status === 'pending_approval' && !puedeAprobar && (
+                    <p className="a-muted mt-4 text-sm leading-relaxed">
+                      Listo para aprobación: la doctora aprueba el envío desde su cuenta.
+                      Administración no puede aprobar resultados.
+                    </p>
+                  )}
+                  {r.status === 'pending_approval' && puedeAprobar && (
                     <div className="mt-4">
-                      <Button className="w-full sm:w-auto" disabled={ocupado || !r.patientId}
+                      <Button className="w-full sm:w-auto" disabled={ocupado || !r.patientId} title={!r.patientId?'Primero confirma a qué paciente pertenece':ocupado?'Espera a que termine la acción en curso':undefined}
                         loading={busy === `${r.id}:approve`}
                         onClick={() => {
                           if (!window.confirm(`¿Aprobar el envío de este resultado a ${nombrePaciente(r)}?`)) return;

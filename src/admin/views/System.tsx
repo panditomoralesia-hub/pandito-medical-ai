@@ -46,7 +46,7 @@ interface Log {
 // Proveedores que siempre deben aparecer, aunque la API omita alguno:
 // en ese caso se muestra como "sin datos del servidor", nunca como conectado.
 const EXPECTED: { provider: string; name: string; optional?: boolean; missing: string }[] = [
-  { provider: 'messenger', name: 'Facebook Messenger', missing: 'El servidor no reportó Messenger. No se puede afirmar que esté conectado; sin token de la página Ginecologia Integral Gto (page_id 1121622451045438) no se lee ni se publica nada.' },
+  { provider: 'messenger', name: 'Facebook Messenger', missing: 'El servidor no reportó Messenger. No se puede afirmar que esté conectado; revisa el transporte activo (Zernio, Zapier o Meta) de la página Ginecologia Integral Gto.' },
   { provider: 'deepseek', name: 'DeepSeek (IA)', missing: 'El servidor no reportó DeepSeek, así que esta pantalla no puede afirmar si hay clave cargada ni que esté conectado: se asume adaptador de prueba/apagado. La cuenta de DeepSeek ya está creada a nombre de Pandito y ya tiene saldo; la clave, cuando se cargue, va por el flujo seguro (secreto del Worker, nunca en esta pantalla ni por chat).' },
   { provider: 'resend', name: 'Resend (correo)', missing: 'El servidor no reportó Resend, así que esta pantalla no puede afirmar si hay clave o remitente válido: se asume sin envío real (cola de prueba). La cuenta de Resend ya está abierta a nombre de Pandito. El correo de contacto ginecologiaintegralgto@gmail.com no es remitente hasta verificar un dominio propio en Resend y tampoco se usa como reply_to: reply_to no se usa hoy.' },
   { provider: 'google_calendar', name: 'Google Calendar (espejo opcional)', optional: true, missing: 'El servidor no reportó Google Calendar. Es opcional y está desconectado: la plataforma es la fuente de verdad de la agenda.' },
@@ -525,7 +525,7 @@ function AutomationsTab({ toast }: { toast: Toast }) {
             </ul>
           )}
         <div className="mt-5 flex justify-end">
-          <Button loading={busy} disabled={list.length === 0} onClick={() => void save()}>
+          <Button loading={busy} disabled={list.length === 0} title={list.length===0?'No hay automatizaciones cargadas para guardar':undefined} onClick={() => void save()}>
             <Save className="size-4" /> Guardar automatizaciones
           </Button>
         </div>
@@ -678,7 +678,7 @@ function TemplatesTab({ toast }: { toast: Toast }) {
           </div>
         )}
       <div className="mt-5 flex justify-end">
-        <Button loading={busy} disabled={list.length === 0} onClick={() => void save()}>
+        <Button loading={busy} disabled={list.length === 0} title={list.length===0?'No hay plantillas cargadas para guardar':undefined} onClick={() => void save()}>
           <Save className="size-4" /> Guardar plantillas
         </Button>
       </div>
@@ -815,7 +815,7 @@ function GoogleCalendarSelector({ doctor, toast, onChanged }: {
           </ul>
           {calendars.length === 0 && <p className="a-muted mt-3 text-sm">Google no devolvió calendarios.</p>}
           <div className="mt-3 flex gap-2">
-            <Button size="sm" loading={saving} disabled={busyIds.length === 0} onClick={() => void save()}>
+            <Button size="sm" loading={saving} disabled={busyIds.length === 0} title={busyIds.length===0?'Marca al menos un calendario para guardar':undefined} onClick={() => void save()}>
               <Save className="size-4" /> Guardar calendarios
             </Button>
             <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>Cerrar</Button>
@@ -1204,13 +1204,13 @@ function IntegrationsTab({ toast }: { toast: Toast }) {
         La agenda vive en esta plataforma: es la fuente de verdad. Google Calendar es solo un espejo
         opcional que se conecta desde su tarjeta, con el consentimiento de la doctora en su cuenta;
         sin él, todo funciona igual. Las credenciales de los demás servicios se cargan como secretos
-        del Worker, nunca desde esta pantalla.
+        del Worker, nunca desde esta pantalla.{' '}
         {!cards.find((i) => i.provider === 'deepseek')?.configured && <>
           DeepSeek: la cuenta ya está creada a nombre de Pandito y ya tiene saldo, pero según el
           servidor no está operando (el motivo exacto —sin clave, clave no utilizable o demo
           bloqueando— está en su tarjeta); el adaptador sigue en prueba/apagado, no se muestra
           conectado y la clave jamás se pide en esta pantalla ni por chat.{' '}
-        </>}
+        </>}{' '}
         {!cards.find((i) => i.provider === 'resend')?.configured
           ? <>Resend: cuenta abierta a nombre de Pandito, pero según el servidor no puede enviar de
             verdad (el motivo exacto —clave, remitente de dominio propio o demo— está en su tarjeta),
@@ -1251,7 +1251,8 @@ const logChannelLabel = (channel?: string) =>
   channel === 'email' ? 'Correo' : channel === 'messenger' ? 'Messenger' : 'Otro registro';
 const logProviderLabel = (provider?: string) =>
   provider === 'messenger' || provider === 'meta_messenger' ? 'Messenger (Meta)'
-    : provider === 'zapier' ? 'Zapier → Messenger'
+    : provider === 'zernio' ? 'Zernio → Messenger'
+      : provider === 'zapier' ? 'Zapier → Messenger'
       : provider === 'resend' ? 'Resend'
         : provider === 'deepseek' ? 'DeepSeek'
           : provider === 'demo' ? 'Prueba (sin envío)' : '—';

@@ -11,6 +11,7 @@
  */
 import type { IntegrationEnv } from './types';
 import { nowIso } from './types';
+import { validatePatientFullName } from '../lib/patient-name';
 
 export type IntakeField =
   | 'fullName'
@@ -97,6 +98,34 @@ function clean(value: string | null | undefined): string | null {
 }
 
 /**
+ * Una frase conversacional guardada por una versión vieja no es un
+ * dato poblado: se descarta y el nombre vuelve a pendiente. Sin esto,
+ * la monotonicidad del intake conservaba «Alguna recomendación» para
+ * siempre aunque el extractor ya la rechazara.
+ */
+export function sanitizeBookingIntakeState(
+  state: BookingIntakeState,
+): BookingIntakeState {
+  const fullName = validatePatientFullName(state.fullName);
+  if (fullName === state.fullName) return state;
+  const sources = { ...state.sources };
+  if (!fullName) delete sources.fullName;
+  return {
+    ...state,
+    fullName,
+    sources,
+    phase:
+      !fullName && state.phase === 'awaiting_confirmation'
+        ? 'collecting'
+        : state.phase,
+    pendingQuestion:
+      !fullName && state.slotDate && state.phase !== 'booked' && state.phase !== 'cancelled'
+        ? 'fullName'
+        : state.pendingQuestion,
+  };
+}
+
+/**
  * Reducer único y monotónico. Invariantes:
  * - campo poblado + evento sin ese campo = se conserva;
  * - campo poblado + valor distinto sin corrección = se conserva
@@ -112,13 +141,17 @@ export function applyBookingIntakeEvent(
   event: BookingIntakeEvent,
 ): BookingIntakeState {
   const now = event.now ?? new Date();
+  const sanitizedPrevious = sanitizeBookingIntakeState(previous);
   const next: BookingIntakeState = {
-    ...previous,
-    sources: { ...previous.sources },
+    ...sanitizedPrevious,
+    sources: { ...sanitizedPrevious.sources },
   };
   const source = event.source ?? 'chat';
   for (const field of FIELDS) {
-    const value = clean(event[field]);
+    const value =
+      field === 'fullName'
+        ? validatePatientFullName(event.fullName)
+        : clean(event[field]);
     if (!value) continue;
     if (!next[field] || event.corrections?.[field]) {
       if (next[field] !== value) {
@@ -137,7 +170,7 @@ export function applyBookingIntakeEvent(
       next.slotTime = slotTime;
       next.slotLabel = clean(event.slotLabel) ?? next.slotLabel;
       next.sources.slot = source;
-      if (previous.slotDate && previous.slotTime) {
+      if (sanitizedPrevious.slotDate && sanitizedPrevious.slotTime) {
         next.privacyConfirmedAt = null;
         delete next.sources.privacy;
       }
@@ -184,6 +217,9 @@ export function nextMissingIntakeField(
 ): IntakeField | 'slot' | 'confirmation' | null {
   if (!state.slotDate || !state.slotTime) return 'slot';
   for (const field of FIELDS) {
+    if (field === 'fullName' && !validatePatientFullName(state.fullName)) {
+      return field;
+    }
     if (!state[field]) return field;
   }
   if (!state.privacyConfirmedAt) return 'confirmation';
@@ -265,7 +301,7 @@ function parseState(raw: string | null | undefined): BookingIntakeState {
   if (!raw) return emptyBookingIntake();
   try {
     const parsed = JSON.parse(raw) as Partial<BookingIntakeState>;
-    return {
+    return sanitizeBookingIntakeState({
       ...emptyBookingIntake(),
       ...parsed,
       version: 1,
@@ -273,7 +309,7 @@ function parseState(raw: string | null | undefined): BookingIntakeState {
         parsed.sources && typeof parsed.sources === 'object'
           ? parsed.sources
           : {},
-    };
+    });
   } catch {
     return emptyBookingIntake();
   }
@@ -306,7 +342,14 @@ export async function loadBookingIntake(
       await env.DB.prepare(BOOKING_INTAKES_DDL).run();
       const row = await query();
       return expireStaleBookingIntake(parseState(row?.state_json));
-    } catch {
+    } catch (err) {
+      // Nunca silencioso (auditoría 2026-12-17: tabla vacía en prod
+      // sin forma de saber si era deploy o fallo): solo nombre del
+      // error, jamás datos de la paciente.
+      console.error(
+        '[booking-intake] cargar falló:',
+        err instanceof Error ? err.name : 'unknown',
+      );
       return emptyBookingIntake();
     }
   }
@@ -319,6 +362,7 @@ export async function saveBookingIntake(
   state: BookingIntakeState,
 ): Promise<void> {
   if (!conversationId) return;
+  state = sanitizeBookingIntakeState(state);
   const upsert = () =>
     env.DB.prepare(
       `INSERT INTO booking_intakes
@@ -350,9 +394,14 @@ export async function saveBookingIntake(
     try {
       await env.DB.prepare(BOOKING_INTAKES_DDL).run();
       await upsert();
-    } catch {
+    } catch (err) {
       // Persistir es mejora de raíz, no debe tumbar la respuesta:
       // el escaneo de historial sigue como respaldo este turno.
+      // Pero no en silencio: solo nombre del error, sin PII.
+      console.error(
+        '[booking-intake] guardar falló:',
+        err instanceof Error ? err.name : 'unknown',
+      );
     }
   }
 }

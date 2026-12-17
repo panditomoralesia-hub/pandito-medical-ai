@@ -26,6 +26,10 @@ import { DEFAULT_TEMPLATES as MOTOR_DEFAULT_TEMPLATES } from '../integrations/te
 import { hasContradictoryDemoSignals, isDemo } from '../integrations/types';
 import { audit as auditLog, safeErrorName } from '../lib/db';
 import { PRIVACY_NOTICE_VERSION } from '../lib/legal-version';
+import {
+  patientNameForDisplay,
+  validatePatientFullName,
+} from '../lib/patient-name';
 import type { AppEnv, AuthUser } from '../lib/types';
 
 export const adminRouter = new Hono<AppEnv>();
@@ -123,6 +127,20 @@ function camelRow(row: Row | null | undefined): Row | null {
   for (const [k, v] of Object.entries(row)) {
     const camel = k.replace(/_([a-z])/g, (_, ch: string) => ch.toUpperCase());
     if (!(camel in out)) out[camel] = v;
+  }
+  // Una ficha legada con frase conversacional se muestra pendiente,
+  // nunca como si «Alguna recomendación» fuera la paciente. Solo se
+  // sanean campos de paciente/lista de espera, no doctora/usuaria.
+  if ('patient_name' in out && out.patient_name != null) {
+    out.patient_name = patientNameForDisplay(out.patient_name);
+    out.patientName = out.patient_name;
+  }
+  const isPatientRow =
+    'preferred_channel' in out || 'preferredChannel' in out ||
+    'notify_channel' in out || 'notifyChannel' in out;
+  if (isPatientRow && 'full_name' in out && out.full_name != null) {
+    out.full_name = patientNameForDisplay(out.full_name);
+    out.fullName = out.full_name;
   }
   return out;
 }
@@ -658,7 +676,7 @@ async function planAdminNotificationJobs(
     startsAt: args.startsAt,
     endsAt: args.endsAt,
     ...(args.previousStartsAt ? { previousStartsAt: args.previousStartsAt } : {}),
-    patient_name: patient.full_name,
+    patient_name: patientNameForDisplay(patient.full_name),
     source: 'admin',
   });
   // Idempotencia de avisos: la generación por operación evita chocar
@@ -828,6 +846,55 @@ adminRouter.get('/meta', async (c) => {
 });
 
 // ============================ CITAS ============================
+/** Resta de los ocupados de Google el intervalo de las citas propias ya
+ *  espejadas (google_event_id): freeBusy devuelve también esos eventos y
+ *  fusiona contiguos (19:20-20:00 + 20:00-20:40 llega como un solo
+ *  ocupado 19:20-20:40), así que sin restar, la agenda pinta la misma
+ *  cita dos veces y parece empalmada. Solo se resta el tramo exacto de
+ *  la cita de la MISMA doctora: un ocupado real que sobresalga queda
+ *  visible como resto. Intervalos ilegibles se conservan (fail-closed). */
+export function subtractOwnMirrors(external: Row[], mirrors: Row[]): Row[] {
+  const own = mirrors
+    .map((m) => ({
+      doctorId: String(m.doctor_id ?? ''),
+      startMs: Date.parse(String(m.starts_at)),
+      endMs: Date.parse(String(m.ends_at)),
+    }))
+    .filter((m) => m.doctorId && !Number.isNaN(m.startMs) && !Number.isNaN(m.endMs) && m.endMs > m.startMs);
+  if (!own.length) return external;
+  const out: Row[] = [];
+  for (const ext of external) {
+    const startMs = Date.parse(String(ext.starts_at));
+    const endMs = Date.parse(String(ext.ends_at));
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs || !ext.doctor_id) {
+      out.push(ext);
+      continue;
+    }
+    let pieces = [{ startMs, endMs }];
+    for (const m of own) {
+      if (m.doctorId !== String(ext.doctor_id)) continue;
+      pieces = pieces.flatMap((p) => {
+        if (m.endMs <= p.startMs || m.startMs >= p.endMs) return [p];
+        const next: { startMs: number; endMs: number }[] = [];
+        if (p.startMs < m.startMs) next.push({ startMs: p.startMs, endMs: m.startMs });
+        if (p.endMs > m.endMs) next.push({ startMs: m.endMs, endMs: p.endMs });
+        return next;
+      });
+      if (!pieces.length) break;
+    }
+    pieces.forEach((p, i) => {
+      const startsAt = new Date(p.startMs).toISOString();
+      const endsAt = new Date(p.endMs).toISOString();
+      out.push({
+        ...ext,
+        id: pieces.length > 1 ? `${String(ext.id)}-${i}` : ext.id,
+        starts_at: startsAt, ends_at: endsAt, start_at: startsAt, end_at: endsAt,
+      });
+    });
+  }
+  return out;
+}
+
 adminRouter.get('/appointments', async (c) => {
   const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
   const db = c.env.DB;
@@ -885,6 +952,20 @@ adminRouter.get('/appointments', async (c) => {
           WHERE ext.tenant_id=? AND ext.starts_at < ? AND ext.ends_at > ? ORDER BY ext.starts_at, ext.id LIMIT 501`, tenant, new Date(toMs).toISOString(), new Date(fromMs).toISOString());
     externalBusyTruncated = externalPlus.length > 500;
     externalBusy = externalPlus.slice(0, 500);
+    // Dedupe visual del espejo: las citas propias ya copiadas a Google
+    // vuelven dentro de freeBusy; se resta su intervalo para no pintar
+    // la misma cita como cita + «Ocupado en Google» empalmados. Solo
+    // citas no canceladas con google_event_id (espejo sí creado), del
+    // tenant y del rango, sin depender del filtro de estado de la vista.
+    if (externalBusy.length && (await columns(db, 'appointments')).includes('google_event_id')) {
+      const mirrors = await all(db,
+        `SELECT doctor_id, starts_at, ends_at FROM appointments
+          WHERE tenant_id=? AND google_event_id IS NOT NULL AND google_event_id <> ''
+            AND status <> 'cancelled' AND starts_at < ? AND ends_at > ?
+          ORDER BY starts_at, id LIMIT 2000`,
+        tenant, new Date(toMs).toISOString(), new Date(fromMs).toISOString());
+      externalBusy = subtractOwnMirrors(externalBusy, mirrors);
+    }
   }
   const externalBusySlots = camelRows(externalBusy);
   return c.json({
@@ -1026,16 +1107,25 @@ adminRouter.post('/appointments', async (c) => {
   if (patientId) {
     if (!(await first(db, 'SELECT id FROM patients WHERE tenant_id=? AND id=?', tenant, patientId))) return fail(c, 404, 'Paciente no encontrada en este consultorio.');
   } else {
-    const fullName = str(patientIn.fullName ?? patientIn.full_name ?? b.patientName);
+    const fullName = validatePatientFullName(
+      patientIn.fullName ?? patientIn.full_name ?? b.patientName,
+    );
     const phone = str(patientIn.phone ?? b.patientPhone);
     const email = str(patientIn.email ?? b.patientEmail);
-    if (!fullName || (!phone && !email)) return fail(c, 400, 'Faltan nombre y un contacto (teléfono o correo) de la paciente.');
+    if (!fullName || (!phone && !email)) return fail(c, 400, 'Faltan nombre completo válido y un contacto (teléfono o correo) de la paciente.', 'invalid_patient');
     if (email && !isEmailRecipient(email)) return fail(c, 400, 'El correo de la paciente no es válido.', 'invalid_email');
     if (phone && !plausiblePhone(phone)) return fail(c, 400, 'El teléfono de la paciente no es válido; usa 10 dígitos o formato internacional.', 'invalid_phone');
     const existing = email
-      ? await first(db, 'SELECT id FROM patients WHERE tenant_id=? AND lower(email)=lower(?) LIMIT 1', tenant, email)
-      : await first(db, 'SELECT id FROM patients WHERE tenant_id=? AND phone=? LIMIT 1', tenant, phone);
-    if (existing) patientId = String(existing.id);
+      ? await first(db, 'SELECT id, full_name FROM patients WHERE tenant_id=? AND lower(email)=lower(?) LIMIT 1', tenant, email)
+      : await first(db, 'SELECT id, full_name FROM patients WHERE tenant_id=? AND phone=? LIMIT 1', tenant, phone);
+    if (existing) {
+      patientId = String(existing.id);
+      if (!validatePatientFullName(existing.full_name)) {
+        await db.prepare(
+          'UPDATE patients SET full_name=?, updated_at=? WHERE tenant_id=? AND id=? AND full_name=?',
+        ).bind(fullName, nowIso(), tenant, patientId, existing.full_name).run();
+      }
+    }
     else {
       patientId = uid();
       await insertRow(db, 'patients', {
@@ -1050,7 +1140,25 @@ adminRouter.post('/appointments', async (c) => {
       });
     }
   }
-  const patientRow = await loadNotifyPatient(db, tenant, patientId);
+  let patientRow = await loadNotifyPatient(db, tenant, patientId);
+  if (patientRow && !validatePatientFullName(patientRow.full_name)) {
+    const suppliedName = validatePatientFullName(
+      patientIn.fullName ?? patientIn.full_name ?? b.patientName,
+    );
+    if (suppliedName) {
+      await db.prepare(
+        'UPDATE patients SET full_name=?, updated_at=? WHERE tenant_id=? AND id=? AND full_name=?',
+      ).bind(suppliedName, nowIso(), tenant, patientId, patientRow.full_name).run();
+      patientRow = await loadNotifyPatient(db, tenant, patientId);
+    } else if (
+      str(patientIn.fullName ?? patientIn.full_name ?? b.patientName)
+    ) {
+      // Nombre aportado pero frase/placeholder: se rechaza. Si no se
+      // aportó ninguno, la ficha elegida por ID puede agendar y se
+      // muestra «Nombre pendiente» hasta que recepción lo corrija.
+      return fail(c, 400, 'Falta el nombre completo válido de la paciente; corrígelo en su ficha antes de agendar.', 'invalid_patient');
+    }
+  }
   // Canal: explícito en la petición > preferido de la paciente > email.
   // Nunca se deriva 'messenger' de tener solo teléfono.
   const notifyChannel: NotifyChannel = validNotifyChannel(b.notifyChannel ?? b.notify_channel)
@@ -1667,7 +1775,7 @@ adminRouter.get('/patients/export.csv', adminOnly, async (c) => {
     return `"${t.replace(/"/g, '""')}"`;
   };
   const csv = ['\uFEFFnombre,telefono,correo,registro,citas,ultima_cita',
-    ...rows.map((r) => [r.full_name, r.phone, r.email, r.created_at, r.citas, r.ultima_cita].map(esc).join(','))].join('\r\n');
+    ...rows.map((r) => [patientNameForDisplay(r.full_name), r.phone, r.email, r.created_at, r.citas, r.ultima_cita].map(esc).join(','))].join('\r\n');
   await audit(c, tenant, 'patients.export', 'patient', undefined, { rows: rows.length });
   return new Response(csv, { headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="pacientes.csv"', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
 });
@@ -1721,9 +1829,9 @@ adminRouter.patch('/patients/:id', async (c) => {
   // avisos futuros fallaban en silencio. Vaciar teléfono/correo sí vale
   // (null), pero lo que quede debe ser contacto usable.
   if (b.fullName !== undefined || b.full_name !== undefined) {
-    data.full_name = str(b.fullName ?? b.full_name);
-    if (!data.full_name) return fail(c, 400, 'La paciente necesita un nombre.', 'invalid_patient');
-    if (String(data.full_name).length > 200) return fail(c, 400, 'Nombre demasiado largo (máx. 200 caracteres).', 'invalid_patient');
+    const validName = validatePatientFullName(b.fullName ?? b.full_name);
+    if (!validName) return fail(c, 400, 'La paciente necesita un nombre completo válido.', 'invalid_patient');
+    data.full_name = validName;
   }
   if (b.phone !== undefined) {
     data.phone = str(b.phone) || null;
@@ -2788,35 +2896,32 @@ adminRouter.post('/conversations/:id/reply', async (c) => {
           `SELECT MAX(created_at) AS last_at FROM messages
             WHERE tenant_id=? AND conversation_id=? AND direction='inbound'`,
           tenant, id).catch(() => null);
-        // Con puente Zapier configurado, también la respuesta manual del
-        // panel sale por el Catch Hook (sin Graph directo); sin puente se
-        // conserva el transporte directo legado.
-        const zapier = await import('../integrations/zapier-messenger');
-        if (zapier.zapierBridgeSecret(c.env) || zapier.zapierOutboundUrl(c.env)) {
-          transportMeta = {
-            transport: 'zapier',
-            provider: 'zapier',
-            page_id: (c.env as { META_PAGE_ID?: string }).META_PAGE_ID ?? null,
-            inbound_at: str(lastInbound?.last_at) || null,
-            zapier_attempts: 1,
-            zapier_claim_at: null,
-            manual_reply: true,
-          };
-          result = await zapier.sendZapierMessengerMessage(c.env, {
-            psid, text,
-            pageId: (c.env as { META_PAGE_ID?: string }).META_PAGE_ID,
-            messageId: msgId,
-            idempotencyKey: msgId,
-            lastInboundAt: str(lastInbound?.last_at) || null,
-          });
-        } else {
-          transportMeta = { transport: 'meta', provider: 'messenger', manual_reply: true };
-          const mod = await import('../integrations/messenger');
-          result = await mod.sendMessengerMessage(c.env, {
-            psid, text,
-            lastInboundAt: str(lastInbound?.last_at) || null,
-          });
-        }
+        // Selector por tenant: la respuesta manual sale por el mismo
+        // transporte activo que Inés (legado Zapier/Meta, o Zernio).
+        const transportMod = await import('../integrations/messenger-transport');
+        const provider = await transportMod.loadMessengerProvider(c.env, tenant, psid);
+        const pageId = (c.env as { META_PAGE_ID?: string }).META_PAGE_ID;
+        transportMeta = provider.active === 'meta'
+          ? { transport: 'meta', provider: 'messenger', manual_reply: true }
+          : {
+              transport: provider.active,
+              provider: provider.active,
+              page_id: pageId ?? null,
+              inbound_at: str(lastInbound?.last_at) || null,
+              transport_attempts: 1,
+              transport_claim_at: null,
+              zapier_attempts: 1,
+              zapier_claim_at: null,
+              manual_reply: true,
+            };
+        result = await transportMod.sendMessengerViaTransport(c.env, {
+          tenantId: tenant,
+          transport: provider.active,
+          psid, text, pageId,
+          messageId: msgId,
+          idempotencyKey: msgId,
+          lastInboundAt: str(lastInbound?.last_at) || null,
+        });
       }
     }
   } catch {
@@ -2826,7 +2931,9 @@ adminRouter.post('/conversations/:id/reply', async (c) => {
   // Un 2xx del Catch Hook de Zapier es accepted_by_zapier, no envío
   // confirmado por Messenger: delivery lo dice y la UI lo pinta ámbar.
   const acceptedByZapier = sent && transportMeta.transport === 'zapier';
+  const acceptedByZernio = sent && transportMeta.transport === 'zernio';
   const delivery = acceptedByZapier ? 'accepted_by_zapier'
+    : acceptedByZernio ? 'accepted_by_zernio'
     : sent ? 'sent'
     : result.status === 'test_logged' || result.status === 'not_configured' ? 'queued_test'
     : 'failed';
@@ -2875,10 +2982,13 @@ adminRouter.post('/conversations/:id/reply', async (c) => {
     message: camelRow(await first(db, 'SELECT id, conversation_id, channel, direction, sender_type, body, status, created_at FROM messages WHERE tenant_id=? AND id=?', tenant, msgId).catch(() => null)),
     detail: (acceptedByZapier
       ? 'accepted_by_zapier: Zapier aceptó la respuesta; la entrega final en Messenger no está confirmada por esta respuesta.'
+      : acceptedByZernio
+        ? 'accepted_by_zernio: Zernio aceptó la respuesta; la entrega final en Messenger no está confirmada por esta respuesta.'
       : sent
         ? (channel === 'email' ? 'Correo enviado por Resend.' : 'Mensaje enviado por Messenger.')
-        : result.status === 'failed' && transportMeta.transport === 'zapier'
-          ? `No se envió a la paciente todavía; quedó registrada para reintento automático por Zapier. ${result.detail}`
+        : result.status === 'failed' &&
+            (transportMeta.transport === 'zapier' || transportMeta.transport === 'zernio')
+          ? `No se envió a la paciente todavía; quedó registrada para reintento automático por ${transportMeta.transport === 'zernio' ? 'Zernio' : 'Zapier'}. ${result.detail}`
           : `No se envió a la paciente. ${result.detail}`)
       + (waitingHuman
         ? ' Inés quedó pausada en esta conversación y sigue esperando persona.'
@@ -2890,7 +3000,7 @@ adminRouter.post('/conversations/:id/reply', async (c) => {
 interface IntegrationInfo { provider: string; name: string; configured: boolean; status: string; detail: string; optional?: boolean; publicInfo?: Record<string, string> }
 // Dato público verificado de la página (no secreto). Sin tel/correo/username públicos.
 const FACEBOOK_PAGE = { name: 'Ginecologia Integral Gto', pageId: '1121622451045438' };
-function integrations(c: Ctx): IntegrationInfo[] {
+async function integrations(c: Ctx, tenant: string): Promise<IntegrationInfo[]> {
   const env = c.env as unknown as Record<string, string | undefined>;
   // Misma regla fail-closed que los motores (isMessengerConfigured /
   // isGoogleConfigured / isDeepSeekConfigured / isResendConfigured):
@@ -2909,7 +3019,18 @@ function integrations(c: Ctx): IntegrationInfo[] {
     zapierSecret.length >= 24 && !/\s/.test(zapierSecret) &&
     /^https:\/\/hooks\.zapier\.com\/hooks\/catch\//.test(zapierUrl) &&
     !demoBlocked;
-  const messengerReady = (messengerTokenUsable || zapierReady) && !demoBlocked;
+  const zernioKey = (env.ZERNIO_API_KEY ?? '').trim();
+  const zernioSecret = (env.ZERNIO_WEBHOOK_SECRET ?? '').trim();
+  const zernioReady =
+    zernioKey.length >= 16 && !/\s/.test(zernioKey) &&
+    zernioSecret.length >= 24 && !/\s/.test(zernioSecret) &&
+    !demoBlocked;
+  const transportMod = await import('../integrations/messenger-transport').catch(() => null);
+  const provider = transportMod ? await transportMod.loadMessengerProvider(c.env, tenant).catch(() => null) : null;
+  const activeTransport = provider?.active ?? 'meta';
+  const activeReady = activeTransport === 'zernio' ? zernioReady
+    : activeTransport === 'zapier' ? zapierReady : messengerTokenUsable && !demoBlocked;
+  const messengerReady = activeReady && !demoBlocked;
   // Google exige las 4 piezas del motor (id+secret+redirect+clave de
   // cifrado >= 32); id+secret solos no sincronizan nada. Misma regla que
   // usableCredential/missingGoogleConfig del adaptador y las rutas
@@ -2960,15 +3081,13 @@ function integrations(c: Ctx): IntegrationInfo[] {
     {
       provider: 'messenger', name: 'Facebook Messenger', configured: !!messengerReady,
       status: messengerReady ? 'configured_not_verified'
-        : messengerTokenUsable || zapierSecret || zapierUrl ? 'not_configured' : 'disconnected',
+        : messengerTokenUsable || zapierSecret || zapierUrl || zernioKey || zernioSecret ? 'not_configured' : 'disconnected',
       publicInfo: { pageName: FACEBOOK_PAGE.name, pageId: FACEBOOK_PAGE.pageId },
-      detail: zapierReady
-        ? `Puente Zapier configurado para la página ${FACEBOOK_PAGE.name} (page_id ${FACEBOOK_PAGE.pageId}, dato público), sin verificar en vivo: esta ruta no llama a Zapier ni a Meta; se verifica probando un mensaje real en la página. No se expone ningún secreto.`
-        : messengerReady
-        ? `Token presente para la página ${FACEBOOK_PAGE.name} (page_id ${FACEBOOK_PAGE.pageId}, dato público), conexión sin verificar en vivo: esta ruta no llama a Meta y la conexión se verifica al recibir/enviar por el webhook; no se expone ningún secreto.`
-        : messengerTokenUsable
-          ? `Token presente para la página ${FACEBOOK_PAGE.name} (page_id ${FACEBOOK_PAGE.pageId}, dato público), pero el modo demo (o señales demo contradictorias) bloquea el envío real: las respuestas quedan registradas como prueba, sin envío.`
-          : `Desconectado: falta un token utilizable de la página ${FACEBOOK_PAGE.name} (page_id ${FACEBOOK_PAGE.pageId}, dato público no secreto). Sin token no se lee ni se publica nada en la página; las respuestas quedan en cola de prueba.`,
+      detail: messengerReady
+        ? `Transporte activo: ${activeTransport === 'zernio' ? 'Zernio' : activeTransport === 'zapier' ? 'Zapier' : 'Meta directo'}, configurado para la página ${FACEBOOK_PAGE.name}, sin verificar en vivo en esta ruta. Credenciales de otros transportes no cuentan como conexión.`
+        : demoBlocked
+          ? `Transporte activo: ${activeTransport}. El modo demo (o señales demo contradictorias) bloquea el envío real; las respuestas quedan en cola de prueba.`
+          : `Transporte activo: ${activeTransport}, pero le faltan credenciales utilizables; Messenger no puede enviar de verdad y las respuestas quedan en cola de prueba. Credenciales de otro transporte no lo sustituyen.`,
     },
     {
       provider: 'deepseek', name: 'DeepSeek (IA)',
@@ -3010,12 +3129,12 @@ function integrations(c: Ctx): IntegrationInfo[] {
 }
 adminRouter.get('/integrations', adminOnly, async (c) => {
   const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
-  return c.json(integrations(c));
+  return c.json(await integrations(c, tenant));
 });
 adminRouter.post('/integrations/:provider/test', adminOnly, async (c) => {
   const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
   const provider = c.req.param('provider');
-  const info = integrations(c).find((i) => i.provider === provider);
+  const info = (await integrations(c, tenant)).find((i) => i.provider === provider);
   if (!info) return fail(c, 404, 'Integración no reconocida.');
   await audit(c, tenant, 'integration.test', 'integration', provider, { configured: info.configured });
   if (!info.configured) {

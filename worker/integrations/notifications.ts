@@ -116,12 +116,12 @@
  *   y logs sin PII/secretos: a Workers Logs solo va el nombre del
  *   error saneado (safeErrorName), nunca el objeto/mensaje crudo.
  */
-import { metaPageId, sendMessengerMessage } from './messenger';
+import { metaPageId } from './messenger';
+import { validatePatientFullName } from '../lib/patient-name';
 import {
-  sendZapierMessengerMessage,
-  zapierBridgeSecret,
-  zapierOutboundUrl,
-} from './zapier-messenger';
+  loadMessengerProvider,
+  sendMessengerViaTransport,
+} from './messenger-transport';
 import { isResendConfigured, sendEmail } from './resend';
 import {
   deriveManageToken,
@@ -566,7 +566,8 @@ async function buildVars(
       if (str(row.clinic_email)) vars.clinic_email = str(row.clinic_email);
       if (str(row.doctor_name)) vars.doctor_name = str(row.doctor_name);
       // La ficha manda sobre el payload: nombre corregido tras reservar.
-      if (str(row.patient_name)) vars.patient_name = str(row.patient_name);
+      const validPatientName = validatePatientFullName(row.patient_name);
+      if (validPatientName) vars.patient_name = validPatientName;
       // Correo solo enmascarado para plantillas/confirmación: el
       // completo jamás entra a vars (no debe ecoar en un aviso).
       const masked = maskEmail(str(row.patient_email));
@@ -603,7 +604,7 @@ async function buildVars(
       : 'el sitio web del consultorio';
   vars.booking_url = publicBookingUrl;
   vars.manage_url = 'el enlace seguro de su comprobante de reserva';
-  vars.patient_name = vars.patient_name ?? 'paciente';
+  vars.patient_name = validatePatientFullName(vars.patient_name) ?? 'paciente';
   vars.clinic_name = vars.clinic_name ?? 'su consultorio';
   vars.doctor_name = vars.doctor_name ?? 'su doctora';
   vars.service_name = vars.service_name ?? vars.serviceName ?? 'su cita';
@@ -2096,27 +2097,20 @@ export async function processNotificationJobs(
         );
         continue;
       }
-      // Si el puente Zapier está configurado (aunque sea parcialmente),
-      // los avisos Messenger salen por el Catch Hook y NO por Graph
-      // directo; parcial = not_configured honesto, sin fallback silencioso
-      // a Meta. Sin puente, se conserva el transporte directo legado.
-      result =
-        zapierBridgeSecret(env) || zapierOutboundUrl(env)
-          ? await sendZapierMessengerMessage(env, {
-              psid: job.recipient,
-              text: body,
-              pageId: metaPageId(env),
-              messageId: job.id,
-              idempotencyKey: job.id,
-              lastInboundAt: last,
-              now,
-            })
-          : await sendMessengerMessage(env, {
-              psid: job.recipient,
-              text: body,
-              lastInboundAt: last,
-              now,
-            });
+      // Selector por tenant (legado Zapier/Meta sin settings; Zernio
+      // activo = solo Zernio, sin fallback silencioso a otro puente).
+      const provider = await loadMessengerProvider(env, job.tenant_id, job.recipient);
+      result = await sendMessengerViaTransport(env, {
+        tenantId: job.tenant_id,
+        transport: provider.active,
+        psid: job.recipient,
+        text: body,
+        pageId: metaPageId(env),
+        messageId: job.id,
+        idempotencyKey: job.id,
+        lastInboundAt: last,
+        now,
+      });
     }
 
     // 4) Fallback a correo (N-10): Messenger imposible (fuera de la
@@ -2139,7 +2133,7 @@ export async function processNotificationJobs(
       result.status === 'unknown_maybe_sent' && job.channel === 'messenger';
     if (messengerUnknown) summary.unknownMaybeSent++;
     const messengerProvider =
-      result.provider === 'zapier' ? 'zapier' : 'meta_messenger';
+      result.provider === 'zapier' ? 'zapier' : result.provider === 'zernio' ? 'zernio' : 'meta_messenger';
     let effectiveJob = job;
     // Cierre terminal de un unknown sin rescate: failed visible, sin
     // reintento (reintentar el job reenviaría Messenger a ciegas).
@@ -2312,13 +2306,16 @@ export async function processNotificationJobs(
       // Sistema); un 2xx del Catch Hook no confirma entrega final en
       // Messenger y no se presenta como envío confirmado por Meta.
       const acceptedByZapier = result.provider === 'zapier';
+      const acceptedByZernio = result.provider === 'zernio';
       await writeLog(
         env, effectiveJob, 'sent',
         result.provider === 'resend'
           ? 'resend'
           : acceptedByZapier
             ? 'zapier'
-            : 'meta_messenger',
+            : acceptedByZernio
+              ? 'zernio'
+              : 'meta_messenger',
         result.detail, result.providerMessageId,
       );
       await finishJob(env, job, 'sent', {
@@ -2332,7 +2329,9 @@ export async function processNotificationJobs(
           [
             acceptedByZapier
               ? 'accepted_by_zapier: aceptado por el Catch Hook de Zapier; entrega final en Messenger no confirmada.'
-              : null,
+              : acceptedByZernio
+                ? 'accepted_by_zernio: aceptado por Zernio; entrega final en Messenger no confirmada.'
+                : null,
             effectiveJob.channel !== job.channel
               ? messengerUnknown
                 ? 'unknown_maybe_sent: Messenger pudo recibir el aviso (sin respuesta del proveedor); no se reintentó por Messenger y se rescató por correo.'
@@ -2379,7 +2378,9 @@ export async function processNotificationJobs(
           ? 'resend'
           : result.provider === 'zapier'
             ? 'zapier'
-            : 'meta_messenger',
+            : result.provider === 'zernio'
+              ? 'zernio'
+              : 'meta_messenger',
         effectiveJob,
       );
     }
