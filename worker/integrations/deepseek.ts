@@ -111,6 +111,7 @@ import {
   BookingError,
   appointmentHoldExpiresAt,
   convertAppointmentHold,
+  addToWaitlist,
   createAppointment,
   createAppointmentHold,
   isAppointmentHold,
@@ -1595,6 +1596,63 @@ export function isAffirmativeBookingAcceptance(text: string): boolean {
 }
 
 /**
+ * Aceptación breve de un horario ofrecido («Si está bien», caso
+ * 2026-12-17). Solo cuenta pegada a una oferta humana/activa; no es
+ * consentimiento de privacidad por sí sola.
+ */
+export function isAffirmativeSlotAcceptance(text: string): boolean {
+  if (isAffirmativeBookingAcceptance(text)) return true;
+  const t = normalizeForGuardrail(text)
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!t || /\b(no|nunca|todavia no|aun no|mejor no|espera|espere)\b/.test(t)) {
+    return false;
+  }
+  return /^(si esta bien|esta bien|si me queda|me queda bien|si me queda bien|si me acomoda|me acomoda|si ese|ese esta bien|si a esa hora|a esa hora esta bien|perfecto|va|sale)$/.test(t);
+}
+
+/**
+ * Oferta alternativa de una persona (o de Inés) tras decir que el
+ * horario anterior ya no está disponible (caso 2026-12-17: humana
+ * ofreció 8:00 p.m. del 18 porque el 7:20 ya no estaba; la paciente
+ * aceptó e Inés volvió al 7:20). La fecha puede venir antes o
+ * después de la hora ofrecida; la hora que manda es la que sigue al
+ * «le puedo ofrecer», nunca la declarada no disponible. Sin
+ * aceptación de la paciente esto NO cambia el horario anotado.
+ */
+export function parseHumanAlternativeOffer(
+  text: string,
+  todayLocal: string,
+): ParsedBookingSlot | null {
+  const t = normalizeForGuardrail(text);
+  const cue =
+    /\b(le puedo ofrecer|puedo ofrecerle|le ofrezco|ofrecerle|otra opcion|en su lugar|mejor a las|le queda bien a las|le acomoda a las)\b/.exec(
+      t,
+    );
+  if (!cue || cue.index === undefined) return null;
+  const monthAlt = MONTH_NAMES_ES.join('|');
+  const dateMatch = new RegExp(
+    String.raw`\b(?:lunes|martes|miercoles|jueves|viernes)?\s*(\d{1,2})\s+de\s+(${monthAlt})\b(?:\s+de\s+(\d{4}))?`,
+  ).exec(t);
+  if (!dateMatch) return null;
+  const month =
+    MONTH_NAMES_ES.indexOf(dateMatch[2] as (typeof MONTH_NAMES_ES)[number]) + 1;
+  const date = dateMatch[3]
+    ? isRealCalendarDate(Number(dateMatch[3]), month, Number(dateMatch[1]))
+      ? isoDate(Number(dateMatch[3]), month, Number(dateMatch[1]))
+      : null
+    : resolveDayMonthNearToday(Number(dateMatch[1]), month, todayLocal);
+  const afterCue = t.slice(cue.index);
+  const timeMatch =
+    /\b(16:40|17:20|18:00|18:40|19:20|20:00|4:40|5:20|6:00|6:40|7:20|8:00)\s*(?:p\.?\s?m\.?|pm)?\b/.exec(
+      afterCue,
+    ) ?? /\b(?:a las?|las?)\s+(6|8)(?::00)?(?!:\d)/.exec(afterCue);
+  if (!timeMatch) return null;
+  return bookingSlotFromDateTime(date, timeMatch[1], todayLocal);
+}
+
+/**
  * Estado del flujo de agendar derivado en servidor (historial +
  * datos ya recolectados, sin exponer valores). Sirve para que un
  * fallback por error/timeout/validador NO reinicie la conversación
@@ -1699,13 +1757,30 @@ export function bookingFlowState(
   const slotHolder: { current: ParsedBookingSlot | null } = { current: null };
   let lastChoiceIndex = -1;
   let bookedIndex = -1;
+  let pendingHumanOffer: ParsedBookingSlot | null = null;
   turns.forEach((turn, index) => {
     if (turn.role === 'user') {
       const choice = parseNaturalSlotChoice(turn.content, todayLocal);
       if (choice) {
         slotHolder.current = choice;
         lastChoiceIndex = index;
+        pendingHumanOffer = null;
+      } else if (
+        pendingHumanOffer &&
+        isAffirmativeSlotAcceptance(turn.content)
+      ) {
+        // Oferta humana aceptada manda sobre el horario anterior
+        // (caso 2026-12-17: 7:20 no disponible, humana ofreció
+        // 8:00, paciente aceptó e Inés volvió al 7:20).
+        slotHolder.current = pendingHumanOffer;
+        lastChoiceIndex = index;
+        pendingHumanOffer = null;
       }
+      return;
+    }
+    const humanOffer = parseHumanAlternativeOffer(turn.content, todayLocal);
+    if (humanOffer) {
+      pendingHumanOffer = humanOffer;
       return;
     }
     const annotated = parseAssistantAnnotatedSlot(turn.content, todayLocal);
@@ -1933,6 +2008,42 @@ export function naturalSlotChoiceReply(
 }
 
 /**
+ * Aceptación de la oferta alternativa humana: anota el horario
+ * ofrecido y sigue con el dato faltante, sin repetir datos ni
+ * volver al horario no disponible (caso 2026-12-17).
+ */
+export function humanAlternativeOfferReply(
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+  userText = '',
+  collected?: BookingCollectedState | null,
+  todayLocal?: string,
+): string | null {
+  if (!isAffirmativeSlotAcceptance(userText)) return null;
+  const lastAssistant = [...history]
+    .reverse()
+    .find((h) => h.role === 'assistant');
+  if (!lastAssistant) return null;
+  const offer = parseHumanAlternativeOffer(
+    lastAssistant.content,
+    todayLocal ?? localDateOf(new Date(), 'America/Mexico_City'),
+  );
+  if (!offer) return null;
+  const continuation = bookingContinuationFallback(
+    history,
+    userText,
+    collected,
+    todayLocal,
+  );
+  if (!continuation) return null;
+  if (continuation.startsWith('Gracias 🙏 Seguimos con el ')) {
+    return continuation
+      .replace('Gracias 🙏 Seguimos con el ', 'Perfecto 😊 Le anoto el ')
+      .replace(/\bp\.m\.\./g, 'p.m.');
+  }
+  return continuation;
+}
+
+/**
  * Fallback con contexto para webhook/runAssistant: si el flujo de
  * agendar está activo continúa el flujo; si no, oferta principal.
  */
@@ -1947,6 +2058,11 @@ export async function contextualFallbackMessage(
   const collected = await collectedWithKnownPatient(env, ctx, userText, history).catch(
     () => null,
   );
+  const waitlistFallback = await deterministicWaitlistReply(
+    env, ctx, userText, history, collected,
+    bookingFlowState(history, userText, collected, localDateOf(new Date(), tenantTimezone(env))),
+  );
+  if (waitlistFallback) return waitlistFallback.reply;
   // Hold antes de pedir privacidad/confirmación también en fallback
   // (IA apagada/sin clave): preguntar no debe costar el horario.
   const holdOutcome = await ensureMessengerAppointmentHold(
@@ -2013,6 +2129,14 @@ const OUTPUT_FORBIDDEN: { reason: string; pattern: RegExp }[] = [
       `(solo|[úu]nicamente|v[áa]lid[oa]|vigente|promoci[óo]n|precio|oferta)[^.!?\\n]{0,40}hasta el \\d{1,2} de (${MONTHS})|hasta el \\d{1,2} de (${MONTHS})[^.!?\\n]{0,20}(promoci[óo]n|precio|oferta)|\\b(termina|vence|finaliza) el \\d{1,2} de (${MONTHS})`,
       'i',
     ),
+  },
+  {
+    // La lista de espera SÍ existe (panel + addToWaitlist): decir que
+    // no se maneja dejaba fuera a pacientes urgentes (Jacqueline
+    // 2026-12-17). La ruta determinista la anota en servidor.
+    reason: 'lista_espera_negada',
+    pattern:
+      /no (manejamos|tenemos|hay|existe)[^.!?\n]{0,30}lista de espera|no (avisamos|avisaremos)[^.!?\n]{0,40}(cancelaciones|se libera|se desocupa)/i,
   },
   {
     reason: 'descuento_inventado',
@@ -2445,7 +2569,7 @@ export function validateAssistantReply(
     }
     for (const { reason, pattern } of OUTPUT_FORBIDDEN) {
       for (const m of reply.matchAll(new RegExp(pattern.source, 'gi'))) {
-        if (!isNegated(reply, m.index, m[0])) {
+        if (reason === 'lista_espera_negada' || !isNegated(reply, m.index, m[0])) {
           reasons.add(reason);
           break;
         }
@@ -4401,7 +4525,18 @@ export function extractFullNameFromText(
     const lowerComplete =
       meaningful.length >= (prompted ? 2 : 3) &&
       meaningful.every((w) => w === w.toLowerCase());
-    if (!proper && !lowerComplete) return null;
+    // Nombre dado tras pedirlo con mayúsculas/minúsculas mixtas
+    // («Ana rosa Ramos Maldonado», caso Ana 2026-12-17): una palabra
+    // en minúscula no lo invalida. Sin ese contexto se mantiene la
+    // barrera; pronombres/frases («Me interesa mucho») no cuentan.
+    const promptedMixed =
+      prompted &&
+      meaningful.length >= 2 &&
+      /^\p{Lu}/u.test(meaningful[0]) &&
+      !['me', 'te', 'le', 'ya', 'si', 'no'].includes(
+        normalizeForGuardrail(meaningful[0]),
+      );
+    if (!proper && !lowerComplete && !promptedMixed) return null;
     return cleanFullName(bare);
   }
   return null;
@@ -4570,7 +4705,7 @@ export function extractCoverageFromText(text: string): string | null {
   const asserted = occurrences.filter((o) => !o.negated);
   // Contradicción explícita («particular pero tengo seguro»): no
   // registrar ninguna; Inés aclara antes de agendar.
-  if (asserted.some((o) => o.value === 'Particular') && /\b(tengo|cuento con|traigo|compre) (un |una |mi )?seguro\b|\b(imss|issste|gobierno)\b/.test(t) && !/\b(no tengo|sin) seguro\b/.test(t)) return null;
+  if (asserted.some((o) => o.value === 'Particular') && /\b(tengo|cuento con|traigo|compre) (un |una |mi )?seguro\b|\b(imss|issste|iste|gobierno)\b/.test(t) && !/\b(no tengo|sin) seguro\b/.test(t) && !/\b(no|sin)\b[^.!?\n]{0,20}\b(imss|issste|iste|gobierno|seguro)\b/.test(t)) return null;
   if (asserted.length) return asserted[asserted.length - 1].value;
   if (occurrences.length === 1 && occurrences[0].negated) {
     return occurrences[0].value === 'RED MEDICA' ? 'Particular' : 'RED MEDICA';
@@ -4583,13 +4718,14 @@ export function extractCoverageFromText(text: string): string | null {
     /\b(mi|su) (hija|hijo|hermana|hermano|mama|madre|papa|padre|esposa|esposo|amiga|amigo)\b/.test(t);
   if (thirdPartyContext) return null;
   const negatedSemantic =
-    /\b(no tengo|sin|no cuento con|no es de|no vengo de|no me manda)\b[^.!?\n]{0,30}\b(seguro|gobierno|institucion)\b/.test(t);
+    /\b(no tengo|sin|no cuento con|no es de|no vengo de|no me manda|no)\b[^.!?\n]{0,30}\b(seguro|gobierno|institucion|imss|issste|iste)\b/.test(t);
   if (
     !negatedSemantic &&
     (/\b(institucion|dependencia|hospital|clinica)?\s*(del|de) gobierno\b/.test(t) ||
       /\b(vengo|voy|me manda|me mandan|referida|referido|cubierta|cubierto) (de|por|del|el|la)\b[^.!?\n]{0,35}\b(gobierno|institucion|imss|issste)\b/.test(t) ||
       /\b(tengo|compre|cuento con|pago|traigo) (un |una |mi )?seguro\b/.test(t) ||
-      /\b(tengo|soy de|soy del|vengo del|vengo de|traigo) (el |la )?(ims+|is+te)\b/.test(t) ||
+      /\b(tengo|soy de|soy del|vengo del|vengo de|traigo) (el |la )?(imss|issste|iste|ims+|is+te)\b/.test(t) ||
+      /^(del|de la|por el|por la|el|la)?\s*(imss|issste|iste)\.?$/.test(t.trim()) ||
       /\bsoy de gobierno\b/.test(t) ||
       /\b(seguro medico|seguro de gastos medicos|por mi seguro|con mi seguro)\b/.test(t))
   ) {
@@ -6463,6 +6599,7 @@ export function systemPrompt(
     '- RED MEDICA: si pregunta qué es, explique breve en usted que RED MEDICA es si viene referida o cubierta por una institución de gobierno o por un seguro, y particular si paga por su cuenta. No invente convenios, descuentos ni cobertura. Al agendar pregunte igual: «🏥 ¿Es paciente de RED MEDICA o particular?»',
     '- REQUISITOS DEL ESTUDIO: «reglando» significa menstruando, nunca registro previo. Si pregunta si ir reglando/con regla/con periodo, por lavado vaginal, relaciones, crema/óvulos o cómo prepararse, conteste en usted que debe venir sin menstruar y liste los 4 requisitos; luego siga agendando con día/horario real sin reiniciar.',
     '- FLUJO ACTIVO DE AGENDAR: si ya está agendando (horario elegido o datos en curso), continúe con el siguiente dato faltante o la confirmación. Nunca reinicie con saludo, presentación, precio, liga de reserva ni aviso 911, salvo que la paciente lo pida o sea una emergencia real. Sin liga de reserva si ya agenda por Messenger, salvo que la pida.',
+    '- LISTA DE ESPERA: sí se maneja. Si no hay espacio o la paciente pide que la consideren/avisen si se libera o desocupa un lugar (aunque diga «no tengo cita»), anótela en lista de espera en servidor; nunca diga que no hay lista ni que no se avisa por cancelaciones. Pida solo el dato faltante (nombre, teléfono, correo para el aviso), sin repetir datos ya dados, y confirme que quedó anotada sin garantizar el espacio.',
     '- transfer_to_human SOLO si la persona pide explícitamente hablar con una persona, hay una queja, o es pago/reembolso/facturación. Nunca derives por agendar, aunque mencione resultados o diagnóstico en consulta: ayuda a agendar. Si no sabes un dato administrativo, usa get_faq o pregunta; no derives ni pauses la conversación.',
     '- El teléfono/WhatsApp publicado es SOLO contacto para atención humana; la automatización es solo por Messenger. Nunca prometas confirmaciones, recordatorios, avisos ni respuestas automáticas por WhatsApp, ni compartas otro número.',
     '- Respuestas cortas, sin listas enormes. Ofrece máximo 4 horarios por mensaje.',
@@ -7675,7 +7812,328 @@ async function deterministicConsultaSolaReply(
 /** Gracias/despedida/solo info pura: cierre amable sin insistir. */
 export function isThanksOrFarewellOnly(text: string): boolean {
   const t = normalizeForGuardrail(text).replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
-  return /^(muchas gracias|gracias|ok gracias|gracias eso es todo|eso es todo|hasta luego|hasta luego gracias|adios|adios gracias|bye|solo queria informacion|solo quiero informacion|solo informacion|nada mas gracias|perfecto gracias)$/.test(t);
+  return /^(muchas gracias|gracias|ok gracias|gracias eso es todo|eso es todo|hasta luego|hasta luego gracias|adios|adios gracias|bye|solo queria informacion|solo quiero informacion|solo informacion|nada mas gracias|perfecto gracias|igualmente gracias|igualmente)$/.test(t);
+}
+
+/** Saludo/cierre cortés suelto («Buen día»): en pleno flujo no cierra. */
+export function isPoliteGreetingOnly(text: string): boolean {
+  const t = normalizeForGuardrail(text).replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
+  return /^(buen dia|buenos dias|buena tarde|buenas tardes|buena noche|buenas noches|hola|hola buen dia|hola buenos dias)$/.test(t);
+}
+
+/**
+ * Lista de espera por Messenger (Jacqueline 2026-12-17): pidió que la
+ * consideraran si se desocupaba un espacio e Inés contestó que no se
+ * manejaba lista de espera, aunque la lista SÍ existe (panel Agenda +
+ * addToWaitlist). Ruta determinista en servidor: reconoce la intención
+ * (incl. «no tengo cita, pero si se libera…»), pide SOLO el dato
+ * faltante sin repetir los ya dados y anota en la waitlist real con
+ * una confirmación breve de privacidad. Nunca garantiza el espacio.
+ */
+export function isWaitlistRequest(
+  text: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+): boolean {
+  const t = normalizeForGuardrail(text);
+  if (!t.trim()) return false;
+  // Negación expresa de la lista: no anotar. Ojo: «No, no tengo cita,
+  // pero si se desocupa…» NO es negación de la lista.
+  if (
+    /\b(no quiero|no me anote|no me anotes|no gracias|mejor no|ya no)\b[^.!?\n]{0,40}\b(lista de espera|espera|anot\w*)\b/.test(t) ||
+    /\bno\b[^.!?\n]{0,20}\blista de espera\b/.test(t)
+  ) {
+    return false;
+  }
+  const direct =
+    /\blista de espera\b/.test(t) ||
+    /\b(anoteme|anotame|apunteme|apuntame|pongame|dejeme|considereme|tenerme en cuenta|tomeme en cuenta)\b[^.!?\n]{0,60}\b(espera|espacio|lugar|cita|se libera|se desocupa|cancel\w*)\b/.test(t) ||
+    /\bsi se (libera|desocupa|abre|desocupara|liberara)\b[^.!?\n]{0,80}\b(espacio|lugar|cita|horario)\b/.test(t) ||
+    /\b(aviseme|avisame|avisenme|me avisa|me avisan|considereme|me considera|me consideran|me podria considerar|me pudiera considerar|podria considerarme|pudiera considerarme)\b[^.!?\n]{0,80}\b(espacio|lugar|cita|horario|cancel\w*|libera|desocupa)\b/.test(t) ||
+    /\b(se libera|se desocupa|alguien cancela|una cancelacion)\b[^.!?\n]{0,60}\b(avis\w*|consider\w*|anot\w*|espacio|lugar)\b/.test(t);
+  if (direct) return true;
+  const lastAssistant = [...history].reverse().find((h) => h.role === 'assistant');
+  const last = normalizeForGuardrail(lastAssistant?.content ?? '');
+  const assistantWaitlistContext =
+    /\blista de espera\b/.test(last) ||
+    /\bsi se libera un espacio\b/.test(last);
+  if (!assistantWaitlistContext) return false;
+  // «Sí» / «anóteme» a la oferta de lista, o el dato que Inés pidió
+  // para anotarla: continúa el flujo sin repetir datos.
+  return (
+    isAffirmativeBookingAcceptance(text) ||
+    /\b(anoteme|anotame|apunteme|apuntame|si por favor|claro|por favor)\b/.test(t) ||
+    Boolean(
+      extractEmailFromText(text) ||
+        extractPhoneFromText(text) ||
+        (/nombre completo|su nombre/.test(last) &&
+          extractFullNameFromText(text, true)),
+    )
+  );
+}
+
+/** ¿Hay un flujo de lista de espera abierto en el historial? */
+function waitlistFlowOpen(
+  history: { role: 'user' | 'assistant'; content: string }[],
+): boolean {
+  let open = false;
+  for (const turn of history) {
+    if (turn.role === 'user' && isWaitlistRequest(turn.content)) open = true;
+    if (
+      turn.role === 'assistant' &&
+      /quedo anotada en (la )?lista de espera|ya esta en (la )?lista de espera/.test(
+        normalizeForGuardrail(turn.content),
+      )
+    ) {
+      open = false;
+    }
+  }
+  return open;
+}
+
+function nextWaitlistWeekday(dateIso: string, tenantSlug: string): string {
+  let date = dateIso;
+  for (let i = 0; i < 30; i += 1) {
+    const weekday = weekdayOf(date);
+    const closure =
+      isVacationClosureTenantSlug(tenantSlug) &&
+      isVacationClosureDate(date);
+    if (weekday >= 1 && weekday <= 5 && !closure) return date;
+    date = addDaysToIso(date, 1);
+  }
+  return date;
+}
+
+function parseWaitlistPreferredDate(
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[],
+  todayLocal: string,
+  flowSlotDate: string | null,
+): string {
+  const monthAlt = MONTH_NAMES_ES.join('|');
+  const explicitDate = (raw: string): string | null => {
+    const t = normalizeForGuardrail(raw);
+    const full = new RegExp(
+      String.raw`\b(\d{1,2})\s+de\s+(${monthAlt})\b(?:\s+de\s+(\d{4}))?`,
+    ).exec(t);
+    if (full) {
+      const month =
+        MONTH_NAMES_ES.indexOf(full[2] as (typeof MONTH_NAMES_ES)[number]) + 1;
+      const date = full[3]
+        ? isRealCalendarDate(Number(full[3]), month, Number(full[1]))
+          ? isoDate(Number(full[3]), month, Number(full[1]))
+          : null
+        : resolveDayMonthNearToday(Number(full[1]), month, todayLocal);
+      if (date && date >= todayLocal) return date;
+    }
+    if (/\bhoy\b/.test(t)) return todayLocal;
+    if (/\bmanana\b/.test(t)) return addDaysToIso(todayLocal, 1);
+    const weekdayOnly =
+      /\b(lunes|martes|miercoles|jueves|viernes)\b/.exec(t);
+    if (weekdayOnly) {
+      const wanted = WEEKDAY_INDEX_ES[weekdayOnly[1]];
+      for (let offset = 0; offset <= 7; offset += 1) {
+        const candidate = addDaysToIso(todayLocal, offset);
+        if (weekdayOf(candidate) === wanted) return candidate;
+      }
+    }
+    return null;
+  };
+  // Manda la fecha explícita más reciente de la paciente; si aceptó
+  // una fecha ofrecida por Inés («¿la anoto para el lunes 4?»), esa.
+  const fromCurrent = explicitDate(userText);
+  if (fromCurrent) return fromCurrent;
+  if (isAffirmativeBookingAcceptance(userText)) {
+    const lastAssistant = [...history].reverse().find((h) => h.role === 'assistant');
+    const offered = lastAssistant ? explicitDate(lastAssistant.content) : null;
+    if (offered) return offered;
+  }
+  for (const turn of [...history].reverse()) {
+    if (turn.role !== 'user') continue;
+    const date = explicitDate(turn.content);
+    if (date) return date;
+  }
+  if (flowSlotDate && flowSlotDate >= todayLocal) return flowSlotDate;
+  return todayLocal;
+}
+
+export async function deterministicWaitlistReply(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[],
+  collected: (BookingCollectedState & { emailDeclined?: boolean }) | null,
+  flow: BookingFlowState,
+): Promise<AssistantReply | null> {
+  if (!isWaitlistRequest(userText, history) && !waitlistFlowOpen(history)) {
+    return null;
+  }
+  // Si el flujo abierto ya se cerró con otra intención clara
+  // (cancelar/reagendar su cita), no secuestrar ese mensaje.
+  if (
+    !isWaitlistRequest(userText, history) &&
+    /\b(cancelar|cancela|reagendar|reagenda)\b/.test(normalizeForGuardrail(userText))
+  ) {
+    return null;
+  }
+  const todayLocal = localDateOf(new Date(), tenantTimezone(env));
+  let preferredDate = parseWaitlistPreferredDate(
+    userText,
+    history,
+    todayLocal,
+    flow.slotDate,
+  );
+  // Hoy ya sin lugares por atender (pasó la última cita): la lista
+  // útil es la del siguiente día hábil, no una fecha muerta.
+  if (
+    preferredDate === todayLocal &&
+    zonedTimeToUtc(preferredDate, '20:00', tenantTimezone(env)).getTime() <=
+      Date.now()
+  ) {
+    preferredDate = addDaysToIso(preferredDate, 1);
+  }
+  preferredDate = nextWaitlistWeekday(preferredDate, ctx.tenantSlug);
+  const dateLabel = dateLabelEs(preferredDate);
+  const intro = `Claro 🙏 Sí la puedo anotar en lista de espera para el ${dateLabel}; si se libera un espacio le avisamos. No necesita repetir datos que ya me dejó.`;
+
+  // Datos ya dados en el historial mandan aunque la lectura de D1
+  // venga truncada: nunca volver a pedir nombre/teléfono/correo.
+  let histName: string | null = null;
+  let histPhone: string | null = null;
+  let histEmail: string | null = null;
+  let histEmailDeclined = false;
+  let namePrompt = false;
+  for (const turn of history) {
+    if (turn.role === 'assistant') {
+      namePrompt = /nombre completo|como se llama|a nombre de quien/.test(
+        normalizeForGuardrail(turn.content),
+      );
+      continue;
+    }
+    histName = extractFullNameFromText(turn.content, namePrompt) ?? histName;
+    histPhone = extractPhoneFromText(turn.content) ?? histPhone;
+    histEmail = extractEmailFromText(turn.content) ?? histEmail;
+    if (extractEmailDeclinedFromText(turn.content)) histEmailDeclined = true;
+    namePrompt = false;
+  }
+  const data = {
+    fullName: collected?.fullName ?? histName,
+    phone: collected?.phone ?? histPhone,
+    email: collected?.email ?? histEmail,
+    emailDeclined: collected?.emailDeclined || histEmailDeclined,
+  };
+  const missing = !data.fullName
+    ? '👩 ¿Me deja su nombre completo?'
+    : !data.phone
+      ? '📱 ¿Me deja su teléfono de WhatsApp o móvil?'
+      : !data.email && !data.emailDeclined
+        ? '📧 ¿Me deja su correo electrónico? Es para avisarle si se libera el espacio.'
+        : null;
+  if (missing) {
+    return {
+      reply: `${intro}\n${missing}`,
+      status: 'ok',
+      toolsUsed: [],
+      transferredToHuman: false,
+    };
+  }
+
+  const lastAssistant = [...history].reverse().find((h) => h.role === 'assistant');
+  const askedWaitlistConfirmation =
+    /lista de espera/.test(normalizeForGuardrail(lastAssistant?.content ?? '')) &&
+    /aviso de privacidad/.test(normalizeForGuardrail(lastAssistant?.content ?? ''));
+  const confirmed =
+    flow.privacyConfirmed ||
+    (askedWaitlistConfirmation && isAffirmativeBookingAcceptance(userText));
+  if (!confirmed) {
+    return {
+      reply: `${intro}\n¿Confirmo anotarla en la lista de espera y el aviso de privacidad? Responda Sí.`,
+      status: 'ok',
+      toolsUsed: [],
+      transferredToHuman: false,
+    };
+  }
+
+  // Identidad: si su ficha por PSID trae otro correo/teléfono, no
+  // anotar a otra persona con los datos del chat.
+  if (ctx.psid) {
+    const known = await env.DB.prepare(
+      `SELECT phone, email FROM patients
+        WHERE tenant_id = ? AND messenger_psid = ?`,
+    )
+      .bind(ctx.tenantId, ctx.psid)
+      .first<{ phone: string | null; email: string | null }>()
+      .catch(() => null);
+    const phoneDigits = (v: string | null | undefined) =>
+      (v ?? '').replace(/\D/g, '').slice(-10);
+    if (
+      known &&
+      ((known.email && data.email &&
+        known.email.toLowerCase() !== data.email.toLowerCase()) ||
+        (known.phone && data.phone &&
+          phoneDigits(known.phone) !== phoneDigits(data.phone)))
+    ) {
+      return {
+        reply:
+          'Disculpe 🙏 Un dato no coincide con su ficha y no quiero anotar a otra persona. ¿Me confirma que el teléfono y correo que dejó son suyos?',
+        status: 'ok',
+        toolsUsed: [],
+        transferredToHuman: false,
+      };
+    }
+  }
+
+  try {
+    const service = await getService(env, ctx.tenantId);
+    const entry = await addToWaitlist(env.DB, {
+      tenantSlug: ctx.tenantSlug,
+      serviceId: service?.id,
+      clinicId:
+        service?.clinic_id ?? (await firstClinicId(env, ctx.tenantId)),
+      doctorId: service?.doctor_id ?? undefined,
+      patient: {
+        fullName: data.fullName as string,
+        phone: data.phone as string,
+        email: data.email ?? undefined,
+      },
+      preferredDate,
+      preferredTime: flow.slotDate === preferredDate ? flow.slotTime ?? undefined : undefined,
+      notifyChannel: data.email ? 'both' : 'messenger',
+      consent: true,
+      notes: 'Lista de espera por Messenger (Inés): avisar si se libera un espacio.',
+    });
+    // Ligar su PSID a la ficha para poder avisarle por Messenger sin
+    // pedirle nada más (solo si la ficha aún no trae otro PSID).
+    if (ctx.psid) {
+      await env.DB.prepare(
+        `UPDATE patients SET messenger_psid = ?
+          WHERE tenant_id = ? AND (messenger_psid IS NULL OR messenger_psid = ?)
+            AND id = (SELECT patient_id FROM waitlist WHERE tenant_id = ? AND id = ?)`,
+      )
+        .bind(ctx.psid, ctx.tenantId, ctx.psid, ctx.tenantId, entry.id)
+        .run()
+        .catch(() => undefined);
+    }
+  } catch (err) {
+    console.error('[deepseek] lista de espera falló:', errorName(err));
+    await markHumanQueueWithoutPausing(env, ctx).catch(() => false);
+    return {
+      reply:
+        'Disculpe 🙏 No pude anotarla en la lista ahorita, pero quedó registrado para que el equipo la considere si se libera un espacio. ¿Me escribe de nuevo en unos minutos para confirmarlo?',
+      status: 'ok',
+      toolsUsed: [],
+      transferredToHuman: false,
+      needsHumanQueue: true,
+    };
+  }
+  return {
+    reply:
+      `Claro 🙏 Ya quedó anotada en lista de espera para el ${dateLabel}. ` +
+      `Si se libera un espacio, le avisamos por aquí${data.email ? ' y por correo' : ''}. ` +
+      'No es una cita confirmada todavía, pero ya no necesita repetir sus datos.',
+    status: 'ok',
+    toolsUsed: ['waitlist'],
+    transferredToHuman: false,
+  };
 }
 
 /**
@@ -7753,6 +8211,8 @@ export function deterministicAdminReply(
   if (/^(👍|🙏|😊|🌸|❤️|ok|sale|va|perfecto)[.!\s]*$/u.test(trimmed)) {
     return 'Perfecto 😊';
   }
+  // Gracias con horario ya elegido no llega aquí: runAssistant lo
+  // continúa determinista antes (caso Ana 2026-12-17).
   if (isThanksOrFarewellOnly(userText)) {
     return 'Con gusto 😊 Que tenga un excelente día.';
   }
@@ -8091,6 +8551,14 @@ export async function runAssistant(
   const cancelNegation = isCancelNegation(normalizedUser);
   const wantsCancel = wantsCancelIntent(normalizedUser);
   const wantsReschedule = /\b(reagendar|reagenda|cambiar|mover)\b[^.!?\n]{0,30}\bcita\b|\bcita\b[^.!?\n]{0,30}\b(reagendar|reagenda|cambiar|mover)\b/.test(normalizedUser);
+  // Lista de espera determinista (Jacqueline 2026-12-17): antes del
+  // hold/modelo, para nunca contestar que no se maneja lista.
+  if (!wantsCancel && !wantsReschedule && !cancelNegation) {
+    const waitlistReply = await deterministicWaitlistReply(
+      env, ctx, userText, history, collectedEarly, flowState,
+    );
+    if (waitlistReply) return waitlistReply;
+  }
   // Hold temporal ANTES de pedir privacidad/confirmación: con horario
   // elegido + datos completos el lugar queda apartado en servidor, así
   // preguntar por el aviso o tardar en confirmar no lo pierde (Abril
@@ -8182,6 +8650,29 @@ export async function runAssistant(
       transferredToHuman: false,
     };
   }
+  // Gracias/saludo en pleno flujo (caso Ana 2026-12-17): no se
+  // cierra la plática con la cita a medias; se sigue con el dato
+  // faltante o la confirmación final, sin repetir datos.
+  if (
+    flowState.active &&
+    flowState.slotLabel &&
+    (isThanksOrFarewellOnly(userText) || isPoliteGreetingOnly(userText))
+  ) {
+    const continuation = bookingContinuationFallback(
+      history,
+      userText,
+      collectedEarly,
+      localDateOf(new Date(), tenantTimezone(env)),
+    );
+    if (continuation) {
+      return {
+        reply: continuation.replace(/^Gracias 🙏 /, 'Con gusto 😊 '),
+        status: 'ok',
+        toolsUsed: [],
+        transferredToHuman: false,
+      };
+    }
+  }
   const contextFallback = (): string => {
     if (cancelNegation && cancelContext && !wantsReschedule) {
       return 'Perfecto 😊 No cancelo nada; su cita sigue como está. ¿Necesita algo más?';
@@ -8261,6 +8752,25 @@ export async function runAssistant(
       transferredToHuman: false,
     };
   }
+  // Oferta alternativa humana aceptada («Si está bien» al 8:00 que
+  // ofreció una persona): manda ese horario y sigue el flujo sin
+  // repetir datos (caso 2026-12-17).
+  if (!wantsCancel && !wantsReschedule && !cancelNegation) {
+    const humanOfferReply = humanAlternativeOfferReply(
+      history,
+      userText,
+      collectedEarly,
+      localDateOf(new Date(), tenantTimezone(env)),
+    );
+    if (humanOfferReply) {
+      return {
+        reply: humanOfferReply,
+        status: 'ok',
+        toolsUsed: [],
+        transferredToHuman: false,
+      };
+    }
+  }
   // Elección natural de horario («Me gustaría la del lunes 21…»):
   // determinista, sin modelo y sin pedir que repita. Va después de
   // multi-info/requisitos/RED/admin para no tapar una pregunta
@@ -8281,6 +8791,40 @@ export async function runAssistant(
         toolsUsed: [],
         transferredToHuman: false,
       };
+    }
+  }
+  // Dato del intake recién dado (nombre/teléfono/correo/cobertura/
+  // recurrente): continuación determinista al siguiente paso, sin
+  // modelo que repita un dato ya dado ni cierre la plática (caso
+  // Ana 2026-12-17: «Recurrente» y volvió a pedir el nombre). Las
+  // preguntas compuestas ya salieron arriba (multi-info, requisitos,
+  // privacidad, RED MEDICA); cancelar/reagendar nunca entra aquí.
+  if (flowState.active && !wantsCancel && !wantsReschedule && !cancelNegation) {
+    const lastAskedName = /nombre completo|como se llama|a nombre de quien/.test(
+      normalizedLastAssistant,
+    );
+    const gaveIntakeData = Boolean(
+      extractVisitTypeFromText(userText) ||
+        extractCoverageFromAnswer(userText, lastAssistant?.content ?? '') ||
+        extractEmailFromText(userText) ||
+        extractPhoneFromText(userText) ||
+        (lastAskedName && extractFullNameFromText(userText, true)),
+    );
+    if (gaveIntakeData && !/[?¿]/.test(userText)) {
+      const continuation = bookingContinuationFallback(
+        history,
+        userText,
+        collectedEarly,
+        localDateOf(new Date(), tenantTimezone(env)),
+      );
+      if (continuation) {
+        return {
+          reply: continuation,
+          status: 'ok',
+          toolsUsed: [],
+          transferredToHuman: false,
+        };
+      }
     }
   }
   const apiKey = deepSeekApiKey(env);
