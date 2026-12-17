@@ -2,15 +2,11 @@
  * TOTP RFC 6238 (HOTP RFC 4226 + ventana de tiempo), HMAC-SHA1 vía WebCrypto.
  * Probado contra los vectores oficiales del RFC en tests/auth.test.ts.
  *
- * ESTADO: librería lista, endpoints MFA NO expuestos todavía (decisión
- * deliberada, ver nota en worker/routes/auth.ts). Para activarlo falta:
- * 1) columna para el secreto CIFRADO en reposo (p. ej. users.mfa_secret_enc
- *    con AES-GCM y clave en SESSION_SECRET/secret dedicado) — guardar el
- *    secreto TOTP en claro en D1 anularía el segundo factor si la DB se filtra;
- * 2) códigos de recuperación de un solo uso (hasheados);
- * 3) paso MFA en el login (sesión parcial) y rate limit de verificación;
- * 4) flujo UI de enrolamiento con confirmación antes de activar.
- * Exponer setup/verify sin eso sería inseguro e incompleto.
+ * ESTADO: operativo y opcional por cuenta (worker/auth/mfa.ts +
+ * rutas /api/auth/mfa/* y login paso 2 en worker/routes/auth.ts).
+ * El secreto se guarda CIFRADO en users.mfa_secret (AES-GCM con
+ * TOKEN_ENCRYPTION_KEY); en claro anularía el segundo factor si la DB
+ * se filtra. Pendiente futuro: códigos de recuperación de un solo uso.
  */
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -171,8 +167,8 @@ export async function generateTotp(secretBase32: string, options: TotpOptions = 
 /**
  * Verifica un código aceptando ±windowSteps pasos (default 1 = ±30s por
  * desfase de reloj). Comparación en tiempo constante sobre los dígitos.
- * Nota para cuando se active: registrar el último paso usado por usuario
- * para impedir reuso del mismo código dentro de su ventana.
+ * El anti-replay de login (un código que ya abrió sesión no reabre
+ * dentro de su ventana) vive en worker/routes/auth.ts.
  */
 export async function verifyTotp(
   secretBase32: string,

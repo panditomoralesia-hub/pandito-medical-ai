@@ -59,10 +59,14 @@ export interface Env {
   GOOGLE_CLIENT_SECRET?: string;
   GOOGLE_REDIRECT_URI?: string;
   TOKEN_ENCRYPTION_KEY?: string;
+  /** Kill-switch de enrolamiento MFA: solo 'false' exacto lo apaga. MFA nunca es obligatorio para cuentas actuales. */
+  MFA_ENROLLMENT_ENABLED?: string;
   META_PAGE_ID?: string;
   ZAPIER_BRIDGE_SECRET?: string;
   ZAPIER_OUTBOUND_WEBHOOK_URL?: string;
   PABBLY_BRIDGE_SECRET?: string;
+  ZERNIO_API_KEY?: string;
+  ZERNIO_WEBHOOK_SECRET?: string;
   MESSENGER_TEST_PSID?: string;
   RESEND_FROM_EMAIL?: string;
   APP_BASE_URL?: string;

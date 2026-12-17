@@ -367,12 +367,30 @@ describe('QA tenant: roles y alcance de sesión', () => {
     expect(useIdx).toBeLessThan(ADMIN.indexOf("adminRouter.get('/dashboard'"));
     expect(ROUTES.length, 'Rutas admin no encontradas').toBeGreaterThanOrEqual(30);
     // Cada handler exige tenant efectivo (o delega en setAiPaused, que lo exige).
+    // Única excepción: POST /tenants CREA el tenant (provisioning solo
+    // superadmin), no opera sobre uno existente: exigir requireTenant
+    // bloquearía el alta a un superadmin sin tenant propio. Su guarda
+    // equivalente se fija abajo: requireRole('superadmin') + recheck de
+    // rol en el handler + rechazo de ?tenantId= (sin alcance prestado)
+    // + whitelist estricta del provisionador (tenantId en el body es
+    // campo desconocido, nunca el tenant destino).
     const starts = [...ADMIN.matchAll(/adminRouter\.(get|post|put|patch|delete)\('([^']+)'/g)];
     starts.forEach((m, i) => {
       const body = ADMIN.slice(m.index, starts[i + 1]?.index ?? ADMIN.length);
+      if (m[1] === 'post' && m[2] === '/tenants') {
+        expect(body).toMatch(/requireRole\('superadmin'\)/);
+        expect(body).toMatch(/user\(c\)\?\.role !== 'superadmin'/);
+        expect(body).toMatch(/c\.req\.query\('tenantId'\)/);
+        expect(body).toMatch(/tenant_scope_not_allowed/);
+        expect(body).toMatch(/provisionTenant\(/);
+        return;
+      }
       expect(/requireTenant\(c\)|setAiPaused\(c,/.test(body),
         `${m[1].toUpperCase()} ${m[2]} no llama requireTenant(c): podría operar sin tenant`).toBe(true);
     });
+    const provisioning = read('worker/tenant-provisioning.ts');
+    expect(provisioning).toMatch(/ALLOWED_FIELDS = new Set\(\[/);
+    expect(provisioning).not.toMatch(/'(tenantId|tenant_id)'/);
   });
 
   it('tenantScope: no-superadmin jamás cambia de tenant; superadmin solo vía ?tenantId=', () => {
@@ -729,9 +747,10 @@ describe('QA tenant: demo guard en producción', () => {
     // Bloqueada = verifica contra hash señuelo y responde el 401 genérico.
     expect(AUTH).toMatch(/!demoBlocked && row && typeof row\.password_hash === 'string'/);
     expect(AUTH).toMatch(/const passwordOk = passwordVerified && !demoBlocked/);
-    // La UI solo muestra el acceso demo en modo demo.
-    expect(ADMIN_APP.indexOf('{demo && (')).toBeGreaterThanOrEqual(0);
-    expect(ADMIN_APP.indexOf('{demo && (')).toBeLessThan(ADMIN_APP.indexOf('admin@demo.panditomedical.ai'));
+    // La UI solo muestra el acceso demo en modo demo (y no durante
+    // el paso 2 MFA: {demo && !mfaChallenge && (...)}).
+    expect(ADMIN_APP.indexOf('{demo && !mfaChallenge && (')).toBeGreaterThanOrEqual(0);
+    expect(ADMIN_APP.indexOf('{demo && !mfaChallenge && (')).toBeLessThan(ADMIN_APP.indexOf('admin@demo.panditomedical.ai'));
     // wrangler declara el entorno explícitamente (hoy demo; producción debe voltear ambas).
     expect(WRANGLER).toMatch(/"APP_ENV":\s*"(demo|production)"/);
     expect(WRANGLER).toMatch(/"DEMO_MODE":\s*"(true|false)"/);

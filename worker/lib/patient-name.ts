@@ -136,3 +136,23 @@ export function isPlausiblePatientNameArg(raw: unknown): boolean {
     !PATIENT_NAME_INVALID_PHRASES.has(normalized)
   );
 }
+
+/**
+ * Nombre de perfil de Messenger (sender.name / participantName de
+ * Zernio) SOLO para mostrar en la bandeja del panel cuando aún no hay
+ * ficha de paciente: puede ser un solo nombre o apodo, así que NO pasa
+ * validatePatientFullName ni sirve como identidad para agendar. Se
+ * limpia de controles/espacios y se acota; sin letras no es nombre.
+ */
+export function cleanDisplayName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80)
+    .trim();
+  if (!cleaned || !/\p{L}/u.test(cleaned)) return null;
+  return cleaned;
+}

@@ -147,7 +147,7 @@ export interface BackupTableSpec {
   optional?: boolean;
 }
 
-/** Orden FK de exportación/restauración. Columnas exactas 0001+0002. */
+/** Orden FK de exportación/restauración. Columnas exactas 0001-0006. */
 export const BACKUP_TABLE_SPECS: readonly BackupTableSpec[] = [
   { name: 'tenants', columns: ['id', 'slug', 'name', 'status', 'timezone', 'locale', 'currency', 'is_demo', 'created_at', 'updated_at'], orderBy: ['id'] },
   { name: 'roles', columns: ['id', 'name', 'description', 'permissions_json', 'created_at', 'updated_at'], orderBy: ['id'] },
@@ -172,6 +172,9 @@ export const BACKUP_TABLE_SPECS: readonly BackupTableSpec[] = [
   { name: 'payments', columns: ['id', 'tenant_id', 'appointment_id', 'patient_id', 'amount_cents', 'currency', 'method', 'status', 'provider', 'provider_payment_id', 'idempotency_key', 'paid_at', 'notes', 'created_by', 'created_at', 'updated_at', 'direction', 'category', 'concept'], orderBy: ['id'] },
   { name: 'settings', columns: ['tenant_id', 'key', 'value', 'is_public', 'created_at', 'updated_at'], orderBy: ['tenant_id', 'key'] },
   { name: 'audit_logs', columns: ['id', 'tenant_id', 'user_id', 'action', 'entity_type', 'entity_id', 'metadata_json', 'ip_hash', 'created_at'], orderBy: ['id'] },
+  { name: 'provider_identities', columns: ['id', 'tenant_id', 'provider', 'page_id', 'psid', 'external_account_id', 'external_conversation_id', 'external_profile_id', 'conversation_id', 'created_at', 'updated_at'], orderBy: ['id'], optional: true },
+  { name: 'lab_results', columns: ['id', 'tenant_id', 'patient_id', 'title', 'original_filename', 'content_type', 'size_bytes', 'sha256', 'r2_key', 'status', 'match_status', 'candidate_ids_json', 'uploaded_by_user_id', 'approved_by_user_id', 'approved_at', 'access_token_hash', 'access_code_hash', 'token_expires_at', 'notified_at', 'reminder_sent_at', 'viewed_at', 'download_count', 'failed_code_attempts', 'locked_until', 'created_at', 'updated_at'], orderBy: ['id'], optional: true },
+  { name: 'booking_intakes', columns: ['tenant_id', 'conversation_id', 'state_json', 'phase', 'pending_question', 'slot_date', 'slot_time', 'created_at', 'updated_at'], orderBy: ['tenant_id', 'conversation_id'], optional: true },
   { name: 'google_calendar_connections', columns: ['id', 'tenant_id', 'doctor_id', 'calendar_id', 'encrypted_tokens', 'scopes', 'status', 'last_sync_at', 'created_at', 'updated_at'], orderBy: ['id'], optional: true },
 ] as const;
 
@@ -181,6 +184,8 @@ export const BACKUP_EXCLUDED_TABLES = [
   { name: 'webhook_events', reason: 'payloads externos y riesgo de replay' },
   { name: 'external_busy_slots', reason: 'derivado de Google; resincronizar' },
   { name: 'notification_jobs', reason: 'evitar reenvíos tras restaurar; replanear' },
+  { name: 'user_invitations', reason: 'tokens de invitación; reemitir tras restaurar' },
+  { name: 'lab_result_access_logs', reason: 'auditoría de acceso; minimización' },
   { name: 'notification_logs', reason: 'minimización; destinatarios no esenciales' },
 ] as const;
 

@@ -409,7 +409,10 @@ Montaje en `worker/index.ts`: cabeceras `no-store`/`nosniff` en toda
 Google); 404 JSON en `/api/*` sin ruta; fallback SPA solo GET/HEAD fuera de
 `/api`.
 
-**Set exacto: 75 rutas método+ruta** (46 admin + 10 auth + 7 pública + 7 Google + 3 webhooks + health/ready) (ni falta ni sobra; los `app.all` de
+**Set exacto: 98 rutas método+ruta** (47 admin + 7 resultados admin +
+18 auth + 7 pública + 7 Google + 5 webhooks + health/ready +
+access/download y página del portal de resultados + landing de marca
+`/` e `/index.html`) (ni falta ni sobra; los `app.all` de
 404 `/api/*` y fallback SPA no son rutas API declaradas). Agregar, quitar
 o cambiar el método de una ruta exige actualizar este set y
 `tests/qa-api-contract.test.ts` en el mismo cambio; fijar el set en código
@@ -423,13 +426,20 @@ y tests **no** afirma suite/build finales verdes sobre el árbol congelado
   `POST /api/public/manage/:token/cancel`,
   `POST /api/public/manage/:token/reschedule`,
   `POST /api/public/waitlist`.
-- Auth (10): `POST /api/auth/login`, `POST /api/auth/logout`,
-  `GET /api/auth/me`, `POST /api/auth/change-password`,
-  `GET /api/auth/sessions`, `POST /api/auth/sessions/revoke-others`,
-  `DELETE /api/auth/sessions/:id`, `GET /api/auth/tenants` (picker, solo
-  superadmin), `GET /api/auth/setup-admin`, `POST /api/auth/setup-admin`
-  (setup único, inerte sin secreto o con usuario real).
-- Admin (46): `GET /api/admin/dashboard`, `GET /api/admin/meta`,
+- Auth (18): `POST /api/auth/login`, `POST /api/auth/login/mfa` (paso 2
+  MFA TOTP con challenge firmado, aún sin sesión), `GET /api/auth/mfa`
+  (estado; la SPA lo lee del payload de sesiones), `POST
+  /api/auth/mfa/setup`, `POST /api/auth/mfa/confirm`, `POST
+  /api/auth/mfa/disable` (enrolamiento/desactivación autenticados),
+  `POST /api/auth/logout`, `GET /api/auth/me`, `POST
+  /api/auth/change-password`, `GET /api/auth/sessions`, `POST
+  /api/auth/sessions/revoke-others`, `DELETE /api/auth/sessions/:id`,
+  `GET /api/auth/tenants` (picker, solo superadmin), `POST
+  /api/auth/invitations`, `GET /api/auth/invite`, `POST
+  /api/auth/invite/accept` (invitación con token, páginas del Worker),
+  `GET /api/auth/setup-admin`, `POST /api/auth/setup-admin` (setup
+  único, inerte sin secreto o con usuario real).
+- Admin (47): `GET /api/admin/dashboard`, `GET /api/admin/meta`,
   `GET /api/admin/appointments`, `POST /api/admin/appointments`,
   `PATCH /api/admin/appointments/:id`,
   `POST /api/admin/appointments/:id/cancel`, `GET /api/admin/waitlist`,
@@ -458,18 +468,38 @@ y tests **no** afirma suite/build finales verdes sobre el árbol congelado
   `PUT /api/admin/ai-settings`, `GET /api/admin/knowledge-base`,
   `POST /api/admin/knowledge-base`,
   `DELETE /api/admin/knowledge-base/:id`,
-  `GET /api/admin/retention/dry-run`.
+  `GET /api/admin/retention/dry-run`,
+  `POST /api/admin/tenants` (alta de consultorio, solo superadmin;
+  provisionador transaccional fail-closed, idempotente por
+  `idempotencyKey`; sin UI todavía).
+- Resultados admin (7): `GET /api/admin/results`, `POST
+  /api/admin/results`, `GET /api/admin/results/:id/file` (vista previa
+  binaria same-origin, no fetch JSON), `POST
+  /api/admin/results/:id/match`, `POST /api/admin/results/:id/approve`,
+  `POST /api/admin/results/:id/resend`, `POST
+  /api/admin/results/:id/revoke`; portal público (3): `GET
+  /resultados`, `POST /api/results/access`, `POST
+  /api/results/download` (página y formularios del Worker).
 - Google espejo opcional (7): `GET /api/admin/google/status`,
   `GET /api/admin/google/calendars`, `POST /api/admin/google/calendars`,
   `POST /api/admin/google/connect`, `GET /api/admin/google/callback`,
   `POST /api/admin/google/disconnect`, `POST /api/admin/google/sync`.
-- Webhooks, solo Messenger (3): `GET /api/webhooks/messenger`,
-  `POST /api/webhooks/messenger` (directo, legado) y
-  `POST /api/webhooks/zapier/messenger` (puente Zapier).
+- Webhooks, solo Messenger (5): `GET /api/webhooks/messenger`,
+  `POST /api/webhooks/messenger` (directo, legado), `POST
+  /api/webhooks/zapier/messenger` (puente Zapier), `POST
+  /api/webhooks/pabbly/messenger` y `POST
+  /api/webhooks/zernio/messenger` (puentes sombra/piloto).
+- Landing de marca (2): `GET /`, `GET /index.html` (HTML del Worker en
+  host raíz/www, no fetch de la SPA).
 
 El front llama a todo el set salvo `GET /api/ready` (monitor ops), el
-callback OAuth de Google, los webhooks de Messenger/Zapier, el setup único
-`setup-admin` y `POST .../mark-read`: la UI limpia el no
+callback OAuth de Google, los webhooks, el setup único `setup-admin`,
+las invitaciones y el portal público de resultados (páginas del
+Worker), la landing de marca, `GET /api/auth/mfa` (el estado MFA viaja
+en el payload de `GET /api/auth/sessions`), el alta de consultorios
+`POST /api/admin/tenants` (solo superadmin, sin UI todavía), la vista
+previa binaria `GET /api/admin/results/:id/file` y `POST
+.../mark-read`: la UI limpia el no
 leído abriendo el hilo por `GET .../messages` (excepción documentada
 abajo) y no llama ambos gestos.
 
@@ -621,11 +651,20 @@ Auth (`/api/auth`, CSRF same-origin en mutaciones):
 - `POST /login {email,password}` → `{user:{id,email,role,tenantId}}` +
   cookie HttpOnly de sesión (rotación al entrar). Error genérico idéntico
   sin enumeración, rate limit por IP+email e IP, JSON obligatorio. Cuenta
-  demo fuera de demo explícito → mismo 401 genérico. Si `mfa_enabled` es
-  `1|true|'1'|'true'`, 403 `mfa_not_available`: la librería TOTP existe
-  (`worker/auth/totp.ts`) pero **MFA no está expuesto**: no hay endpoints
-  setup/verify, paso MFA en login ni UI de enrolamiento; faltan secreto
-  cifrado en reposo, códigos de recuperación y rate limit de verificación.
+  demo fuera de demo explícito → mismo 401 genérico. MFA TOTP es
+  **opcional por cuenta** (nunca obligatorio para cuentas actuales): si
+  `mfa_enabled` es `1|true|'1'|'true'` con secreto cifrado válido, login
+  devuelve `{mfaRequired:true, challenge, expiresInSeconds:300}` sin
+  sesión y `POST /login/mfa {challenge, code}` completa el paso 2.
+  Enrolamiento autenticado con contraseña en `POST /mfa/setup`,
+  confirmación con código en `POST /mfa/confirm`, desactivación con
+  contraseña+código en `POST /mfa/disable`, estado en `GET /mfa` (y en
+  `/me`/`/sessions`, con `required:false`). El secreto va cifrado en
+  `users.mfa_secret` (AES-GCM, `TOKEN_ENCRYPTION_KEY`); activar/desactivar
+  rota la sesión actual y revoca las demás. `MFA_ENROLLMENT_ENABLED=
+  'false'` apaga enrolamientos nuevos sin tocar el MFA ya activado.
+  Estado inválido o secreto ilegible → 403 `mfa_not_available`
+  fail-closed. Aún sin códigos de recuperación.
 - `POST /logout` (revoca la sesión de la cookie); `GET /me` con sesión →
   `{user}`; sin sesión o sesión demo revocada → 401.
 
@@ -1136,13 +1175,13 @@ documental.
    GET/UI sin efecto en el motor, y `automations.email.enabled=false`
    no frena jobs de correo de otros flujos. Plantillas con clave fuera
    de las cinco del motor se guardan sin usarse.
-10. MFA TOTP no expuesto: librería y columnas existen, endpoints/UI no;
-    cuenta con `mfa_enabled` en `1|true|'1'|'true'` no puede entrar
-    (403 `mfa_not_available`), a propósito fail-closed. Matiz: sesión ya
-    creada se revoca ante cualquier `mfa_enabled` presente que no sea
-    apagado explícito (`0|false|'0'|'false'`), un criterio más amplio que
-    el del login; un valor corrupto tipo `2`/`'yes'` podría dejar crear
-    sesión en login y revocarla en el siguiente `requireAuth`.
+10. MFA TOTP operativo pero opcional (`required:false`): nadie queda
+    obligado por desplegarlo y las cuentas sin MFA entran como siempre.
+    Residual: sin códigos de recuperación (perder el autenticador exige
+    reseteo por administración) y sin obligación por rol/tenant; decidir
+    esa política antes de imponerlo. `mfa_enabled` inválido o secreto
+    ilegible falla cerrado (403 `mfa_not_available` en login, sesión
+    revocada al resolverla).
 11. El webhook sin firma en demo revisa una lista cerrada de secretos
     (incluye ya `TURNSTILE_SECRET_KEY`; no incluye p. ej.
     `GOOGLE_CLIENT_ID`, `GOOGLE_REDIRECT_URI`, `RESEND_FROM_EMAIL` ni

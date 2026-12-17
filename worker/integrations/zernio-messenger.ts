@@ -14,6 +14,7 @@
  * - 2xx = aceptado por Zernio, no entrega final confirmada en Messenger.
  */
 import { isValidMessengerPsid, isWithin24hWindow } from './messenger';
+import { cleanDisplayName } from '../lib/patient-name';
 import { truncateForMessenger, MESSENGER_TEXT_LIMIT } from './zapier-messenger';
 import {
   errorName,
@@ -370,4 +371,69 @@ export async function zernioHmacHex(
     ),
   );
   return [...mac].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+
+/**
+ * Nombres de perfil del inbox Zernio para rellenar conversaciones que
+ * nacieron antes de capturar sender.name (la bandeja decía
+ * «Contacto»). Lista facebook (tope 100) y devuelve PSID ->
+ * participantName limpio; la respuesta trae también último mensaje y
+ * otros datos: se filtra en memoria y solo salen nombre+PSID de
+ * coincidencias facebook. Sin clave/demo/fallo: null (la lista del
+ * panel sigue sin nombres, nunca se rompe por esto).
+ */
+export async function listZernioParticipantNames(
+  env: IntegrationEnv,
+  input: { accountLock?: string; profileLock?: string; pageId?: string } = {},
+): Promise<Map<string, string> | null> {
+  if (isDemo(env) || hasContradictoryDemoSignals(env)) return null;
+  const apiKey = zernioApiKey(env);
+  if (!apiKey) return null;
+  const params = new URLSearchParams({ platform: 'facebook', limit: '100' });
+  const accountLock = cleanId(input.accountLock);
+  const profileLock = cleanId(input.profileLock);
+  if (accountLock) params.set('accountId', accountLock);
+  if (profileLock) params.set('profileId', profileLock);
+  let data: unknown;
+  try {
+    const res = await fetch(
+      `https://zernio.com/api/v1/inbox/conversations?${params.toString()}`,
+      {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(10_000),
+      },
+    );
+    if (!res.ok) return null;
+    data = await res.json().catch(() => null);
+  } catch {
+    return null;
+  }
+  const rows = Array.isArray((data as { data?: unknown })?.data)
+    ? ((data as { data: unknown[] }).data)
+    : Array.isArray(data)
+      ? data
+      : [];
+  const pageId = cleanId(input.pageId);
+  const names = new Map<string, string>();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const item = row as Record<string, unknown>;
+    const psid = cleanId(item.participantId);
+    if (!isValidMessengerPsid(psid)) continue;
+    const platform = cleanId(item.platform).toLowerCase();
+    if (platform && platform !== 'facebook') continue;
+    const itemPageId = cleanId(item.pageId);
+    if (pageId && itemPageId && itemPageId !== pageId) continue;
+    if (accountLock && cleanId(item.accountId) !== accountLock) continue;
+    const participant = item.participant && typeof item.participant === 'object'
+      ? (item.participant as Record<string, unknown>)
+      : {};
+    const name = cleanDisplayName(
+      item.participantName ?? item.participant_name ?? participant.name,
+    );
+    if (name && !names.has(psid)) names.set(psid, name);
+  }
+  return names;
 }

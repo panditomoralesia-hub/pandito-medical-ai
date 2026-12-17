@@ -15,9 +15,15 @@
 //   superadmin, igual que hace withAdminTenant en lib/api (un tenantId
 //   ajeno en la URL no debe romperle el panel a una usuaria normal).
 // - POST /api/admin/results/:id/match { patientId }
+// - GET  /api/admin/results/:id/file — vista previa SOLO doctora y solo
+//   antes de aprobar; se abre en pestaña nueva con la sesión del panel
+//   (binario, no JSON: no pasa por apiGet). ?tenantId= solo superadmin.
 // - POST /api/admin/results/:id/approve | /revoke | /resend
+//   Aprobar/reenviar separa liga (correo) y código (Messenger) cuando
+//   ambos canales están utilizables; la liga permite 5 descargas.
+//   Revocar/vencer borra el archivo de R2: ya no se puede reenviar.
 import { useRef, useState } from 'react';
-import { CheckCircle2, FileUp, RotateCcw, Send, ShieldOff, UserCheck } from 'lucide-react';
+import { CheckCircle2, Eye, FileUp, RotateCcw, Send, ShieldOff, UserCheck } from 'lucide-react';
 import { Alert, Badge, Button, Input, Label } from '../../components';
 import { apiGet, apiPost, errMsg, type Role } from '../../lib/api';
 import { fmtWhen, LoadState, PageHeader, useLoad, type Toast } from '../ui';
@@ -43,6 +49,11 @@ interface ResultItem {
   notifiedAt?: string | null;
   viewedAt?: string | null;
   downloadCount?: number | null;
+  tokenExpiresAt?: string | null;
+  sha256Short?: string | null;
+  fileDeleted?: boolean | null;
+  downloadLimit?: number | null;
+  downloadsRemaining?: number | null;
   candidates?: ResultCandidate[] | null;
 }
 
@@ -98,6 +109,23 @@ function tipoArchivo(r: ResultItem): string | null {
 
 async function subirResultado(form: FormData): Promise<void> {
   await apiPost('/api/admin/results', form);
+}
+
+/** Vencido = revocado por el barrido con la fecha de vencimiento ya
+ *  pasada (revocar a mano limpia esa fecha en el servidor). */
+function esVencido(r: ResultItem): boolean {
+  return r.status === 'revoked' && Boolean(r.tokenExpiresAt)
+    && Date.parse(String(r.tokenExpiresAt)) <= Date.now();
+}
+
+/** URL de vista previa autenticada; ?tenantId= solo para superadmin,
+ *  mismo criterio que withAdminTenant en lib/api. */
+function previewUrl(r: ResultItem, role: Role): string {
+  const base = `/api/admin/results/${encodeURIComponent(r.id)}/file`;
+  if (role !== 'superadmin' || typeof window === 'undefined') return base;
+  const tenantId = new URLSearchParams(window.location.search).get('tenantId')?.trim();
+  return tenantId && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(tenantId)
+    ? `${base}?tenantId=${encodeURIComponent(tenantId)}` : base;
 }
 
 export default function Results({ toast, role }: { toast: Toast; role: Role }) {
@@ -205,7 +233,9 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
             <FileUp className="size-5" aria-hidden /> Subir resultado
           </Button>
           <p className="a-muted text-xs leading-relaxed">
-            Subirlo no se lo manda a la paciente: primero se confirma de quién es y luego se aprueba el envío.
+            Subirlo no se lo manda a la paciente: primero se confirma de quién es, la doctora
+            lo revisa en vista previa y luego aprueba el envío. En JPG/PNG se quitan los
+            metadatos de la imagen (EXIF/texto) antes de guardarlo.
           </p>
         </form>
       </section>
@@ -235,6 +265,12 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
                 r.viewedAt ? `Visto ${fmtWhen(r.viewedAt)}` : null,
                 typeof r.downloadCount === 'number' && r.downloadCount > 0
                   ? `Descargado ${r.downloadCount} vez/veces` : null,
+                r.status === 'approved' && typeof r.downloadsRemaining === 'number'
+                  ? `Quedan ${r.downloadsRemaining} de ${r.downloadLimit ?? 5} descargas` : null,
+                r.status === 'approved' && r.tokenExpiresAt
+                  ? `Liga vence ${fmtWhen(r.tokenExpiresAt)}` : null,
+                r.sha256Short ? `Huella ${r.sha256Short}…` : null,
+                r.fileDeleted ? 'Archivo borrado del almacenamiento' : null,
               ].filter(Boolean).join(' · ');
               return (
                 <li key={r.id} className="a-surface rounded-[28px] p-5 shadow-xl sm:p-6">
@@ -242,8 +278,8 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
                     <h3 className="min-w-0 flex-1 basis-48 break-words font-serif text-lg leading-snug">
                       {r.title?.trim() || r.originalFilename || 'Resultado sin título'}
                     </h3>
-                    <Badge tone={STATUS_TONE[r.status] ?? 'gray'}>
-                      <span><span className="sr-only">Estado: </span>{etiqueta(STATUS_LABEL, r.status)}</span>
+                    <Badge tone={esVencido(r) ? 'gray' : STATUS_TONE[r.status] ?? 'gray'}>
+                      <span><span className="sr-only">Estado: </span>{esVencido(r) ? 'Vencido' : etiqueta(STATUS_LABEL, r.status)}</span>
                     </Badge>
                     {r.matchStatus && (
                       <Badge tone={['matched', 'exact', 'manual'].includes(r.matchStatus) ? 'green' : 'gold'}>
@@ -294,9 +330,22 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
                     </div>
                   )}
 
+                  {(r.status === 'pending_approval' || r.status === 'pending_match') && puedeAprobar && !r.fileDeleted && (
+                    <div className="mt-4">
+                      <Button variant="outline" className="w-full sm:w-auto"
+                        onClick={() => window.open(previewUrl(r, role), '_blank', 'noopener,noreferrer')}>
+                        <Eye className="size-5" aria-hidden /> Vista previa del archivo
+                      </Button>
+                      <p className="a-muted mt-2 text-xs leading-relaxed">
+                        Revisa el archivo antes de aprobar: la vista previa es solo para la
+                        doctora y queda registrada.
+                      </p>
+                    </div>
+                  )}
                   {r.status === 'pending_approval' && !puedeAprobar && (
                     <p className="a-muted mt-4 text-sm leading-relaxed">
-                      Listo para aprobación: la doctora aprueba el envío desde su cuenta.
+                      Listo para aprobación: la doctora revisa la vista previa y aprueba el
+                      envío desde su cuenta. Administración no puede abrir el archivo.
                       Administración no puede aprobar resultados.
                     </p>
                   )}
@@ -305,7 +354,7 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
                       <Button className="w-full sm:w-auto" disabled={ocupado || !r.patientId} title={!r.patientId?'Primero confirma a qué paciente pertenece':ocupado?'Espera a que termine la acción en curso':undefined}
                         loading={busy === `${r.id}:approve`}
                         onClick={() => {
-                          if (!window.confirm(`¿Aprobar el envío de este resultado a ${nombrePaciente(r)}?`)) return;
+                          if (!window.confirm(`¿Ya revisaste la vista previa? ¿Aprobar el envío de este resultado a ${nombrePaciente(r)}? La liga permite hasta 5 descargas y vence en 30 días.`)) return;
                           void accion(`${r.id}:approve`,
                             () => apiPost(`/api/admin/results/${encodeURIComponent(r.id)}/approve`),
                             'Resultado aprobado.');
@@ -324,18 +373,21 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
                     <div className="mt-4 flex flex-wrap gap-2">
                       <Button variant="outline" className="flex-1 sm:flex-none" disabled={ocupado}
                         loading={busy === `${r.id}:resend`}
-                        onClick={() => void accion(`${r.id}:resend`,
-                          () => apiPost(`/api/admin/results/${encodeURIComponent(r.id)}/resend`),
-                          'Aviso reenviado a la paciente.')}>
+                        onClick={() => {
+                          if (!window.confirm('¿Reenviar el acceso? La liga y el código anteriores dejan de servir y el contador de descargas empieza de nuevo.')) return;
+                          void accion(`${r.id}:resend`,
+                            () => apiPost(`/api/admin/results/${encodeURIComponent(r.id)}/resend`),
+                            'Aviso reenviado a la paciente.');
+                        }}>
                         <Send className="size-4" aria-hidden /> Reenviar aviso
                       </Button>
                       <Button variant="danger" className="flex-1 sm:flex-none" disabled={ocupado}
                         loading={busy === `${r.id}:revoke`}
                         onClick={() => {
-                          if (!window.confirm(`¿Revocar el acceso de ${nombrePaciente(r)} a este resultado? Ya no podrá abrirlo.`)) return;
+                          if (!window.confirm(`¿Revocar el acceso de ${nombrePaciente(r)} a este resultado? Ya no podrá abrirlo y el archivo se borrará del almacenamiento: para mandarlo otra vez habría que subirlo de nuevo.`)) return;
                           void accion(`${r.id}:revoke`,
                             () => apiPost(`/api/admin/results/${encodeURIComponent(r.id)}/revoke`),
-                            'Acceso al resultado revocado.');
+                            'Acceso revocado y archivo borrado.');
                         }}>
                         <ShieldOff className="size-4" aria-hidden /> Revocar acceso
                       </Button>
@@ -345,7 +397,11 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
                   {r.status === 'revoked' && (
                     <p className="a-muted mt-3 flex items-center gap-2 text-xs">
                       <RotateCcw className="size-4 shrink-0" aria-hidden />
-                      Acceso revocado: la paciente ya no puede abrir este resultado.
+                      {esVencido(r)
+                        ? 'La liga venció y el archivo se borró del almacenamiento. Para mandarlo otra vez hay que subirlo de nuevo.'
+                        : r.fileDeleted
+                          ? 'Acceso revocado y archivo borrado del almacenamiento. Para mandarlo otra vez hay que subirlo de nuevo.'
+                          : 'Acceso revocado: la paciente ya no puede abrir este resultado. El borrado del archivo se reintenta automáticamente.'}
                     </p>
                   )}
                 </li>

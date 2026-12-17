@@ -46,7 +46,7 @@ interface Log {
 // Proveedores que siempre deben aparecer, aunque la API omita alguno:
 // en ese caso se muestra como "sin datos del servidor", nunca como conectado.
 const EXPECTED: { provider: string; name: string; optional?: boolean; missing: string }[] = [
-  { provider: 'messenger', name: 'Facebook Messenger', missing: 'El servidor no reportó Messenger. No se puede afirmar que esté conectado; revisa el transporte activo (Zernio, Zapier o Meta) de la página Ginecologia Integral Gto.' },
+  { provider: 'messenger', name: 'Facebook Messenger', missing: 'El servidor no reportó Messenger. No se puede afirmar que esté conectado; revisa el transporte activo (Zernio o Meta) de la página Ginecologia Integral Gto.' },
   { provider: 'deepseek', name: 'DeepSeek (IA)', missing: 'El servidor no reportó DeepSeek, así que esta pantalla no puede afirmar si hay clave cargada ni que esté conectado: se asume adaptador de prueba/apagado. La cuenta de DeepSeek ya está creada a nombre de Pandito y ya tiene saldo; la clave, cuando se cargue, va por el flujo seguro (secreto del Worker, nunca en esta pantalla ni por chat).' },
   { provider: 'resend', name: 'Resend (correo)', missing: 'El servidor no reportó Resend, así que esta pantalla no puede afirmar si hay clave o remitente válido: se asume sin envío real (cola de prueba). La cuenta de Resend ya está abierta a nombre de Pandito. El correo de contacto ginecologiaintegralgto@gmail.com no es remitente hasta verificar un dominio propio en Resend y tampoco se usa como reply_to: reply_to no se usa hoy.' },
   { provider: 'google_calendar', name: 'Google Calendar (espejo opcional)', optional: true, missing: 'El servidor no reportó Google Calendar. Es opcional y está desconectado: la plataforma es la fuente de verdad de la agenda.' },
@@ -1252,7 +1252,7 @@ const logChannelLabel = (channel?: string) =>
 const logProviderLabel = (provider?: string) =>
   provider === 'messenger' || provider === 'meta_messenger' ? 'Messenger (Meta)'
     : provider === 'zernio' ? 'Zernio → Messenger'
-      : provider === 'zapier' ? 'Zapier → Messenger'
+      : provider === 'zapier' ? 'Puente anterior (histórico)'
       : provider === 'resend' ? 'Resend'
         : provider === 'deepseek' ? 'DeepSeek'
           : provider === 'demo' ? 'Prueba (sin envío)' : '—';

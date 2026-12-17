@@ -64,6 +64,11 @@ describe('rutas legales públicas', () => {
       expect(body).toContain(encargado);
     }
     expect(body).toContain('ARCO');
+    // Puente vigente desde el corte 2026-12-17: Zernio atiende,
+    // Zapier quedó apagado (solo historial/eliminación).
+    expect(body).toContain('vía de conexión actual de Ginecología Integral Gto');
+    expect(body).toContain('apagado desde el 17 de diciembre de 2026');
+    expect(body).not.toContain('es la vía de conexión actual mientras Meta revisa');
     expect(body).toContain('panditomoralesia@gmail.com');
     expect(body).not.toContain('[PENDIENTE');
     // Sin RFC ni cédula inventados: ningún patrón tipo RFC mexicano.
@@ -118,7 +123,7 @@ describe('rutas legales públicas', () => {
     expect(body).toContain('modo sombra de prueba');
     expect(body).toContain('no atiende a la paciente ni envía respuestas');
     // Versión del aviso visible = la que guardan los consentimientos.
-    expect(body).toContain('versión 2026-12-15 del aviso');
+    expect(body).toContain('versión 2026-12-17 del aviso');
     // Google espejo: nombre completo, correo y teléfono sí se copian.
     expect(body).toContain('nombre completo');
     expect(body).toContain('teléfono y correo');

@@ -549,13 +549,30 @@ export const healthApi = {
   // convierte en ApiError (status 503) y el payload queda en error.details.
   health: () => apiGet<Health>('/api/health'),
 };
+export type LoginResult =
+  | { user: AuthUser; mfaRequired?: false }
+  | { mfaRequired: true; challenge: string; expiresInSeconds: number };
+
 export const authApi = {
   // login/me registran el rol de la sesión para withAdminTenant; si fallan,
-  // se olvida (sin rol conocido no se propaga tenantId).
-  login: async (email: string, password: string) => {
+  // se olvida (sin rol conocido no se propaga tenantId). Con MFA activado
+  // login devuelve {mfaRequired, challenge} SIN sesión: el rol se registra
+  // recién cuando loginMfa completa el paso 2.
+  login: async (email: string, password: string): Promise<LoginResult> => {
     const gen = sessionGeneration;
     try {
-      const r = await apiPost<{ user: AuthUser }>('/api/auth/login', { email, password });
+      const r = await apiPost<LoginResult>('/api/auth/login', { email, password });
+      if (gen === sessionGeneration) {
+        if ('user' in r && r.user) rememberSessionUser(r.user);
+        else sessionUser = null;
+      }
+      return r;
+    } catch (e) { if (gen === sessionGeneration) sessionUser = null; throw e; }
+  },
+  loginMfa: async (challenge: string, code: string) => {
+    const gen = sessionGeneration;
+    try {
+      const r = await apiPost<{ user: AuthUser }>('/api/auth/login/mfa', { challenge, code });
       if (gen === sessionGeneration) rememberSessionUser(r?.user);
       return r;
     } catch (e) { if (gen === sessionGeneration) sessionUser = null; throw e; }

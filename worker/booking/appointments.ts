@@ -90,6 +90,19 @@
  * integrations/google-calendar (syncAppointment) si el módulo existe.
  * Si falla o no está conectado, la cita local manda y NO se revierte.
  *
+ * Lista de espera (P0): al cancelar/reagendar por enlace manage, el
+ * horario liberado se ofrece en el MISMO batch a la primera espera
+ * FIFO compatible (fecha local/servicio, y clínica/doctora/hora si la
+ * espera las fijó), con consentimiento y canal alcanzable. La espera
+ * pasa a 'contacted' con un claim guardado y nacen jobs
+ * waitlist_available idempotentes por evento de liberación; el job va
+ * sin appointment_id (la cita liberada puede estar cancelada y el
+ * procesador no debe tratarlo como aviso obsoleto de esa cita) y con
+ * releasedAppointmentId en payload para despacho inmediato acotado.
+ * Messenger respeta la ventana de 24 h en notifications y, si no
+ * puede salir, ese procesador rescata por correo cuando hay correo y
+ * consentimiento. El espacio NO se aparta para la espera.
+ *
  * Sin WhatsApp: canales de aviso solo 'email' | 'messenger' | 'both'.
  */
 
@@ -110,6 +123,7 @@ import {
   localDateOf,
   parseBookingConfig,
   slotStartsFor,
+  utcToZonedParts,
   zonedTimeToUtc,
   type BookingConfig,
 } from './availability';
@@ -278,7 +292,13 @@ export interface PlannedJob {
    * interna histórica para no romper automatizaciones ya guardadas;
    * ya NO significa «24 h antes» ni sale la noche anterior.
    */
-  kind: 'confirmation' | 'reminder_24h' | 'reminder_2h' | 'rescheduled' | 'cancelled';
+  kind:
+    | 'confirmation'
+    | 'reminder_24h'
+    | 'reminder_2h'
+    | 'rescheduled'
+    | 'cancelled'
+    | 'waitlist_available';
   channel: 'email' | 'messenger';
   scheduledAt: string;
 }
@@ -1574,6 +1594,532 @@ function consentStatements(
       guard,
     ),
   );
+}
+
+/* ------------------------------------------------------------------ */
+/* Aviso real de lista de espera al liberarse un horario (P0)          */
+/* ------------------------------------------------------------------ */
+
+export interface ReleasedWaitlistSlot {
+  tenantId: string;
+  /** Cita que liberó el horario (cancelada o movida); no es la cita de la espera. */
+  appointmentId: string;
+  clinicId: string;
+  doctorId: string;
+  serviceId: string;
+  /** Paciente que liberó: no se le ofrece su propio horario. */
+  patientId?: string | null;
+  startsAt: string;
+  endsAt: string;
+  timezone?: string | null;
+  /**
+   * Identidad del evento de liberación para idempotencia. Cancelar/
+   * reagendar pasan su sello único de operación: un reintento del
+   * mismo evento no duplica ni quema a la siguiente espera, y una
+   * liberación posterior del mismo horario sí es evento nuevo.
+   */
+  eventId?: string;
+}
+
+export interface PreparedWaitlistAvailable {
+  statements: D1PreparedStatement[];
+  candidateId: string | null;
+  channels: ('email' | 'messenger')[];
+  /** Índice del claim dentro de statements (0 si hay candidata). */
+  claimIndex: number;
+  eventKeyPrefix: string;
+}
+
+interface WaitlistCandidateRow {
+  id: string;
+  patient_id: string | null;
+  full_name: string;
+  phone: string | null;
+  email: string | null;
+  notify_channel: string;
+  patient_full_name: string | null;
+  patient_phone: string | null;
+  patient_email: string | null;
+  messenger_psid: string | null;
+  service_name: string | null;
+  clinic_name: string | null;
+  clinic_address: string | null;
+  doctor_name: string | null;
+}
+
+const EMPTY_WAITLIST_AVAILABLE: PreparedWaitlistAvailable = {
+  statements: [],
+  candidateId: null,
+  channels: [],
+  claimIndex: -1,
+  eventKeyPrefix: '',
+};
+
+/** Espejo de notifications.isValidMessengerPsid (booking no importa integrations). */
+function isUsableMessengerPsid(value: string | null | undefined): boolean {
+  const psid = typeof value === 'string' ? value.trim() : '';
+  if (!psid || psid.includes('@')) return false;
+  const digits = psid.replace(/\D/g, '');
+  const phoneLike = /^\+?[\d\s().-]+$/.test(psid) && digits.length <= 13;
+  return !phoneLike && /^[A-Za-z0-9_-]{5,}$/.test(psid);
+}
+
+function waitlistEventKeyPrefix(released: ReleasedWaitlistSlot): string {
+  const eventId =
+    released.eventId?.trim() ||
+    `${released.appointmentId}:${new Date(released.startsAt).toISOString()}`;
+  return `${released.tenantId}:waitlist_available:${eventId}:`;
+}
+
+/**
+ * Prepara claim + jobs de la primera espera FIFO compatible para un
+ * horario liberado, para viajar en el batch de cancelar/reagendar
+ * (con su guarda) o en un batch propio (enqueueWaitlistAvailable).
+ *
+ * Compatibilidad: tenant, status waiting, consentimiento de la lista
+ * sin revocación posterior de avisos, fecha local exacta o sin fecha,
+ * servicio/clínica/doctora exactos o sin fijar, hora preferida exacta
+ * HH:MM o sin hora (texto libre no se auto-avisa: queda manual), y
+ * canal alcanzable según notify_channel y el filtro de automations:
+ * correo válido, PSID real, o Messenger sin PSID pero con correo para
+ * el fallback de notifications (solo si el correo también está
+ * permitido; el fallback no salta un canal apagado).
+ *
+ * Atomicidad/idempotencia: el claim waiting->contacted exige que no
+ * exista ya un job de este evento y, si viene guarda de la cita, que
+ * esta operación haya ganado cancelar/reagendar. Los jobs solo nacen
+ * si el claim de ESTA operación ganó (sello único en updated_at) y su
+ * idempotency_key es determinista por evento+canal. Si la candidata
+ * preseleccionada fue tomada en la carrera, el claim cambia 0 filas y
+ * el caller puede reintentar con la siguiente (enqueue... lo hace).
+ */
+export async function prepareWaitlistAvailableStatements(
+  db: D1Database,
+  released: ReleasedWaitlistSlot,
+  opts: {
+    now?: Date;
+    guard?: BatchGuard;
+    jobFilter?: NotificationJobFilter;
+    ipHash?: string | null;
+  } = {},
+): Promise<PreparedWaitlistAvailable> {
+  const now = opts.now ?? new Date();
+  const nowIso = now.toISOString();
+  const startsMs = new Date(released.startsAt).getTime();
+  const endsMs = new Date(released.endsAt).getTime();
+  if (
+    !released.tenantId?.trim() ||
+    !released.appointmentId?.trim() ||
+    !released.clinicId?.trim() ||
+    !released.doctorId?.trim() ||
+    !released.serviceId?.trim() ||
+    !Number.isFinite(startsMs) ||
+    !Number.isFinite(endsMs) ||
+    endsMs <= startsMs ||
+    startsMs <= now.getTime()
+  ) {
+    return EMPTY_WAITLIST_AVAILABLE;
+  }
+  const startsAt = new Date(startsMs).toISOString();
+  const endsAt = new Date(endsMs).toISOString();
+  const timeZone = validTimeZoneOrDefault(released.timezone);
+  const localDate = localDateOf(new Date(startsMs), timeZone);
+  const parts = utcToZonedParts(new Date(startsMs), timeZone);
+  const localTime = `${String(parts.hour).padStart(2, '0')}:${String(parts.minute).padStart(2, '0')}`;
+  const localTimeShort = `${parts.hour}:${String(parts.minute).padStart(2, '0')}`;
+
+  const planned: PlannedJob[] = (['email', 'messenger'] as const).map(
+    (channel) => ({
+      templateKey: 'waitlist_available',
+      kind: 'waitlist_available' as const,
+      channel,
+      scheduledAt: nowIso,
+    }),
+  );
+  const allowed = new Set(
+    filterPlannedNotificationJobs(planned, opts.jobFilter).map(
+      (job) => job.channel,
+    ),
+  );
+  if (allowed.size === 0) return EMPTY_WAITLIST_AVAILABLE;
+
+  const emailExpr = `COALESCE(NULLIF(trim(p.email), ''), w.email)`;
+  const emailUsableSql =
+    `(${emailExpr} LIKE '%_@_%._%' AND ${emailExpr} NOT LIKE '% %')`;
+  const psidUsableSql =
+    `(p.messenger_psid IS NOT NULL AND length(trim(p.messenger_psid)) >= 5 ` +
+    `AND p.messenger_psid NOT LIKE '%@%' ` +
+    `AND NOT (length(trim(p.messenger_psid)) <= 13 ` +
+    `AND trim(p.messenger_psid) NOT GLOB '*[^0-9]*'))`;
+  const reachable: string[] = [];
+  if (allowed.has('email')) {
+    reachable.push(
+      `(w.notify_channel IN ('email', 'both') AND ${emailUsableSql})`,
+    );
+  }
+  if (allowed.has('messenger')) {
+    reachable.push(
+      allowed.has('email')
+        ? `(w.notify_channel IN ('messenger', 'both') AND (${psidUsableSql} ` +
+            `OR (w.notify_channel = 'messenger' AND ${emailUsableSql})))`
+        : `(w.notify_channel IN ('messenger', 'both') AND ${psidUsableSql})`,
+    );
+  }
+
+  const { results } = await db
+    .prepare(
+      `SELECT w.id, w.patient_id, w.full_name, w.phone, w.email,
+              w.notify_channel,
+              p.full_name AS patient_full_name, p.phone AS patient_phone,
+              p.email AS patient_email, p.messenger_psid,
+              s.name AS service_name, cl.name AS clinic_name,
+              cl.address AS clinic_address, d.full_name AS doctor_name
+         FROM waitlist w
+         LEFT JOIN patients p
+           ON p.id = w.patient_id AND p.tenant_id = w.tenant_id
+         LEFT JOIN services s
+           ON s.id = ? AND s.tenant_id = w.tenant_id
+         LEFT JOIN clinics cl
+           ON cl.id = ? AND cl.tenant_id = w.tenant_id
+         LEFT JOIN doctors d
+           ON d.id = ? AND d.tenant_id = w.tenant_id
+        WHERE w.tenant_id = ? AND w.status = 'waiting'
+          AND w.consent_given = 1
+          AND (w.preferred_date IS NULL OR w.preferred_date = ?)
+          AND (w.service_id IS NULL OR w.service_id = ?)
+          AND (w.clinic_id IS NULL OR w.clinic_id = ?)
+          AND (w.doctor_id IS NULL OR w.doctor_id = ?)
+          AND (w.preferred_time IS NULL OR trim(w.preferred_time) = ''
+               OR trim(w.preferred_time) IN (?, ?))
+          AND (? IS NULL OR w.patient_id IS NULL OR w.patient_id <> ?)
+          AND NOT EXISTS (
+            SELECT 1 FROM consents c
+             WHERE c.tenant_id = w.tenant_id
+               AND c.patient_id = w.patient_id
+               AND c.type = 'notifications'
+               AND (c.granted <> 1 OR c.revoked_at IS NOT NULL)
+               AND NOT EXISTS (
+                 SELECT 1 FROM consents c2
+                  WHERE c2.tenant_id = c.tenant_id
+                    AND c2.patient_id = c.patient_id
+                    AND c2.type = 'notifications'
+                    AND (c2.created_at > c.created_at
+                         OR (c2.created_at = c.created_at
+                             AND c2.rowid > c.rowid))
+               )
+          )
+          AND (${reachable.join(' OR ')})
+        ORDER BY w.created_at ASC, w.rowid ASC
+        LIMIT 25`,
+    )
+    .bind(
+      released.serviceId,
+      released.clinicId,
+      released.doctorId,
+      released.tenantId,
+      localDate,
+      released.serviceId,
+      released.clinicId,
+      released.doctorId,
+      localTime,
+      localTimeShort,
+      released.patientId ?? null,
+      released.patientId ?? null,
+    )
+    .all<WaitlistCandidateRow>();
+
+  let candidate: WaitlistCandidateRow | null = null;
+  let channels: ('email' | 'messenger')[] = [];
+  let email: string | null = null;
+  let psid: string | null = null;
+  for (const row of results ?? []) {
+    if (!row || typeof row.id !== 'string' || !row.id) continue;
+    const notify = row.notify_channel;
+    if (notify !== 'email' && notify !== 'messenger' && notify !== 'both') {
+      continue;
+    }
+    const rowEmail =
+      cleanEmail(row.patient_email ?? undefined) ??
+      cleanEmail(row.email ?? undefined);
+    const rowPsid = isUsableMessengerPsid(row.messenger_psid)
+      ? (row.messenger_psid as string).trim()
+      : null;
+    const rowChannels: ('email' | 'messenger')[] = [];
+    if (
+      allowed.has('email') &&
+      (notify === 'email' || notify === 'both') &&
+      rowEmail
+    ) {
+      rowChannels.push('email');
+    }
+    if (
+      allowed.has('messenger') &&
+      (notify === 'messenger' || notify === 'both') &&
+      (rowPsid ||
+        (notify === 'messenger' && allowed.has('email') && rowEmail))
+    ) {
+      rowChannels.push('messenger');
+    }
+    if (rowChannels.length === 0) continue;
+    candidate = row;
+    channels = rowChannels;
+    email = rowEmail;
+    psid = rowPsid;
+    break;
+  }
+  if (!candidate) return EMPTY_WAITLIST_AVAILABLE;
+
+  const eventKeyPrefix = waitlistEventKeyPrefix(released);
+  const claimStamp = operationStamp(now);
+  const guardSql = opts.guard ? ` AND ${guardExistsSql(opts.guard)}` : '';
+  const guardBinds = opts.guard?.binds ?? [];
+  // Un solo literal con tenant_id: la guarda del claim es tenant-scoped
+  // y así también la ve la auditoría estática de queries (qa-tenant).
+  const claimExistsSql =
+    `EXISTS (SELECT 1 FROM waitlist
+      WHERE tenant_id = ? AND id = ? AND status = 'contacted'
+        AND updated_at = ?)`;
+  const claimBinds = [released.tenantId, candidate.id, claimStamp];
+
+  const statements: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `UPDATE waitlist SET status = 'contacted', updated_at = ?
+          WHERE tenant_id = ? AND id = ? AND status = 'waiting'
+            AND consent_given = 1
+            AND NOT EXISTS (
+              SELECT 1 FROM notification_jobs
+               WHERE tenant_id = ?
+                 AND substr(idempotency_key, 1, length(?)) = ?
+            )${guardSql}`,
+      )
+      .bind(
+        claimStamp,
+        released.tenantId,
+        candidate.id,
+        released.tenantId,
+        eventKeyPrefix,
+        eventKeyPrefix,
+        ...guardBinds,
+      ),
+  ];
+
+  const payload = sanitizeNotificationPayload({
+    kind: 'waitlist_available',
+    waitlistId: candidate.id,
+    releasedAppointmentId: released.appointmentId,
+    serviceId: released.serviceId,
+    clinicId: released.clinicId,
+    doctorId: released.doctorId,
+    startsAt,
+    endsAt,
+    timezone: timeZone,
+    patient_name: patientNameForDisplay(
+      candidate.patient_full_name || candidate.full_name,
+    ),
+    service_name: candidate.service_name ?? '',
+    serviceName: candidate.service_name ?? '',
+    clinic_name: candidate.clinic_name ?? '',
+    clinic_address: candidate.clinic_address ?? candidate.clinic_name ?? '',
+    doctor_name: candidate.doctor_name ?? '',
+    // El fallback Messenger->correo de notifications no debe saltar un
+    // canal correo apagado por automations.
+    fallbackEmailAllowed: allowed.has('email'),
+  });
+
+  for (const channel of channels) {
+    const recipient =
+      channel === 'email'
+        ? (email ?? '')
+        : (psid ?? candidate.patient_phone ?? candidate.phone ?? '');
+    statements.push(
+      db
+        .prepare(
+          `INSERT OR IGNORE INTO notification_jobs
+             (id, tenant_id, appointment_id, patient_id, template_key,
+              channel, recipient, payload_json, scheduled_at, status,
+              idempotency_key, created_at, updated_at)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE ${claimExistsSql}${guardSql}`,
+        )
+        .bind(
+          crypto.randomUUID(),
+          released.tenantId,
+          null,
+          candidate.patient_id,
+          'waitlist_available',
+          channel,
+          recipient,
+          JSON.stringify({
+            ...payload,
+            ...(channel === 'messenger' && !psid
+              ? { messengerPsidPending: true }
+              : {}),
+          }),
+          nowIso,
+          'pending',
+          `${eventKeyPrefix}${channel}`,
+          nowIso,
+          nowIso,
+          ...claimBinds,
+          ...guardBinds,
+        ),
+    );
+  }
+
+  const metadataJson = JSON.stringify(
+    sanitizeBookingAuditMetadata({
+      preferredDate: localDate,
+      notificationsScheduled: channels.length,
+    }),
+  );
+  statements.push(
+    db
+      .prepare(
+        `INSERT INTO audit_logs
+           (id, tenant_id, user_id, action, entity_type, entity_id,
+            metadata_json, ip_hash, created_at)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+          WHERE ${claimExistsSql}${guardSql}`,
+      )
+      .bind(
+        crypto.randomUUID(),
+        isSafeBookingAuditId(released.tenantId) ? released.tenantId : null,
+        null,
+        'waitlist.available',
+        'waitlist',
+        isSafeBookingAuditId(candidate.id) ? candidate.id : null,
+        metadataJson,
+        opts.ipHash && /^[0-9a-f]{64}$/i.test(opts.ipHash)
+          ? opts.ipHash
+          : null,
+        nowIso,
+        ...claimBinds,
+        ...guardBinds,
+      ),
+  );
+
+  return {
+    statements,
+    candidateId: candidate.id,
+    channels,
+    claimIndex: 0,
+    eventKeyPrefix,
+  };
+}
+
+/**
+ * Encola el aviso en batch propio (rutas que ya commitearon la
+ * liberación: admin/Inés cuando se cableen, o reintento tras perder
+ * el claim dentro del batch de manage). Idempotente por evento: si ya
+ * hay job del evento devuelve duplicate sin quemar a la siguiente
+ * espera; si la candidata fue tomada en la carrera, prueba la
+ * siguiente FIFO (máx. 3).
+ */
+export async function enqueueWaitlistAvailable(
+  db: D1Database,
+  released: ReleasedWaitlistSlot,
+  opts: {
+    now?: Date;
+    jobFilter?: NotificationJobFilter;
+    ipHash?: string | null;
+  } = {},
+): Promise<{
+  candidateId: string | null;
+  channels: ('email' | 'messenger')[];
+  created: boolean;
+  duplicate?: boolean;
+} | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const prepared = await prepareWaitlistAvailableStatements(
+      db,
+      released,
+      opts,
+    );
+    if (!prepared.candidateId) return null;
+    const results = await db.batch(prepared.statements);
+    if ((results[prepared.claimIndex]?.meta?.changes ?? 0) > 0) {
+      return {
+        candidateId: prepared.candidateId,
+        channels: prepared.channels,
+        created: true,
+      };
+    }
+    const existing = await db
+      .prepare(
+        `SELECT payload_json FROM notification_jobs
+          WHERE tenant_id = ?
+            AND substr(idempotency_key, 1, length(?)) = ?
+          LIMIT 1`,
+      )
+      .bind(
+        released.tenantId,
+        prepared.eventKeyPrefix,
+        prepared.eventKeyPrefix,
+      )
+      .first<{ payload_json: string }>()
+      .catch(() => null);
+    if (existing) {
+      let candidateId: string | null = null;
+      try {
+        const payload = JSON.parse(existing.payload_json) as {
+          waitlistId?: unknown;
+        };
+        candidateId =
+          typeof payload.waitlistId === 'string' ? payload.waitlistId : null;
+      } catch {
+        candidateId = null;
+      }
+      return { candidateId, channels: [], created: false, duplicate: true };
+    }
+    // Claim perdido sin job del evento: la candidata cambió de estado
+    // en la carrera; la siguiente FIFO aún puede recibir este espacio.
+  }
+  return null;
+}
+
+/** Preparación best-effort para manage: un fallo de lista no bloquea cancelar/reagendar. */
+async function prepareWaitlistAvailableSafe(
+  db: D1Database,
+  released: ReleasedWaitlistSlot,
+  opts: {
+    now: Date;
+    guard: BatchGuard;
+    jobFilter?: NotificationJobFilter;
+    ipHash?: string | null;
+  },
+): Promise<PreparedWaitlistAvailable> {
+  try {
+    return await prepareWaitlistAvailableStatements(db, released, opts);
+  } catch {
+    return EMPTY_WAITLIST_AVAILABLE;
+  }
+}
+
+/**
+ * Tras el batch ganador de manage: si el claim en batch no entró
+ * (candidata tomada en la carrera o apareció después de preseleccionar),
+ * un reintento post-commit idempotente ofrece el espacio a la
+ * siguiente FIFO. Best-effort: la cancelación/reagendado ya commiteó.
+ */
+async function retryWaitlistAvailableAfterCommit(
+  db: D1Database,
+  released: ReleasedWaitlistSlot,
+  prepared: PreparedWaitlistAvailable,
+  claimChanges: number | null,
+  opts: BookingOptions,
+  now: Date,
+): Promise<void> {
+  if (prepared.candidateId && (claimChanges ?? 0) > 0) return;
+  try {
+    await enqueueWaitlistAvailable(db, released, {
+      now,
+      jobFilter: opts.notificationJobFilter,
+      ipHash: opts.ipHash,
+    });
+  } catch {
+    // El cron/panel siguen viendo la lista; no se revierte la cita.
+  }
 }
 
 /** Revalidación servidor: el inicio pedido debe seguir reservable. */
@@ -2946,9 +3492,40 @@ export async function cancelByManageToken(
       "id = ? AND tenant_id = ? AND status = 'cancelled' AND cancelled_at = ? AND updated_at = ?",
     binds: [appointment.id, appointment.tenant_id, stamp, stamp],
   };
+  // Lista de espera: la zona del tenant define la fecha local del
+  // espacio liberado. Tenant suspendido/cancelado no ofrece espacios;
+  // cancelar la cita sí sigue permitido siempre.
+  const tenant = await db
+    .prepare(
+      `SELECT id, slug, name, status, timezone, is_demo FROM tenants WHERE id = ?`,
+    )
+    .bind(appointment.tenant_id)
+    .first<TenantRow>()
+    .catch(() => null);
+  const releasedSlot: ReleasedWaitlistSlot = {
+    tenantId: appointment.tenant_id,
+    appointmentId: appointment.id,
+    clinicId: appointment.clinic_id,
+    doctorId: appointment.doctor_id,
+    serviceId: appointment.service_id,
+    patientId: appointment.patient_id,
+    startsAt: appointment.starts_at,
+    endsAt: appointment.ends_at,
+    timezone: tenant?.timezone || DEFAULT_TIMEZONE,
+    eventId: stamp,
+  };
+  const waitlistAvailable =
+    tenant && tenant.status !== 'suspended' && tenant.status !== 'cancelled'
+      ? await prepareWaitlistAvailableSafe(db, releasedSlot, {
+          now,
+          guard,
+          jobFilter: opts.notificationJobFilter,
+          ipHash: opts.ipHash,
+        })
+      : EMPTY_WAITLIST_AVAILABLE;
   let results: D1Result[];
   try {
-    results = await db.batch([
+    const statements: D1PreparedStatement[] = [
       db
         .prepare(
           `UPDATE appointments
@@ -3016,7 +3593,11 @@ export async function cancelByManageToken(
         nowIso,
         guard,
       ),
-    ]);
+      // Primera espera FIFO compatible: claim + jobs en el mismo
+      // batch guardado; si esta cancelación pierde, no se ofrece nada.
+      ...waitlistAvailable.statements,
+    ];
+    results = await db.batch(statements);
   } catch (error) {
     // Doble cancelación en el mismo milisegundo: la guarda de jobs
     // puede chocar UNIQUE; para la paciente es "ya está cancelada".
@@ -3026,6 +3607,24 @@ export async function cancelByManageToken(
     throw error;
   }
   if (!results[0]?.meta?.changes) throw appointmentChanged();
+  const waitlistClaimIndex =
+    results.length - waitlistAvailable.statements.length;
+  if (
+    tenant &&
+    tenant.status !== 'suspended' &&
+    tenant.status !== 'cancelled'
+  ) {
+    await retryWaitlistAvailableAfterCommit(
+      db,
+      releasedSlot,
+      waitlistAvailable,
+      waitlistAvailable.candidateId
+        ? (results[waitlistClaimIndex]?.meta?.changes ?? 0)
+        : null,
+      opts,
+      now,
+    );
+  }
 
   fireCalendarSync(
     {
@@ -3129,9 +3728,33 @@ export async function rescheduleByManageToken(
       'AND starts_at = ? AND updated_at = ?',
     binds: [appointment.id, tenant.id, startsAt, stamp],
   };
+  // El horario ANTERIOR queda liberado: se ofrece a la primera espera
+  // FIFO compatible en el mismo batch guardado del reagendado.
+  const releasedSlot: ReleasedWaitlistSlot = {
+    tenantId: tenant.id,
+    appointmentId: appointment.id,
+    clinicId: appointment.clinic_id,
+    doctorId: appointment.doctor_id,
+    serviceId: appointment.service_id,
+    patientId: appointment.patient_id,
+    startsAt: appointment.starts_at,
+    endsAt: appointment.ends_at,
+    timezone: tenant.timezone || DEFAULT_TIMEZONE,
+    eventId: stamp,
+  };
+  const waitlistAvailable = await prepareWaitlistAvailableSafe(
+    db,
+    releasedSlot,
+    {
+      now,
+      guard,
+      jobFilter: opts.notificationJobFilter,
+      ipHash: opts.ipHash,
+    },
+  );
   let results: D1Result[];
   try {
-    results = await db.batch([
+    const statements: D1PreparedStatement[] = [
       db
         .prepare(
           `UPDATE appointments SET starts_at = ?, ends_at = ?, updated_at = ?
@@ -3213,12 +3836,26 @@ export async function rescheduleByManageToken(
         nowIso,
         guard,
       ),
-    ]);
+      ...waitlistAvailable.statements,
+    ];
+    results = await db.batch(statements);
   } catch (error) {
     if (isUniqueViolation(error)) throw slotTaken();
     throw error;
   }
   if (!results[0]?.meta?.changes) throw appointmentChanged();
+  const waitlistClaimIndex =
+    results.length - waitlistAvailable.statements.length;
+  await retryWaitlistAvailableAfterCommit(
+    db,
+    releasedSlot,
+    waitlistAvailable,
+    waitlistAvailable.candidateId
+      ? (results[waitlistClaimIndex]?.meta?.changes ?? 0)
+      : null,
+    opts,
+    now,
+  );
 
   fireCalendarSync(
     {

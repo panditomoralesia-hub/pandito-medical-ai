@@ -99,7 +99,7 @@ import {
 } from '../integrations/messenger';
 import { clientIp, safeErrorName, sha256hex, timingSafeEqual } from '../lib/db';
 import { checkRateLimit } from '../lib/ratelimit';
-import { zapierBridgeSecret } from '../integrations/zapier-messenger';
+import { cleanDisplayName } from '../lib/patient-name';
 import { pabblyBridgeSecret } from '../integrations/pabbly-messenger';
 import {
   loadMessengerProvider,
@@ -427,7 +427,9 @@ async function resolveTenant(
 // (IA apagada, fail-closed).
 
 interface MessagingEvent {
-  sender?: { id?: string };
+  // name: nombre de perfil Messenger cuando el puente lo expone
+  // (Zernio sender.name); solo para mostrar en la bandeja.
+  sender?: { id?: string; name?: string };
   recipient?: { id?: string };
   timestamp?: number;
   message?: { mid?: string; text?: string; is_echo?: boolean; attachments?: unknown[] };
@@ -653,6 +655,21 @@ async function processEvent(
       // Meta reintenta; retornar dejaba el evento atascado en
       // 'received' y el mensaje perdido con un 200.
       if (!conversation) throw new Error('conversación no legible tras insert');
+    }
+
+    // Nombre de perfil para la bandeja: sin ficha de paciente el panel
+    // decía «Contacto» aunque el puente sí manda el nombre. Cosmético:
+    // si la columna aún no migró (0007) no se pierde el mensaje.
+    const displayName = cleanDisplayName(event.sender?.name);
+    if (displayName) {
+      await env.DB.prepare(
+        `UPDATE conversations SET display_name = ?
+          WHERE id = ? AND tenant_id = ?
+            AND (display_name IS NULL OR display_name <> ?)`,
+      )
+        .bind(displayName, conversation.id, tenant.id, displayName)
+        .run()
+        .catch(() => undefined);
     }
 
     // Mensaje entrante (external_message_id único: segunda barrera).
@@ -1337,6 +1354,8 @@ interface MessengerQueuePayload {
   timestamp: number;
   attempts: number;
   has_attachment?: boolean;
+  /** Nombre de perfil Messenger (solo bandeja); se limpia al cerrar. */
+  sender_name?: string;
   zernio_account_id?: string;
   zernio_conversation_id?: string;
   zernio_profile_id?: string;
@@ -1383,6 +1402,9 @@ function parseMessengerQueuePayload(raw: string): MessengerQueuePayload | null {
           ? Math.max(0, Math.floor(value.attempts))
           : 0,
       ...(value.has_attachment === true ? { has_attachment: true } : {}),
+      ...(cleanDisplayName(value.sender_name)
+        ? { sender_name: cleanDisplayName(value.sender_name) as string }
+        : {}),
       ...(clean(value.zernio_account_id)
         ? { zernio_account_id: clean(value.zernio_account_id) }
         : {}),
@@ -1650,7 +1672,7 @@ async function runMessengerQueuedEvent(
       env,
       tenant,
       {
-        sender: { id: payload.psid },
+        sender: { id: payload.psid, name: payload.sender_name },
         recipient: { id: payload.page_id },
         timestamp: payload.timestamp,
         message: {
@@ -2198,220 +2220,25 @@ const ZAPIER_IP_RATE_LIMIT = 600;
 const ZAPIER_PSID_RATE_LIMIT = 20;
 const ZAPIER_RATE_WINDOW_SECONDS = 60;
 
-webhooksRouter.post('/zapier/messenger', async (c) => {
-  const ipRate = await checkRateLimit(
-    c.env.DB,
-    `zapier-webhook-ip:${clientIp(c.req.raw)}`,
-    ZAPIER_IP_RATE_LIMIT,
-    ZAPIER_RATE_WINDOW_SECONDS,
-  );
-  if (!ipRate.allowed) {
-    return c.json(
-      { error: 'Demasiadas peticiones; reintenta en un momento.', code: 'rate_limited' },
-      429,
-      { 'Retry-After': String(ipRate.retryAfterSeconds) },
-    );
-  }
-  const declared = c.req.header('content-length')?.trim();
-  if (
-    declared !== undefined &&
-    /^\d+$/.test(declared) &&
-    Number(declared) > MAX_WEBHOOK_BODY_BYTES
-  ) {
-    return c.json({ error: 'Cuerpo demasiado grande.', code: 'body_too_large' }, 413);
-  }
-
-  const expectedSecret = zapierBridgeSecret(c.env);
-  if (!expectedSecret) {
-    return c.json(
-      {
-        error: 'Puente Zapier no configurado; falta ZAPIER_BRIDGE_SECRET válido.',
-        code: 'zapier_not_configured',
-      },
-      503,
-    );
-  }
-  const authorization = c.req.header('authorization')?.trim() ?? '';
-  const providedSecret =
-    c.req.header('x-pandito-zapier-secret')?.trim() ||
-    (/^Bearer\s+(.+)$/i.exec(authorization)?.[1]?.trim() ?? '');
-  const secretOk =
-    providedSecret.length > 0 &&
-    timingSafeEqual(
-      new TextEncoder().encode(await sha256hex(providedSecret)),
-      new TextEncoder().encode(await sha256hex(expectedSecret)),
-    );
-  if (!secretOk) {
-    return c.json({ error: 'Secreto inválido.', code: 'invalid_secret' }, 401);
-  }
-
-  const rawBytes = await readBodyWithCap(c.req.raw);
-  if (rawBytes === null) {
-    return c.json({ error: 'Cuerpo demasiado grande.', code: 'body_too_large' }, 413);
-  }
-  let payload: Record<string, unknown>;
-  try {
-    const parsed = JSON.parse(new TextDecoder().decode(rawBytes)) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('payload no objeto');
-    }
-    payload = parsed as Record<string, unknown>;
-  } catch {
-    return c.json({ error: 'JSON inválido.', code: 'invalid_json' }, 400);
-  }
-
-  const text = zapierString(
-    zapierField(payload, ['text', 'message_text', 'messageText', 'body']),
-  )?.slice(0, 10_000);
-  const pageId = zapierString(
-    zapierField(payload, ['page_id', 'pageId', 'page']),
-  );
-  const psid = zapierString(
-    zapierField(payload, [
-      'psid',
-      'sender_psid',
-      'senderPsid',
-      'sender_id',
-      'senderId',
-    ]),
-  );
-  const senderType = zapierString(
-    zapierField(payload, ['sender_type', 'senderType']),
-  )?.toLowerCase();
-  const fromPage =
-    zapierTruthy(zapierField(payload, ['is_echo', 'isEcho', 'from_page', 'fromPage', 'is_page_message'])) ||
-    senderType === 'page';
-
-  // Nunca responder a la propia Página: eco explícito o PSID == page_id.
-  if (fromPage || (pageId && psid === pageId)) {
-    return c.json({ ok: true, ignored: 'page_message' }, 202);
-  }
-  if (!text || !pageId || !/^\d+$/.test(pageId) || !psid || !isValidMessengerPsid(psid)) {
-    return c.json(
-      {
-        error:
-          'Faltan o son inválidos text, page_id o psid; no se encoló nada.',
-        code: 'invalid_payload',
-      },
-      400,
-    );
-  }
-
-  const psidRate = await checkRateLimit(
-    c.env.DB,
-    `zapier-webhook-psid:${pageId}:${psid}`,
-    ZAPIER_PSID_RATE_LIMIT,
-    ZAPIER_RATE_WINDOW_SECONDS,
-  );
-  if (!psidRate.allowed) {
-    return c.json(
-      {
-        error: 'Demasiados mensajes seguidos de esta conversación; reintenta en un momento.',
-        code: 'rate_limited',
-      },
-      429,
-      { 'Retry-After': String(psidRate.retryAfterSeconds) },
-    );
-  }
-
-  if (!messengerPsidAllowed(c.env, psid)) {
-    // Prueba controlada: no encolar a nadie fuera del candado. Antes se
-    // encolaba con texto/PSID y processEvent retornaba sin cerrar la
-    // fila: cola atorada con PII reintentada por el cron.
-    return c.json({ ok: true, ignored: 'messenger_test_psid_lock' }, 202);
-  }
-
-  const timestamp =
-    zapierTimestamp(
-      zapierField(payload, ['timestamp', 'time', 'created_at', 'createdAt']),
-    ) ?? Date.now();
-  if (timestamp > Date.now() + 10 * 60 * 1000) {
-    return c.json(
-      { error: 'Timestamp demasiado futuro; no se encoló nada.', code: 'invalid_timestamp' },
-      400,
-    );
-  }
-
-  let messageId = zapierString(
-    zapierField(payload, ['message_id', 'messageId', 'mid']),
-  )?.slice(0, 256);
-  if (!messageId) {
-    // Si el trigger de Zapier no expone Message Id, la clave determinista
-    // usa página+PSID+hora+texto: un reintento del mismo Zap no duplica,
-    // aunque dos mensajes idénticos en el mismo instante se tratarían
-    // como uno. Mapear Message Id siempre que Zapier lo muestre.
-    messageId = `zapier-${await sha256hex(
-      JSON.stringify([pageId, psid, timestamp, text]),
-    )}`;
-  }
-
-  const tenant = await resolveTenant(c.env, pageId);
-  if (!tenant) {
-    return c.json(
-      {
-        error: 'La página no está configurada para ningún consultorio.',
-        code: 'page_not_configured',
-      },
-      404,
-    );
-  }
-  // Corte a Zernio: Zapier ya no atiende este tenant (anti doble
-  // respuesta). Rollback = active:'zapier' en settings.
-  const provider = await loadMessengerProvider(c.env, tenant.id, psid);
-  if (provider.explicit && provider.active !== 'zapier') {
-    return c.json(
-      { ok: true, ignored: 'provider_not_active', replied: false },
-      202,
-    );
-  }
-
-  const queuePayload: MessengerQueuePayload = {
-    transport: 'zapier',
-    page_id: pageId,
-    psid,
-    text,
-    message_id: messageId,
-    timestamp,
-    attempts: 0,
-  };
-  const queued = await enqueueMessengerEvent(c.env, tenant, queuePayload);
-  if (queued.status === 'duplicate') {
-    return c.json({ ok: true, duplicate: true, message_id: messageId }, 202);
-  }
-
-  const work = runMessengerQueuedEvent(
-    c.env,
-    tenant,
-    queuePayload,
-    queued.claimCreatedAt,
-    // Serialización por hilo: espera hasta 25 s a que termine el
-    // mensaje anterior de esta conversación; si no, difiere al cron.
-    25_000,
-  );
-  try {
-    c.executionCtx.waitUntil(work);
-  } catch {
-    // Sin ExecutionContext (pruebas/embebido): procesar antes de responder
-    // para no perder el trabajo; en Cloudflare siempre va por waitUntil.
-    await work;
-  }
-  return c.json(
-    { ok: true, queued: true, duplicate: false, message_id: messageId },
-    202,
-  );
-});
-
-
+// Puente anterior retirado el 2026-12-17 por decisión de Pandito:
+// el endpoint ya no acepta entrantes (410) y ningún tenant puede
+// reactivarlo por settings (ver messenger-transport.ts). Se conserva
+// la ruta solo para responder honesto a un Zap viejo que siga vivo.
+webhooksRouter.post('/zapier/messenger', async (c) =>
+  c.json(
+    { error: 'Puente retirado; ya no recibe mensajes.', code: 'bridge_retired' },
+    410,
+  ),
+);
 
 /* ------------------------------------------------------------------ */
 /* Puente Zernio: sombra por defecto, piloto activo por tenant        */
 /*                                                                    */
 /* Webhook v1 firmado (X-Zernio-Signature HMAC-SHA256 del cuerpo      */
 /* crudo). Sin settings messenger-provider, o con shadow:['zernio'],  */
-/* solo registra metadatos redactados y replied:false: Zapier sigue  */
-/* atendiendo y no hay doble respuesta. Con active:'zernio' encola   */
-/* en la misma cola durable D1 y processEvent responde por Zernio;   */
-/* Zapier/Meta entrantes de ese tenant se ignoran. Dedupe cruzado    */
+/* solo registra metadatos redactados y replied:false. Con           */
+/* active:'zernio' encola en la misma cola durable D1 y              */
+/* processEvent responde por Zernio. Dedupe cruzado                  */
 /* por mid de Meta (platformMessageId) cuando Zernio lo expone.      */
 /* ------------------------------------------------------------------ */
 
@@ -2745,8 +2572,13 @@ webhooksRouter.post('/zernio/messenger', async (c) => {
       202,
     );
   }
+  const senderName = cleanDisplayName(
+    sender.name ?? conversation.participantName ??
+      conversation.participant_name ?? message.senderName,
+  );
   const queuePayload: MessengerQueuePayload = {
     transport: 'zernio',
+    ...(senderName ? { sender_name: senderName } : {}),
     page_id: pageId,
     psid,
     text: text ?? '',

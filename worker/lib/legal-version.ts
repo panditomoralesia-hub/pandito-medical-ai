@@ -7,4 +7,4 @@
  * Los consentimientos históricos con version NULL no se rellenan: no se
  * fabrica evidencia retroactiva.
  */
-export const PRIVACY_NOTICE_VERSION = '2026-12-15';
+export const PRIVACY_NOTICE_VERSION = '2026-12-17';

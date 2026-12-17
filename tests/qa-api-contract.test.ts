@@ -86,6 +86,13 @@ const EXPECTED_WORKER_ROUTES = [
   'POST /api/public/waitlist',
   // Auth
   'POST /api/auth/login',
+  // MFA TOTP opcional (P0): paso 2 con challenge firmado + enrolamiento
+  // autenticado; GET /mfa es el estado (la SPA lo lee de /sessions).
+  'POST /api/auth/login/mfa',
+  'GET /api/auth/mfa',
+  'POST /api/auth/mfa/setup',
+  'POST /api/auth/mfa/confirm',
+  'POST /api/auth/mfa/disable',
   'POST /api/auth/logout',
   'GET /api/auth/me',
   // Cuenta propia + picker superadmin (frente E auth/panel)
@@ -148,9 +155,12 @@ const EXPECTED_WORKER_ROUTES = [
   'DELETE /api/admin/knowledge-base/:id',
   // Retención/ARCO: dry-run operativo de solo lectura, sin UI.
   'GET /api/admin/retention/dry-run',
-  // Portal resultados: subida/emparejar/aprobar/reenviar/revocar
+  // Alta de consultorios: solo superadmin, sin UI todavía.
+  'POST /api/admin/tenants',
+  // Portal resultados: subida/emparejar/vista previa doctora/aprobar/reenviar/revocar
   'GET /api/admin/results',
   'POST /api/admin/results',
+  'GET /api/admin/results/:id/file',
   'POST /api/admin/results/:id/match',
   'POST /api/admin/results/:id/approve',
   'POST /api/admin/results/:id/resend',
@@ -224,12 +234,13 @@ function frontCalls(): { calls: string[]; raw: number; parsed: number } {
 
 describe('QA contrato front↔worker (método HTTP + ruta)', () => {
   it('el worker declara exactamente las rutas del contrato, con su método', () => {
-    // Set exacto de 76 rutas método+ruta (cierre 2026-12-07 + puente
-    // Zapier, multi-calendario y setup admin 2026-12-14 + readiness
-    // ops, cuenta propia/picker, retención dry-run y cola humana 2026-12-15): 46 admin + 7 pública +
-    // 7 google + 10 auth +
-    // 4 webhooks (incl. sombra Pabbly 2026-12-15) + health/ready.
-    expect(EXPECTED_WORKER_ROUTES).toHaveLength(91);
+    // Set exacto de 98 rutas método+ruta: 54 admin (47 de admin.ts
+    // —incl. alta de consultorios POST /tenants solo superadmin— + 7
+    // del portal de resultados) + 7 pública + 7 google + 18 auth
+    // (incl. 5 MFA TOTP e invitaciones) + 5 webhooks (Messenger,
+    // Zapier, Pabbly y Zernio) + 2 health/ready + 2 resultados
+    // públicos (access/download) + 3 brand/resultados HTML.
+    expect(EXPECTED_WORKER_ROUTES).toHaveLength(98);
     const bucket = (route: string) => {
       const path = route.split(' ')[1];
       if (path === '/api/health' || path === '/api/ready') return 'health';
@@ -242,7 +253,7 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       return acc;
     }, {});
     expect(counts).toEqual({
-      admin: 52, public: 7, google: 7, auth: 13, webhooks: 5, health: 2, brand: 3, results: 2,
+      admin: 54, public: 7, google: 7, auth: 18, webhooks: 5, health: 2, brand: 3, results: 2,
     });
     expect(workerRoutes()).toEqual(EXPECTED_WORKER_ROUTES);
   });
@@ -289,6 +300,12 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       // ruta se prueba conductualmente abajo, no por consumidor UI.
       'POST /api/admin/conversations/:id/mark-read',
       'GET /api/admin/retention/dry-run', // dry-run operativo sin UI (solo lectura, adminOnly)
+      'POST /api/admin/tenants', // alta de consultorio solo superadmin, sin UI todavía
+      // Estado MFA: la SPA lo lee del payload de GET /api/auth/sessions
+      // (datos.mfa) y tras setup/confirm/disable recarga sesiones; el
+      // GET dedicado queda como contrato autenticado de estado, sin
+      // consumidor SPA que duplique esa lectura.
+      'GET /api/auth/mfa',
       'GET /', // landing de marca, HTML del Worker (no fetch de la SPA)
       'GET /index.html', // alias de la landing de marca
       'POST /api/auth/invitations', // invitación por correo, sin UI SPA
@@ -297,6 +314,9 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       'POST /api/results/access', // página pública resultados Worker
       'POST /api/results/download', // página pública resultados Worker
       'GET /resultados', // página pública resultados Worker
+      // Vista previa binaria: window.open same-origin con sesión, no
+      // fetch JSON vía apiGet (el extractor de llamadas no la ve).
+      'GET /api/admin/results/:id/file',
     ]);
     const expectedFront = EXPECTED_WORKER_ROUTES
       .filter((r) => !notFront.has(r))

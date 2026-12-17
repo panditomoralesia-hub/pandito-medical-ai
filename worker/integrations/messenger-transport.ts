@@ -3,25 +3,19 @@
  * de proveedor (Zernio piloto 2026-12-16).
  *
  * settings key `messenger-provider` (is_public=0), JSON:
- *   { "active": "zapier" | "zernio" | "meta",
- *     "shadow": ["zernio"] }
+ *   { "active": "zernio" | "meta", "shadow": ["zernio"] }
  *
- * Reglas fail-closed:
- * - Sin fila o JSON inválido: comportamiento legado exacto. Si el
- *   puente Zapier está configurado (aunque parcial) manda Zapier;
- *   si no, Meta directo. Desplegar este código no cambia producción.
- * - active='zernio': solo Zernio atiende ese tenant. Zapier/Meta
- *   entrantes se ignoran para no responder doble; si Zernio no está
+ * Zapier quedó retirado el 2026-12-17 por decisión de Pandito: un
+ * setting histórico active/shadow='zapier' ya NO lo activa (se mapea
+ * a Zernio / se descarta de shadow) y el envío saliente por ese
+ * transporte devuelve not_configured sin llamar a Zapier. El tipo
+ * 'zapier' se conserva solo para leer registros históricos.
+ * - Sin fila o JSON inválido: Meta directo (nunca Zapier).
+ * - active='zernio': solo Zernio atiende ese tenant; si no está
  *   configurado, not_configured honesto, sin fallback silencioso.
- * - Rollback: active='zapier' y reactivar el Zap entrante.
  * - shadow: el proveedor en sombra solo registra metadatos redactados.
  */
 import { isWithin24hWindow, sendMessengerMessage } from './messenger';
-import {
-  sendZapierMessengerMessage,
-  zapierBridgeSecret,
-  zapierOutboundUrl,
-} from './zapier-messenger';
 import {
   discoverZernioIdentity,
   sendZernioMessengerMessage,
@@ -68,14 +62,16 @@ export function parseMessengerProviderSetting(
     }
     const active =
       typeof value.active === 'string' && TRANSPORTS.has(value.active)
-        ? (value.active as MessengerTransport)
+        ? value.active === 'zapier'
+          ? 'zernio'
+          : (value.active as MessengerTransport)
         : undefined;
     const shadow = Array.isArray(value.shadow)
       ? [
           ...new Set(
             value.shadow.filter(
               (item): item is MessengerTransport =>
-                typeof item === 'string' && TRANSPORTS.has(item),
+                typeof item === 'string' && TRANSPORTS.has(item) && item !== 'zapier',
             ),
           ),
         ]
@@ -103,11 +99,9 @@ export function parseMessengerProviderSetting(
 }
 
 export function legacyMessengerTransport(
-  env: IntegrationEnv | null | undefined,
+  _env: IntegrationEnv | null | undefined,
 ): MessengerTransport {
-  return zapierBridgeSecret(env) || zapierOutboundUrl(env)
-    ? 'zapier'
-    : 'meta';
+  return 'meta';
 }
 
 export async function loadMessengerProvider(
@@ -136,9 +130,7 @@ export async function loadMessengerProvider(
   }
   if (parsed.active) {
     return {
-      // Piloto allowlist: solo ese PSID lo atiende Zernio; el resto del
-      // tenant sigue con el transporte activo (Zapier) y Zapier ignora
-      // al PSID piloto para no responder doble.
+      // Piloto allowlist: solo ese PSID lo atiende Zernio.
       active: pilotPsid && parsed.shadow.includes('zernio')
         ? 'zernio'
         : parsed.active,
@@ -362,15 +354,12 @@ export async function sendMessengerViaTransport(
     });
   }
   if (input.transport === 'zapier') {
-    return sendZapierMessengerMessage(env, {
-      psid: input.psid,
-      text: input.text,
-      pageId: input.pageId,
-      messageId: input.messageId,
-      idempotencyKey: input.idempotencyKey,
-      lastInboundAt: input.lastInboundAt,
-      now: input.now,
-    });
+    return {
+      status: 'not_configured',
+      provider: 'zapier',
+      detail:
+        'Puente anterior retirado el 2026-12-17; respuesta NO enviada por esa vía.',
+    };
   }
   return sendMessengerMessage(env, {
     psid: input.psid,

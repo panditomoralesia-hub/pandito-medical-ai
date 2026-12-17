@@ -116,9 +116,10 @@ normativo alguno. Este bloque lo cierra un profesional, no el código.
 - [ ] Revisión de seguridad independiente: aislamiento entre tenants,
       sesiones/tokens (expiración y rotación), encabezados/CSP y pruebas de
       penetración proporcionales al riesgo.
-- [ ] MFA decidido: completar el flujo TOTP (enrolamiento, secreto cifrado,
-      recuperación, paso en login) o dejarlo **no expuesto** y no prometerlo;
-      nunca activar `mfa_enabled` sin flujo completo.
+- [ ] MFA: flujo TOTP operativo y opcional por cuenta (enrolamiento con
+      contraseña, secreto cifrado, paso 2 en login); decidir códigos de
+      recuperación y si alguna política futura lo vuelve obligatorio antes
+      de imponerlo a cuentas actuales.
 - [ ] Residual PBKDF2 cerrado o aceptado por escrito: medir CPU/latencia en
       el plan Workers real y subir iteraciones (≥600 000 recomendadas por
       OWASP, con rehash al login) o migrar a KDF equivalente viable.

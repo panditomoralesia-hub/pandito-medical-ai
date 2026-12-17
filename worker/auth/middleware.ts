@@ -115,6 +115,9 @@ const ADMIN_ONLY_PREFIXES = [
   '/api/admin/automations',
   '/api/admin/templates',
   '/api/admin/ai-settings',
+  // Alta de consultorios: el handler exige superadmin; esto frena
+  // antes a doctor/receptionist aunque la ruta pierda su gate.
+  '/api/admin/tenants',
   '/api/admin/knowledge-base',
   '/api/admin/notification-logs',
   '/api/admin/patients/export.csv',

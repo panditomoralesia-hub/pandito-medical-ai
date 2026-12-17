@@ -21,10 +21,14 @@ Panel (doctora/admin) sube PDF/JPG/PNG
        exacto único  -> pending_approval
        ambiguo/nulo  -> pending_match (NUNCA se auto-asigna)
   -> confirmación manual de paciente si hizo falta (match manual)
-  -> la DOCTORA aprueba (admin no puede aprobar)
-  -> aviso por correo y/o Messenger (Inés): liga + código de 6 dígitos
+  -> la DOCTORA ve la vista previa autenticada y aprueba (admin no
+     puede abrir el archivo ni aprobar)
+  -> aviso: si correo y Messenger (ventana 24 h) están utilizables,
+     liga por correo y código por Messenger, SEPARADOS; con un solo
+     canal utilizable van juntos en ese canal
   -> paciente abre /resultados#token=... y escribe el código
-  -> descarga el archivo desde R2 privado vía Worker
+  -> descarga el archivo desde R2 privado vía Worker (máx. 5 por liga
+     y 3 por ventana de 15 min)
   -> si no entra en 3 días: 1 recordatorio (sin liga ni código nuevos)
 ```
 
@@ -41,9 +45,10 @@ Admin (sesión + CSRF same-origin, tenant de la sesión; recepción no entra):
 | `GET /api/admin/results` | doctor, clinic_admin | Lista del tenant (sin hashes, sin clave R2, correos de candidatas enmascarados) |
 | `POST /api/admin/results` | doctor, clinic_admin | Subida multipart `file`, `title?`, `patientName?`, `patientId?` |
 | `POST /api/admin/results/:id/match` | doctor, clinic_admin | `{patientId}` confirma paciente (mismo tenant) |
+| `GET /api/admin/results/:id/file` | **solo doctor** | Vista previa antes de aprobar (solo `pending_match`/`pending_approval`); nombre genérico, no-store, auditada |
 | `POST /api/admin/results/:id/approve` | **solo doctor** | Aprueba, emite token+código y avisa |
 | `POST /api/admin/results/:id/resend` | doctor, clinic_admin | Reemite token+código (la liga anterior muere) y reavisa |
-| `POST /api/admin/results/:id/revoke` | doctor, clinic_admin | Revoca: borra hashes, la liga deja de abrir |
+| `POST /api/admin/results/:id/revoke` | doctor, clinic_admin | Revoca: borra hashes **y el objeto de R2**; ya no se puede reenviar, hay que subirlo de nuevo |
 
 Público (sin sesión; manda token + código):
 
@@ -67,12 +72,29 @@ viaja al servidor ni queda en logs, y el código va en el cuerpo POST.
 - **Token**: 32 bytes aleatorios en el fragmento de la liga. En D1 solo
   se guarda `access_token_hash` (SHA-256, único). Vence a los **30 días**
   de emitirse; reenviar rota token y código; revocar borra los hashes.
-- **Código**: 6 dígitos, enviado en el mismo aviso que la liga (correo
-  y/o Messenger según datos de la paciente). En D1 solo
-  `access_code_hash` = SHA-256 de `result_id:código:SESSION_SECRET`.
-  **Ojo**: si `SESSION_SECRET` no está configurado, el código se hashea
-  con un valor por defecto conocido; hay que confirmar el secreto en
-  producción antes de abrir el portal (ver checklist).
+- **Código**: 6 dígitos. Si la paciente tiene correo y Messenger
+  dentro de la ventana de 24 h, la liga va por correo y el código por
+  Messenger, en mensajes separados; si un canal falla, el otro rescata
+  el acceso (se pierde la separación, no el acceso) y queda en
+  auditoría (`channel_split`/`delivery_fallback`). Con un solo canal
+  utilizable (sin correo, sin Messenger o fuera de ventana) liga y
+  código van juntos en ese canal: separarlos dejaría a la paciente sin
+  poder entrar. En D1 solo `access_code_hash` = SHA-256 de
+  `result_id:código:access_token_hash`.
+- **Descargas**: máximo **5 por liga emitida** (reclamo atómico en el
+  `UPDATE`, descargas concurrentes no se pasan) y **3 en ventana de
+  15 min** por resultado (log de accesos, `Retry-After`). Reenviar
+  emite liga/código nuevos y reinicia el contador; al llegar al
+  límite la paciente debe pedir reenvío al consultorio.
+- **Metadatos**: JPG se guarda sin segmentos EXIF/XMP/COM y PNG sin
+  chunks de texto/EXIF/tiempo (estructura irreconocible = 415, no se
+  guarda crudo); tamaño y huella SHA-256 son de la versión limpia. El
+  **PDF va tal cual**: su metadata interna (autor/XMP) no se quita en
+  este P0 porque reescribirlo sin librería puede corromperlo. En R2
+  solo ids internos como custom metadata, nombre genérico y
+  `private, no-store`; la lista admin expone huella corta, si el
+  archivo ya se borró y descargas restantes, nunca clave R2 ni hashes
+  de acceso.
 - **Intentos**: código malo suma intento; al **quinto** se bloquea el
   acceso 15 minutos (aunque luego acierte) y queda en
   `lab_result_access_logs` (`failed_code`/`locked`/`download`, IP solo
@@ -124,9 +146,14 @@ gate, o las ligas nacerían en 404.
 
 ## Pendientes / límites conocidos
 
-- Revocar corta el acceso pero **no borra** el objeto de R2 ni la fila;
-  la retención/borrado (ARCO) de resultados queda por definir con la
-  política general de retención antes de acumular archivos reales.
+- Revocar y vencer **borran el objeto de R2** (la fila queda como
+  registro con marcador `deleted:<clave>`; vencido se distingue de
+  revocado a mano porque conserva `token_expires_at` pasado). El cron
+  de 5 min (`cleanupExpiredLabResults`) barre vencidos y reintenta
+  borrados fallidos. Consecuencia: vencida/revocada, ya no hay
+  reenvío posible; hay que subir el archivo de nuevo. Los pendientes
+  de aprobación/emparejamiento **no** se borran solos: su retención
+  (ARCO) queda por definir con la política general.
 - `POST /api/results/access` verifica sin marcar visto; «visto» =
   descarga. La página pública usa directo `download`.
 - Sin canal (sin correo ni Messenger) la aprobación queda `notified:
@@ -148,7 +175,8 @@ gate, o las ligas nacerían en 404.
 5. Prueba completa con paciente sintética: subida ambigua → match
    manual → aprobación → correo → código malo ×5 (bloqueo) → reenvío →
    descarga → revocación. Recién entonces, primer resultado real.
-6. `npx vitest run tests/results-portal.test.ts` en verde (18 casos:
-   funciones puras, esquema, subida/match, roles, aprobación/hashes,
-   intentos/bloqueo, vencimiento/revocación, rotación, página pública,
-   aislamiento entre tenants y recordatorio).
+6. `npx vitest run tests/results-portal.test.ts
+   tests/results-hardening-p0.test.ts` en verde (portal + hardening:
+   vista previa doctora, separación de canales con fallback, límite
+   de descargas/ventana corta, borrado R2 al revocar/vencer y
+   metadatos de imagen).

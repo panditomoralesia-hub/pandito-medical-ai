@@ -120,7 +120,7 @@ import {
 } from './notifications';
 import { processZapierMessengerQueue } from '../routes/webhooks';
 import { processIncompleteFollowups } from './incomplete-followup';
-import { processResultReminders } from '../routes/results';
+import { cleanupExpiredLabResults, processResultReminders } from '../routes/results';
 import { releaseExpiredAppointmentHolds } from '../booking/appointments';
 import {
   hasContradictoryDemoSignals,
@@ -438,6 +438,12 @@ export async function processNotificationJobs(
   await processResultReminders(env)
     .then((r) => { if (r.sent || r.failed) console.log('[cron] recordatorios resultados:', JSON.stringify(r)); })
     .catch((err) => console.error('[cron] recordatorios resultados falló:', safeErrorName(err)));
+  // Borrado R2 de resultados vencidos/revocados (hardening P0): rama
+  // independiente, solo conteos en log; si R2 falla, el próximo tick
+  // reintenta sobre la fila sin marcador de borrado.
+  await cleanupExpiredLabResults(env)
+    .then((r) => { if (r.deleted || r.failed) console.log('[cron] limpieza resultados R2:', JSON.stringify(r)); })
+    .catch((err) => console.error('[cron] limpieza resultados R2 falló:', safeErrorName(err)));
   await syncAllGoogleBusySlots(env).catch((err) =>
     console.error('[cron] sync Google falló:', safeErrorName(err)),
   );

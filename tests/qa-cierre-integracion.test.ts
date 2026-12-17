@@ -199,14 +199,14 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
   const front = frontCalls();
 
   it('hay rutas y llamadas que cruzar (sin falsos verdes por vacío)', () => {
-    // Contrato cerrado 2026-12-07, +1 puente Zapier, +2 multi-calendario
-    // y +2 setup admin 2026-12-14, +1 readiness y +5 cuenta propia/
-    // picker auth, retención dry-run y cola humana y sombra Pabbly 2026-12-15: 76 rutas método+path exactas
-    // (46 admin + 10 auth + 7 google + 7 public + 4 webhooks +
-    // health/ready). Mismo set que tests/qa-api-contract.test.ts.
-    // Una ruta nueva o borrada debe actualizar este conteo a propósito,
-    // no colarse con un umbral flojo.
-    expect(backend.size).toBe(89);
+    // 96 rutas método+path exactas en este escaneo (sin brand GET /
+    // ni /index.html, que sí cuenta qa-api-contract: 98 en total):
+    // 47 admin (incl. POST /tenants solo superadmin) + 7 resultados
+    // admin + 18 auth (incl. 5 MFA e invitaciones) + 7 google +
+    // 7 public + 5 webhooks + health/ready + access/download y
+    // /resultados del portal. Una ruta nueva o borrada debe
+    // actualizar este conteo a propósito, no colarse con un umbral.
+    expect(backend.size).toBe(96);
     expect(front.length).toBeGreaterThan(40);
   });
 
@@ -251,6 +251,14 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
       'POST /api/auth/invitations', // invitación por correo, sin UI SPA
       'GET /api/auth/invite', // página servida por Worker
       'POST /api/auth/invite/accept', // formulario página invitación
+      // Alta de consultorio: provisionador solo superadmin, sin UI
+      // SPA todavía (se opera por API; el picker GET /auth/tenants
+      // sí tiene consumidor).
+      'POST /api/admin/tenants',
+      // Estado MFA: la SPA lo lee de GET /api/auth/sessions
+      // (datos.mfa); este GET autenticado es el contrato de estado
+      // dedicado, sin consumidor que duplique la lectura.
+      'GET /api/auth/mfa',
       'POST /api/results/access', // página pública resultados (Worker)
       'POST /api/results/download', // página pública resultados (Worker)
       'GET /resultados', // página pública resultados (Worker)
@@ -670,9 +678,11 @@ describe('QA cierre: secretos fuera del front', () => {
 
   it('la credencial demo del login solo se muestra tras la bandera demo', () => {
     const admin = read('src/admin/AdminApp.tsx');
-    const demoGate = admin.indexOf('{demo && (');
+    // Compuerta demo (y además oculta durante el paso 2 MFA: la
+    // credencial demo no se ofrece a mitad de un challenge).
+    const demoGate = admin.indexOf('{demo && !mfaChallenge && (');
     const demoCred = admin.indexOf('DemoAdmin2026!');
-    expect(demoGate, 'Falta la compuerta {demo && (...)} en AdminApp').toBeGreaterThan(-1);
+    expect(demoGate, 'Falta la compuerta {demo && !mfaChallenge && (...)} en AdminApp').toBeGreaterThan(-1);
     expect(demoCred, 'La credencial demo debe ir después de la compuerta demo').toBeGreaterThan(demoGate);
     // La bandera viene de /api/health, no de una constante del front.
     expect(admin).toMatch(/apiGet<\{ demo: boolean \}>\('\/api\/health'\)/);

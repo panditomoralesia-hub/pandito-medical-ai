@@ -510,6 +510,9 @@ describe('QA tenant-audit: clasificación de autorización de cada ruta', () => 
       'GET /ai-settings': 'adminOnly', 'PUT /ai-settings': 'adminOnly',
       'GET /knowledge-base': 'adminOnly', 'POST /knowledge-base': 'adminOnly',
       'DELETE /knowledge-base/:id': 'adminOnly',
+      // Alta de consultorios: solo superadmin (gate en middleware y
+      // re-verificado en el handler; clinic_admin no crea tenants).
+      'POST /tenants': "requireRole('superadmin')",
     };
     const actual: Record<string, string> = {};
     for (const r of routeRegs('worker/routes/admin.ts', 'adminRouter')) {
@@ -524,7 +527,7 @@ describe('QA tenant-audit: clasificación de autorización de cada ruta', () => 
       .toBeLessThan(adminSrc.indexOf("adminRouter.get('/dashboard'"));
   });
 
-  it('google (7), pública (7) y auth (10) coinciden con el contrato', () => {
+  it('google (7), pública (7) y auth (18) coinciden con el contrato', () => {
     const google = routeRegs('worker/routes/google.ts', 'googleRouter')
       .map((r) => `${r.method} ${r.path} ${/requireAuth, tenantScope/.test(r.mw) ? 'auth+tenant' : 'propio'}`);
     expect(google.sort()).toEqual([
@@ -540,10 +543,14 @@ describe('QA tenant-audit: clasificación de autorización de cada ruta', () => 
       'POST /appointments', 'POST /manage/:token/cancel',
       'POST /manage/:token/reschedule', 'POST /waitlist',
     ].sort());
-    // Auth (10): login/logout públicos con rate limit, setup único
-    // inerte sin secreto, y cuenta propia/picker tras requireAuth
-    // (change-password, sessions, revoke-others, DELETE sessions/:id
-    // y tenants —este último además solo superadmin en el handler—).
+    // Auth (18): login/logout públicos con rate limit, setup único
+    // inerte sin secreto, invitaciones con token propio, cuenta
+    // propia/picker tras requireAuth (change-password, sessions,
+    // revoke-others, DELETE sessions/:id y tenants —este último
+    // además solo superadmin en el handler—) y MFA TOTP: el paso 2
+    // POST /login/mfa es propio (challenge firmado, aún sin sesión;
+    // rate limit + código de un solo uso en el handler) y estado/
+    // setup/confirm/disable exigen requireAuth.
     const auth = routeRegs('worker/routes/auth.ts', 'authRouter')
       .map((r) => `${r.method} ${r.path} ${/^requireAuth,/.test(r.mw) ? 'requireAuth' : 'propio'}`)
       .sort();
@@ -551,6 +558,7 @@ describe('QA tenant-audit: clasificación de autorización de cada ruta', () => 
       'DELETE /sessions/:id requireAuth',
       'GET /invite propio',
       'GET /me requireAuth',
+      'GET /mfa requireAuth',
       'GET /sessions requireAuth',
       'GET /setup-admin propio',
       'GET /tenants requireAuth',
@@ -558,7 +566,11 @@ describe('QA tenant-audit: clasificación de autorización de cada ruta', () => 
       'POST /invitations propio',
       'POST /invite/accept propio',
       'POST /login propio',
+      'POST /login/mfa propio',
       'POST /logout propio',
+      'POST /mfa/confirm requireAuth',
+      'POST /mfa/disable requireAuth',
+      'POST /mfa/setup requireAuth',
       'POST /sessions/revoke-others requireAuth',
       'POST /setup-admin propio',
     ].sort());

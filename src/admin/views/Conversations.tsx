@@ -39,6 +39,9 @@ interface Conversation {
   status?: string;
   patientName?: string | null;
   patient_name?: string | null;
+  // Nombre de perfil Messenger (solo mostrar; la ficha manda).
+  displayName?: string | null;
+  display_name?: string | null;
   aiEnabled?: number | boolean;
   ai_enabled?: number | boolean;
   aiPaused?: number | boolean;
@@ -127,7 +130,9 @@ const waitingHuman = (c: Conversation): boolean => {
 };
 const waitingSinceOf = (c: Conversation): string | null =>
   c.waitingSince ?? c.waiting_since ?? null;
-const nameOf = (c: Conversation) => c.patientName ?? c.patient_name ?? 'Contacto';
+const nameOf = (c: Conversation) =>
+  c.patientName?.trim() || c.patient_name?.trim() ||
+  c.displayName?.trim() || c.display_name?.trim() || 'Sin nombre aún';
 const lastAtOf = (c: Conversation) => c.lastMessageAt ?? c.last_message_at ?? '';
 const isEmail = (c: Conversation) => c.channel === 'email';
 
@@ -223,7 +228,7 @@ function deliveryLabel(m: Message): { text: string; warn: boolean } | null {
     return { text: 'Aceptado por Zernio: entrega final en Messenger no confirmada', warn: true };
   }
   if (m.delivery === 'accepted_by_zapier') {
-    return { text: 'Aceptado por Zapier (accepted_by_zapier): entrega final en Messenger no confirmada', warn: true };
+    return { text: 'Aceptado por el puente anterior (histórico): entrega final en Messenger no confirmada', warn: true };
   }
   if (m.delivery === 'queued') return { text: 'En cola de envío, aún no confirmado', warn: true };
   if (m.direction !== 'outbound') return null;

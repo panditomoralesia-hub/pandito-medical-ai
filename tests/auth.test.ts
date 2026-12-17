@@ -1176,7 +1176,7 @@ describe('cierre: MFA unificado, body acotado, auditoría sin PII, rate limit fa
     expect(result.retryAfterSeconds).toBeLessThanOrEqual(900);
   });
 
-  it('TOTP: secreto gigante no verifica ni genera (sin endpoints MFA expuestos)', async () => {
+  it('TOTP: secreto gigante no verifica ni genera', async () => {
     await expect(verifyTotp('A'.repeat(600), '123456')).resolves.toBe(false);
     await expect(generateTotp('A'.repeat(600))).rejects.toThrow();
   });
@@ -1470,7 +1470,7 @@ describe('segunda re-auditoría lib/auth: env no-string, auditoría, clientIp, r
     expect(clientIp(req('::ffff:203.0.113.10'))).not.toBe('unknown');
   });
 
-  it('revocación de sesión: audita una sola vez y un DELETE que falla no inunda audit_logs', async () => {
+  it('revocación de sesión MFA inválido: audita una sola vez y un DELETE que falla no inunda audit_logs', async () => {
     const db = new FakeD1();
     const d1 = db as unknown as D1Database;
     db.users = [
@@ -1480,7 +1480,7 @@ describe('segunda re-auditoría lib/auth: env no-string, auditoría, clientIp, r
         email: 'mfa@clinica.example',
         role: 'clinic_admin',
         is_active: 1,
-        mfa_enabled: 1,
+        mfa_enabled: 2,
       },
     ];
     const putSession = async () => {

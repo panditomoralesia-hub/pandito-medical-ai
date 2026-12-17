@@ -36,10 +36,12 @@
  *   SESSION_CLEANUP_LIMIT filas expiradas/revocadas (cleanupExpiredSessions),
  *   para que las sesiones muertas nunca presentadas no se acumulen.
  * - Fail-closed ante cambios de cuenta: si el usuario quedó inactivo/
- *   corrupto, si se le activó MFA (mfa_enabled, aún sin flujo TOTP: misma
- *   regla que el login) o si la sesión fue revocada/expira más allá del
+ *   corrupto, si mfa_enabled trae un valor inválido (ni apagado ni
+ *   encendido explícito) o si la sesión fue revocada/expira más allá del
  *   TTL, la fila se BORRA al resolverla: reactivar la cuenta o limpiar
- *   revoked_at no revive una cookie vieja.
+ *   revoked_at no revive una cookie vieja. Una sesión de cuenta con MFA
+ *   válido SÍ vive: solo pudo nacer tras el paso 2 del login o de la
+ *   rotación al activar/desactivar MFA (que revoca todas las demás).
  * - Guard demo fail-closed (REVIEW-TENANT T2): una sesión de cuenta
  *   demo fuera de un despliegue demo explícito se revoca (se borra la
  *   fila) y se audita, en vez de sobrevivir 7 días tras voltear
@@ -54,6 +56,7 @@ import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { audit, bytesToBase64Url, id, nowIso, safeErrorName, sha256hex } from '../lib/db';
 import { isRole, type AuthUser } from '../lib/types';
 import { isDemoAccessBlocked, type DemoGuardEnv } from './demo-guard';
+import { mfaState } from './mfa';
 
 export const SESSION_COOKIE = '__Host-pm_session';
 /** Nombre anterior al prefijo __Host-: solo borrado best-effort, nunca lectura. */
@@ -185,10 +188,10 @@ export function userRowToAuthUser(row: UserRow | null | undefined): AuthUser | n
 }
 
 /**
- * mfa_enabled presente y no apagado explícito = MFA activo/corrupto.
- * ÚNICA regla para login y sesión: cualquier valor que no sea
- * 0/false/'0'/'false' (null, 2, 'yes', ' TRUE ', '') bloquea
- * fail-closed, porque el flujo TOTP aún no está expuesto.
+ * mfa_enabled presente y no apagado explícito = MFA activo o corrupto.
+ * Se conserva para reportes/compatibilidad; el login y la sesión usan
+ * mfaState (worker/auth/mfa.ts) para distinguir encendido válido
+ * (1/true/'1'/'true': paso 2 TOTP) de valor inválido (fail-closed).
  */
 export function isMfaEnabled(row: UserRow | null | undefined): boolean {
   if (!row) return false;
@@ -275,10 +278,10 @@ export async function getSessionUser(
     });
     return null;
   }
-  // MFA fail-closed también para sesiones ya creadas: si mfa_enabled se
-  // activó tras el login, la cookie no sigue pasando solo con la sesión
-  // (el login ya responde 403 mfa_not_available; aquí se revoca).
-  if (isMfaEnabled(row)) {
+  // MFA inválido/corrupto: fail-closed también para sesiones ya creadas.
+  // MFA válido NO revoca: la sesión nació tras el paso 2 o de la rotación
+  // al activar/desactivar (que revoca todas las demás sesiones).
+  if (mfaState(row) === 'invalid') {
     if (!(await tryDeleteSessionByHash(db, tokenHash))) return null;
     await audit(db, {
       tenantId: user?.tenantId ?? (typeof row.tenant_id === 'string' ? row.tenant_id : null),
@@ -286,7 +289,7 @@ export async function getSessionUser(
       action: 'auth.session_revoked_mfa',
       entityType: 'user',
       entityId: typeof row.id === 'string' ? row.id : null,
-      metadata: { reason: 'mfa_enabled_no_flow' },
+      metadata: { reason: 'mfa_invalid_state' },
     });
     return null;
   }

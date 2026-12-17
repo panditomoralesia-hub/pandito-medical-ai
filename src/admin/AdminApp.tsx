@@ -113,7 +113,7 @@ interface TenantOption { id: string; slug: string; name: string; status: string;
 // red de seguridad, no la fuente de verdad de cada vista: ante la duda
 // pregunta, nunca bloquea en silencio.
 const CAMPO_EXCLUIDO_RE = /filter|filtro|buscar|search/i;
-const IDS_EXCLUIDOS = new Set(['superadmin-tenant-id', 'superadmin-tenant-select', 'hr-clinic', 'site-clinic', 'cuenta-actual', 'cuenta-nueva', 'cuenta-confirmar']);
+const IDS_EXCLUIDOS = new Set(['superadmin-tenant-id', 'superadmin-tenant-select', 'hr-clinic', 'site-clinic', 'cuenta-actual', 'cuenta-nueva', 'cuenta-confirmar', 'cuenta-mfa-password', 'cuenta-mfa-code', 'admin-mfa-code']);
 const SELECTORES_CLINICA = new Set(['hr-clinic', 'site-clinic']);
 type CampoEditable = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLElement;
 function esCampoEditable(el: EventTarget | null): el is CampoEditable {
@@ -1212,9 +1212,9 @@ function SuperadminTenantBar({ toast, antesDeAplicar, tenants, tenantsError, ten
  * «Mi cuenta»: seguridad de la cuenta propia, igual para todos los roles
  * (doctor/recepción incluidos; no es una vista del consultorio, así que
  * el superadmin la usa sin elegir tenant). Cambio de contraseña propio,
- * sesiones propias revocables y estado MFA HONESTO: MFA aún no está
- * disponible en la plataforma (available=false del servidor) y no se
- * simula ningún enrolamiento.
+ * sesiones propias revocables y MFA TOTP opcional por cuenta
+ * (enrolar/confirmar/desactivar; nunca obligatorio para cuentas
+ * actuales, el servidor reporta required=false).
  */
 interface OwnSessionUi {
   id: string; createdAt: string | null; lastSeenAt: string | null;
@@ -1224,7 +1224,10 @@ interface SessionsPayload {
   sessions: OwnSessionUi[];
   idleTimeoutSeconds: number;
   sessionTtlSeconds: number;
-  mfa: { enabled: boolean; available: boolean };
+  mfa: {
+    enabled: boolean; available: boolean; required: boolean;
+    enrollmentEnabled: boolean; pendingEnrollment: boolean;
+  };
 }
 
 function fmtFechaHora(iso: string | null): string {
@@ -1250,6 +1253,11 @@ function Cuenta({ user, toast, onSesionActualCerrada }: {
   const [datos, setDatos] = useState<SessionsPayload | null>(null);
   const [errorSesiones, setErrorSesiones] = useState<string | null>(null);
   const [revocando, setRevocando] = useState<string | null>(null);
+  const [mfaPassword, setMfaPassword] = useState('');
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaSetup, setMfaSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
+  const [errorMfa, setErrorMfa] = useState<string | null>(null);
+  const [guardandoMfa, setGuardandoMfa] = useState(false);
 
   const cargarSesiones = useCallback(() => {
     apiGet<SessionsPayload>('/api/auth/sessions')
@@ -1277,6 +1285,60 @@ function Cuenta({ user, toast, onSesionActualCerrada }: {
       setErrorClave(errMsg(err));
     } finally {
       setGuardandoClave(false);
+    }
+  }
+
+  async function iniciarMfa(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorMfa(null); setGuardandoMfa(true);
+    try {
+      const r = await apiPost<{ secret: string; otpauthUri: string }>(
+        '/api/auth/mfa/setup', { password: mfaPassword });
+      setMfaSetup({ secret: r.secret, otpauthUri: r.otpauthUri });
+      setMfaCode('');
+      toast('Clave MFA generada. Cárgala en tu app autenticadora y confirma con el código.');
+      cargarSesiones();
+    } catch (err) {
+      setErrorMfa(errMsg(err));
+    } finally {
+      setGuardandoMfa(false);
+    }
+  }
+
+  async function confirmarMfa(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorMfa(null); setGuardandoMfa(true);
+    try {
+      const r = await apiPost<{ ok: true; otherSessionsRevoked: number }>(
+        '/api/auth/mfa/confirm', { password: mfaPassword, code: mfaCode });
+      setMfaPassword(''); setMfaCode(''); setMfaSetup(null);
+      toast(r.otherSessionsRevoked > 0
+        ? `MFA activado. Se cerraron ${r.otherSessionsRevoked} sesión(es) en otros dispositivos.`
+        : 'MFA activado. Al entrar te pediremos el código de tu app autenticadora.');
+      cargarSesiones();
+    } catch (err) {
+      setErrorMfa(errMsg(err));
+    } finally {
+      setGuardandoMfa(false);
+    }
+  }
+
+  async function desactivarMfa(e: React.FormEvent) {
+    e.preventDefault();
+    if (!window.confirm('¿Desactivar la verificación en dos pasos de tu cuenta?')) return;
+    setErrorMfa(null); setGuardandoMfa(true);
+    try {
+      const r = await apiPost<{ ok: true; otherSessionsRevoked: number }>(
+        '/api/auth/mfa/disable', { password: mfaPassword, code: mfaCode });
+      setMfaPassword(''); setMfaCode(''); setMfaSetup(null);
+      toast(r.otherSessionsRevoked > 0
+        ? `MFA desactivado. Se cerraron ${r.otherSessionsRevoked} sesión(es) en otros dispositivos.`
+        : 'MFA desactivado.');
+      cargarSesiones();
+    } catch (err) {
+      setErrorMfa(errMsg(err));
+    } finally {
+      setGuardandoMfa(false);
     }
   }
 
@@ -1413,12 +1475,107 @@ function Cuenta({ user, toast, onSesionActualCerrada }: {
       </section>
 
       <section className="a-surface mt-6 rounded-[28px] p-6 shadow-xl sm:p-8" aria-labelledby="cuenta-mfa">
-        <h3 id="cuenta-mfa" className="font-serif text-xl">Verificación en dos pasos (MFA)</h3>
-        <p className="a-muted mt-2 text-sm leading-relaxed">
-          {datos?.mfa.enabled
-            ? 'Tu cuenta tiene MFA marcado como activado, pero el flujo MFA aún no está disponible en la plataforma: por seguridad, el acceso con solo contraseña está bloqueado. Contacta a administración.'
-            : 'MFA aún no está disponible en la plataforma y tu cuenta no lo tiene activado. No hay ningún enrolamiento que completar aquí por ahora; cuando exista el flujo completo (app autenticadora y códigos de recuperación), se anunciará en esta pantalla.'}
-        </p>
+        <h3 id="cuenta-mfa" className="flex items-center gap-2 font-serif text-xl">
+          <ShieldCheck className="size-5" aria-hidden /> Verificación en dos pasos (MFA)
+        </h3>
+        {!datos && !errorSesiones && (
+          <div className="mt-4"><Spinner label="Cargando estado MFA…" /></div>
+        )}
+        {datos && esDemo && (
+          <p className="a-muted mt-2 text-sm leading-relaxed">
+            Las cuentas demo usan credenciales compartidas y no enrolan MFA. Las cuentas reales
+            pueden activarlo aquí; es opcional, no obligatorio.
+          </p>
+        )}
+        {datos && !esDemo && datos.mfa.enabled && (
+          <>
+            <p className="a-muted mt-2 text-sm leading-relaxed">
+              MFA está <strong>activado</strong> en tu cuenta: al iniciar sesión te pedimos el código
+              de 6 dígitos de tu app autenticadora. Para desactivarlo confirma tu contraseña y un
+              código vigente; se cerrarán tus sesiones en otros dispositivos.
+            </p>
+            <form onSubmit={desactivarMfa} className="mt-4 grid gap-4">
+              <div>
+                <Label htmlFor="cuenta-mfa-password">Contraseña actual</Label>
+                <Input id="cuenta-mfa-password" type="password" autoComplete="current-password" required
+                  value={mfaPassword} onChange={(e) => setMfaPassword(e.target.value)} />
+              </div>
+              <div>
+                <Label htmlFor="cuenta-mfa-code">Código de tu app autenticadora</Label>
+                <Input id="cuenta-mfa-code" inputMode="numeric" autoComplete="one-time-code" required
+                  pattern="[0-9 ]{6,}" maxLength={9} placeholder="123 456"
+                  value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} />
+              </div>
+              {errorMfa && <Alert tone="error">{errorMfa}</Alert>}
+              <Button type="submit" variant="outline" loading={guardandoMfa}>Desactivar MFA</Button>
+            </form>
+          </>
+        )}
+        {datos && !esDemo && !datos.mfa.enabled && !datos.mfa.available && (
+          <p className="a-muted mt-2 text-sm leading-relaxed">
+            MFA todavía no está configurado en el servidor (falta la clave de cifrado), así que tu
+            cuenta sigue entrando solo con contraseña. No es obligatorio activarlo.
+          </p>
+        )}
+        {datos && !esDemo && !datos.mfa.enabled && datos.mfa.available && !datos.mfa.enrollmentEnabled && (
+          <p className="a-muted mt-2 text-sm leading-relaxed">
+            El enrolamiento MFA está desactivado por administración por ahora. Tu cuenta sigue
+            entrando solo con contraseña.
+          </p>
+        )}
+        {datos && !esDemo && !datos.mfa.enabled && datos.mfa.available && datos.mfa.enrollmentEnabled && !mfaSetup && (
+          <>
+            <p className="a-muted mt-2 text-sm leading-relaxed">
+              Es <strong>opcional</strong>: si lo activas, además de tu contraseña te pediremos el
+              código de una app autenticadora (Google Authenticator, Microsoft Authenticator,
+              Authy…) cada vez que inicies sesión.
+              {datos.mfa.pendingEnrollment
+                ? ' Tienes un enrolamiento sin confirmar: al iniciar de nuevo se genera una clave nueva y la anterior deja de servir.'
+                : ''}
+            </p>
+            <form onSubmit={iniciarMfa} className="mt-4 grid gap-4">
+              <div>
+                <Label htmlFor="cuenta-mfa-password">Contraseña actual</Label>
+                <Input id="cuenta-mfa-password" type="password" autoComplete="current-password" required
+                  value={mfaPassword} onChange={(e) => setMfaPassword(e.target.value)} />
+              </div>
+              {errorMfa && <Alert tone="error">{errorMfa}</Alert>}
+              <Button type="submit" loading={guardandoMfa}>Activar verificación en dos pasos</Button>
+            </form>
+          </>
+        )}
+        {datos && !esDemo && !datos.mfa.enabled && mfaSetup && (
+          <>
+            <p className="a-muted mt-2 text-sm leading-relaxed">
+              Agrega esta clave en tu app autenticadora (cuenta «Recepción Médica», código de 6
+              dígitos cada 30 segundos) y confirma con el código que te muestre. La clave se
+              muestra solo ahora: no la compartas con nadie. Si pierdes el autenticador, administración
+              tendrá que resetear tu MFA.
+            </p>
+            <p className="a-border mt-4 break-all rounded-2xl border px-4 py-3 font-mono text-base tracking-widest">
+              {mfaSetup.secret.replace(/(.{4})/g, '$1 ').trim()}
+            </p>
+            <p className="mt-3 text-sm">
+              <a className="a-accent font-semibold underline" href={mfaSetup.otpauthUri}>
+                Abrir en mi app autenticadora
+              </a>
+            </p>
+            <form onSubmit={confirmarMfa} className="mt-4 grid gap-4">
+              <div>
+                <Label htmlFor="cuenta-mfa-code">Código de 6 dígitos de la app</Label>
+                <Input id="cuenta-mfa-code" inputMode="numeric" autoComplete="one-time-code" required
+                  pattern="[0-9 ]{6,}" maxLength={9} placeholder="123 456" autoFocus
+                  value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} />
+              </div>
+              {errorMfa && <Alert tone="error">{errorMfa}</Alert>}
+              <p className="a-muted text-xs leading-relaxed">
+                Al confirmar, este navegador sigue con sesión (token nuevo) y se cierran tus
+                sesiones en otros dispositivos.
+              </p>
+              <Button type="submit" loading={guardandoMfa}>Confirmar y activar MFA</Button>
+            </form>
+          </>
+        )}
       </section>
     </div>
   );
@@ -1429,6 +1586,8 @@ function Login({ demo, theme, onTheme, onLogin }: {
 }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [mfaChallenge, setMfaChallenge] = useState<string | null>(null);
+  const [mfaCode, setMfaCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -1436,9 +1595,30 @@ function Login({ demo, theme, onTheme, onLogin }: {
     e.preventDefault();
     setBusy(true); setError(null);
     try {
+      if (mfaChallenge) {
+        const r = await authApi.loginMfa(mfaChallenge, mfaCode);
+        onLogin(r.user);
+        return;
+      }
       const r = await authApi.login(email.trim(), password);
+      if (r.mfaRequired) {
+        // Paso 2: la contraseña ya pasó; falta el código del autenticador.
+        setMfaChallenge(r.challenge);
+        setPassword('');
+        setMfaCode('');
+        return;
+      }
       onLogin(r.user);
-    } catch (err) { setError(errMsg(err)); }
+    } catch (err) {
+      const code = err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code ?? '')
+        : '';
+      if (code === 'mfa_challenge_invalid') {
+        setMfaChallenge(null);
+        setMfaCode('');
+      }
+      setError(errMsg(err));
+    }
     finally { setBusy(false); }
   }
 
@@ -1460,9 +1640,13 @@ function Login({ demo, theme, onTheme, onLogin }: {
         </button>
       </section>
       <form onSubmit={submit} className="a-surface rounded-[28px] p-7 shadow-xl sm:p-9">
-        <h2 className="font-serif text-2xl">Iniciar sesión</h2>
-        <p className="a-muted mt-1 text-sm">Acceso solo para el equipo del consultorio.</p>
-        {demo && (
+        <h2 className="font-serif text-2xl">{mfaChallenge ? 'Verificación en dos pasos' : 'Iniciar sesión'}</h2>
+        <p className="a-muted mt-1 text-sm">
+          {mfaChallenge
+            ? 'Escribe el código de 6 dígitos de tu app autenticadora.'
+            : 'Acceso solo para el equipo del consultorio.'}
+        </p>
+        {demo && !mfaChallenge && (
           <div className="a-accent-bg mt-5 rounded-2xl p-4 text-sm">
             <p className="font-bold">Acceso demo (solo en modo demo, datos ficticios)</p>
             <p className="mt-1">No metas datos reales de pacientes en la demo.</p>
@@ -1473,16 +1657,33 @@ function Login({ demo, theme, onTheme, onLogin }: {
             </Button>
           </div>
         )}
-        <div className="mt-6 grid gap-4">
-          <div><Label htmlFor="admin-email">Correo</Label>
-            <Input id="admin-email" type="email" autoComplete="username" autoFocus required value={email}
-              onChange={(e) => setEmail(e.target.value)} placeholder="tu@correo.com" /></div>
-          <div><Label htmlFor="admin-password">Contraseña</Label>
-            <Input id="admin-password" type="password" autoComplete="current-password" required value={password}
-              onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" /></div>
-        </div>
+        {mfaChallenge ? (
+          <div className="mt-6 grid gap-4">
+            <div><Label htmlFor="admin-mfa-code">Código de verificación</Label>
+              <Input id="admin-mfa-code" inputMode="numeric" autoComplete="one-time-code" autoFocus required
+                pattern="[0-9 ]{6,}" maxLength={9} value={mfaCode}
+                onChange={(e) => setMfaCode(e.target.value)} placeholder="123 456" /></div>
+          </div>
+        ) : (
+          <div className="mt-6 grid gap-4">
+            <div><Label htmlFor="admin-email">Correo</Label>
+              <Input id="admin-email" type="email" autoComplete="username" autoFocus required value={email}
+                onChange={(e) => setEmail(e.target.value)} placeholder="tu@correo.com" /></div>
+            <div><Label htmlFor="admin-password">Contraseña</Label>
+              <Input id="admin-password" type="password" autoComplete="current-password" required value={password}
+                onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" /></div>
+          </div>
+        )}
         {error && <div className="mt-4"><Alert tone="error">{error}</Alert></div>}
-        <Button type="submit" size="lg" className="mt-6 w-full" loading={busy}>Entrar al panel</Button>
+        <Button type="submit" size="lg" className="mt-6 w-full" loading={busy}>
+          {mfaChallenge ? 'Verificar y entrar' : 'Entrar al panel'}
+        </Button>
+        {mfaChallenge && (
+          <Button type="button" variant="outline" className="mt-3 w-full"
+            onClick={() => { setMfaChallenge(null); setMfaCode(''); setError(null); }}>
+            Volver a iniciar sesión
+          </Button>
+        )}
         <a href="/" className="a-accent mt-4 block text-center text-sm font-semibold underline">Volver a la página pública</a>
       </form>
     </main>

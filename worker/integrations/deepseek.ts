@@ -8046,26 +8046,18 @@ export async function deterministicWaitlistReply(
   ) {
     return null;
   }
-  const todayLocal = localDateOf(new Date(), tenantTimezone(env));
-  let preferredDate = parseWaitlistPreferredDate(
-    userText,
-    history,
-    todayLocal,
-    flow.slotDate,
+  const normalizedUser = normalizeForGuardrail(userText);
+  const lastAssistantBefore = [...history].reverse().find(
+    (h) => h.role === 'assistant',
   );
-  // Hoy ya sin lugares por atender (pasó la última cita): la lista
-  // útil es la del siguiente día hábil, no una fecha muerta.
-  if (
-    preferredDate === todayLocal &&
-    zonedTimeToUtc(preferredDate, '20:00', tenantTimezone(env)).getTime() <=
-      Date.now()
-  ) {
-    preferredDate = addDaysToIso(preferredDate, 1);
-  }
-  preferredDate = nextWaitlistWeekday(preferredDate, ctx.tenantSlug);
-  const dateLabel = dateLabelEs(preferredDate);
-  const intro = `Claro 🙏 Sí la puedo anotar en lista de espera para el ${dateLabel}; si se libera un espacio le avisamos. No necesita repetir datos que ya me dejó.`;
-
+  const normalizedLastAssistant = normalizeForGuardrail(
+    lastAssistantBefore?.content ?? '',
+  );
+  // Jacqueline 2026-12-17: con la lista de hoy abierta preguntó si
+  // podía agendar el lunes 21 y luego si aún había agenda ese día.
+  // La lista NO secuestra una intención explícita de agendar o
+  // consultar disponibilidad de otra fecha: se contesta con la
+  // agenda real de ese día, conservando nombre/teléfono ya dados.
   // Datos ya dados en el historial mandan aunque la lectura de D1
   // venga truncada: nunca volver a pedir nombre/teléfono/correo.
   let histName: string | null = null;
@@ -8092,11 +8084,85 @@ export async function deterministicWaitlistReply(
     email: collected?.email ?? histEmail,
     emailDeclined: collected?.emailDeclined || histEmailDeclined,
   };
+  const asksBookingAvailability =
+    /\b(agendar|agenda|agende|reservar|reserva|apartar|aparta|disponibilidad|hay lugar|tiene lugar|tienen lugar|horarios disponibles)\b/.test(
+      normalizedUser,
+    ) &&
+    /\b(hoy|manana|lunes|martes|miercoles|jueves|viernes|\d{1,2}\s+de\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre))\b/.test(
+      normalizedUser,
+    );
+  if (asksBookingAvailability) {
+    const offer = await nextRealSlotOffer(env, ctx, userText);
+    const knownData =
+      data.fullName && data.phone
+        ? '\nYa tengo su nombre y teléfono; no necesita repetirlos.'
+        : data.fullName
+          ? '\nYa tengo su nombre; no necesita repetirlo.'
+          : '';
+    return {
+      reply: `${offer}${knownData}`,
+      status: 'ok',
+      toolsUsed: ['get_available_slots'],
+      transferredToHuman: false,
+    };
+  }
+  // Si Inés ya ofreció horarios reales y la paciente elige uno (o
+  // acepta el único ofrecido), manda el flujo normal de reserva,
+  // no la lista de espera que quedó abierta de antes.
+  const offeredRealSlots =
+    /horarios reales/.test(normalizedLastAssistant) &&
+    /cual le acomoda/.test(normalizedLastAssistant);
+  if (
+    offeredRealSlots &&
+    (isAffirmativeBookingAcceptance(userText) ||
+      /\b\d{1,2}(?::\d{2})?\s*(a\.?\s*m\.?|p\.?\s*m\.?)?\b/.test(
+        normalizedUser,
+      ))
+  ) {
+    return null;
+  }
+  const todayLocal = localDateOf(new Date(), tenantTimezone(env));
+  let preferredDate = parseWaitlistPreferredDate(
+    userText,
+    history,
+    todayLocal,
+    flow.slotDate,
+  );
+  // Hoy ya sin lugares por atender (pasó la última cita): la lista
+  // útil es la del siguiente día hábil, no una fecha muerta.
+  if (
+    preferredDate === todayLocal &&
+    zonedTimeToUtc(preferredDate, '20:00', tenantTimezone(env)).getTime() <=
+      Date.now()
+  ) {
+    preferredDate = addDaysToIso(preferredDate, 1);
+  }
+  preferredDate = nextWaitlistWeekday(preferredDate, ctx.tenantSlug);
+  const dateLabel = dateLabelEs(preferredDate);
+  // La intro completa solo la primera vez: repetirla en cada turno
+  // (Jacqueline) hacía que cada respuesta pareciera la misma y el
+  // dedupe le anteponía otro acuse idéntico.
+  const waitlistAlreadyExplained = history.some(
+    (h) =>
+      h.role === 'assistant' &&
+      /lista de espera/.test(normalizeForGuardrail(h.content)),
+  );
+  const intro = waitlistAlreadyExplained
+    ? 'Perfecto 🙏'
+    : `Claro 🙏 Sí la puedo anotar en lista de espera para el ${dateLabel}; si se libera un espacio le avisamos. No necesita repetir datos que ya me dejó.`;
+
+  // «Avísenme por WhatsApp» no es dar el correo ni rechazar el
+  // aviso: el aviso automático de la lista sale por Messenger (y
+  // por correo solo si lo deja). Con nombre+teléfono ya se puede
+  // anotar tras confirmar privacidad; no se repite el correo.
+  const whatsappNoticePreference =
+    /\b(whats\s*app|whatsapp|whats)\b/.test(normalizedUser) &&
+    /\b(avis\w*|por|mejor)\b/.test(normalizedUser);
   const missing = !data.fullName
     ? '👩 ¿Me deja su nombre completo?'
     : !data.phone
       ? '📱 ¿Me deja su teléfono de WhatsApp o móvil?'
-      : !data.email && !data.emailDeclined
+      : !data.email && !data.emailDeclined && !whatsappNoticePreference
         ? '📧 ¿Me deja su correo electrónico? Es para avisarle si se libera el espacio.'
         : null;
   if (missing) {
@@ -8116,8 +8182,11 @@ export async function deterministicWaitlistReply(
     flow.privacyConfirmed ||
     (askedWaitlistConfirmation && isAffirmativeBookingAcceptance(userText));
   if (!confirmed) {
+    const channelNote = whatsappNoticePreference
+      ? 'El aviso automático sale por aquí, en Messenger, no por WhatsApp. '
+      : '';
     return {
-      reply: `${intro}\n¿Confirmo anotarla en la lista de espera y el aviso de privacidad? Responda Sí.`,
+      reply: `${intro} ${channelNote}¿Confirmo anotarla en la lista de espera para el ${dateLabel} y el aviso de privacidad? Responda Sí.`,
       status: 'ok',
       toolsUsed: [],
       transferredToHuman: false,

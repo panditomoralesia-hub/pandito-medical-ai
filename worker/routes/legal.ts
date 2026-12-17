@@ -4,7 +4,7 @@
  * datos. HTML estático servido por el Worker, sin JS ni datos de tenant,
  * para que Meta y cualquier persona puedan leerlas sin cuenta.
  *
- * Versión pública vigente (2026-12-15): la que Google/Meta revisan
+ * Versión pública vigente (2026-12-17): la que Google/Meta revisan
  * para verificar la marca Recepcion Medica. No inventa RFC, domicilio
  * ni cédula; el canal ARCO de la plataforma es el correo del operador
  * y cada consultorio publica además el suyo.
@@ -76,7 +76,7 @@ determinen otro papel.</p>
 <h2>2. Alcance</h2>
 <p>Aplica al sitio, la reserva y gestión de citas, la lista de espera y los
 canales habilitados (correo y Facebook Messenger, este último directo
-con Meta o a través de un puente de transporte (Zapier o Zernio) cuando el
+con Meta o a través del puente de transporte Zernio cuando el
 consultorio lo activa; Pabbly solo interviene, en su caso, en modo
 sombra de prueba, como se detalla en la tabla de encargados). La plataforma administra
 citas y, si el consultorio lo activa, un portal privado de resultados donde el consultorio sube el archivo, la doctora lo aprueba y la paciente entra con liga y código; la secretaria automatizada solo avisa que está listo y no lo interpreta: <strong>no es expediente clínico, no guarda diagnósticos y no es un
@@ -134,9 +134,9 @@ de tarjeta en el chat</strong>.</p>
 <tr><th>Proveedor</th><th>Para qué interviene y qué datos pueden llegarle</th></tr>
 <tr><td>Cloudflare</td><td>Alojamiento del sitio y del Worker, base de datos (D1), red y seguridad; verificación antibots Turnstile si está activa (token antibots e IP procesada por Cloudflare) y almacenamiento de imágenes (R2) si se usa. Es donde la plataforma guarda contacto, citas, conversaciones y registros de seguridad.</td></tr>
 <tr><td>Meta (Facebook/Messenger)</td><td>Recibir y enviar mensajes de la página del consultorio. Meta trata el contenido de la conversación, marcas de tiempo y el identificador de conversación (PSID) conforme a sus propias condiciones; la plataforma no controla la retención interna de Meta.</td></tr>
-<tr><td>Zapier</td><td>Puente de transporte de Messenger cuando el consultorio lo activa (en Ginecología Integral Gto es la vía de conexión actual mientras Meta revisa el acceso directo). Zapier recibe el mensaje entrante (texto, PSID, identificador de la página, hora e identificador del mensaje si Meta lo expone) para entregarlo a la plataforma, y recibe el texto de respuesta con el PSID destinatario para enviarlo desde la página. No se le envían expedientes ni datos de tarjeta. Zapier conserva el historial de ejecución de esas tareas conforme a sus propios términos; al pedir la eliminación de tus datos solicitamos suprimir lo que su plataforma permita.</td></tr>
-<tr><td>Pabbly</td><td>Solo en <strong>modo sombra de prueba</strong>, si el consultorio lo activa: Pabbly recibe una copia del mensaje entrante (texto, PSID, identificador de la página y hora) y la reenvía a Recepcion Medica para validar la conexión, pero <strong>no atiende a la paciente ni envía respuestas</strong>; quien atiende sigue siendo la vía vigente (Zapier o Meta directo). De esa copia, la plataforma guarda únicamente metadatos de validación (huellas criptográficas del remitente y del texto, longitud y hora), sin guardar el texto ni el PSID en claro. Pabbly conserva el historial de ejecución de su flujo conforme a sus propios términos. Si algún día Pabbly pasara a ser puente de transporte completo, este aviso se actualizará antes de activarlo así. No se le envían expedientes ni datos de tarjeta.</td></tr>
-<tr><td>Zernio</td><td>Puente de transporte de Messenger en modo sombra de prueba o activo, solo si el consultorio lo activa. En sombra recibe una copia del mensaje entrante para validar la conexión y <strong>no atiende ni envía respuestas</strong>; la plataforma guarda de esa copia solo metadatos de validación (huellas del remitente y del texto, longitud, hora y presencia de adjuntos), sin texto ni PSID en claro en ese registro. Si el consultorio lo activa como puente, Zernio recibe el mensaje entrante (texto o adjunto, PSID, identificador de la página, hora e identificador del mensaje) para entregarlo a la plataforma y recibe el texto de respuesta para enviarlo desde la página. Se configura retención cero de contenido en Zernio antes de conectar cuando el plan lo permite. No se le envían expedientes ni datos de tarjeta. Zernio trata los datos conforme a sus propios términos y puede procesarlos fuera de México; al pedir la eliminación solicitamos suprimir lo que su plataforma permita.</td></tr>
+<tr><td>Zapier</td><td>Puente de transporte de Messenger usado anteriormente en Ginecología Integral Gto, <strong>apagado desde el 17 de diciembre de 2026</strong>: ya no recibe mensajes nuevos ni respuestas. Cuando estuvo activo recibió el mensaje entrante (texto, PSID, identificador de la página, hora e identificador del mensaje si Meta lo exponía) y el texto de respuesta con el PSID destinatario. Zapier conserva el historial de ejecución de esas tareas conforme a sus propios términos; al pedir la eliminación de tus datos solicitamos suprimir lo que su plataforma permita.</td></tr>
+<tr><td>Pabbly</td><td>Solo en <strong>modo sombra de prueba</strong>, si el consultorio lo activa: Pabbly recibe una copia del mensaje entrante (texto, PSID, identificador de la página y hora) y la reenvía a Recepcion Medica para validar la conexión, pero <strong>no atiende a la paciente ni envía respuestas</strong>; quien atiende sigue siendo la vía vigente (Zernio o Meta directo). De esa copia, la plataforma guarda únicamente metadatos de validación (huellas criptográficas del remitente y del texto, longitud y hora), sin guardar el texto ni el PSID en claro. Pabbly conserva el historial de ejecución de su flujo conforme a sus propios términos. Si algún día Pabbly pasara a ser puente de transporte completo, este aviso se actualizará antes de activarlo así. No se le envían expedientes ni datos de tarjeta.</td></tr>
+<tr><td>Zernio</td><td>Puente de transporte de Messenger, <strong>vía de conexión actual de Ginecología Integral Gto desde el 17 de diciembre de 2026</strong> mientras Meta revisa el acceso directo. Zernio recibe el mensaje entrante (texto o adjunto, PSID, identificador de la página, hora e identificador del mensaje) para entregarlo a la plataforma y recibe el texto de respuesta para enviarlo desde la página. Se configura retención cero de contenido en Zernio antes de conectar cuando el plan lo permite. No se le envían expedientes ni datos de tarjeta. Zernio trata los datos conforme a sus propios términos y puede procesarlos fuera de México; al pedir la eliminación solicitamos suprimir lo que su plataforma permita.</td></tr>
 <tr><td>Resend</td><td>Correos de confirmación, recordatorio y cambios de cita. Recibe tu correo destinatario y el contenido del aviso (nombre, servicio, doctora, consultorio, fecha, hora y folio; enlace de gestión solo si la plantilla vigente lo incluye).</td></tr>
 <tr><td>DeepSeek</td><td>Procesar el texto mínimo necesario para la asistente automatizada, si está activa: mensaje e historial redactados (sin apellidos, correo, teléfono, PSID ni enlace de gestión, en la medida en que la redacción automática los detecte) y contexto administrativo de la cita. DeepSeek procesa ese texto conforme a sus propios términos; por eso la plataforma redacta los identificadores antes de enviarlo y te pedimos no escribir datos clínicos ni sensibles en el chat.</td></tr>
 <tr><td>Google (Calendar)</td><td>Espejo opcional de agenda, solo si la profesional conecta su cuenta de Google con su autorización OAuth. Recepcion Medica solicita únicamente tres permisos (scopes) de Google Calendar: <strong>calendar.calendarlist.readonly</strong> para mostrar la lista de calendarios de la cuenta y que la profesional elija cuáles bloquean horarios y a cuál se copian las citas; <strong>calendar.freebusy</strong> para consultar intervalos ocupado/libre de los calendarios elegidos; y <strong>calendar.events</strong> para crear, actualizar o cancelar el evento espejo de las citas agendadas en la plataforma. No se solicita acceso a Gmail, Drive, contactos ni a ningún otro servicio de Google.</td></tr>
@@ -144,7 +144,7 @@ de tarjeta en el chat</strong>.</p>
 <tr><td>Detalle del espejo</td><td> Para bloquear horarios se consultan intervalos ocupado/libre de los calendarios elegidos, sin leer títulos de eventos ajenos. La cita creada en la plataforma se copia como evento al calendario destino con: hora de inicio/fin, tu <strong>nombre completo</strong>, canal de reserva, tu <strong>correo</strong> si está en tu ficha, servicio o etiqueta del paquete, y en la descripción folio, servicio, <strong>teléfono y correo</strong> si están en tu ficha. No se copian notas clínicas, diagnósticos ni estudios. Si no quieres que tu cita se copie a Google Calendar, dilo al consultorio antes de reservar para buscar un canal alterno.</td></tr>
 </table>
 <p>Algunos proveedores pueden procesar datos fuera de México (en
-particular Meta, Zapier, Zernio, Pabbly, DeepSeek, Google, Resend y la red global
+particular Meta, Zernio, Pabbly, DeepSeek, Google, Resend y la red global
 de Cloudflare), conforme a sus propios términos y políticas de
 privacidad. Solo intervienen los proveedores de las integraciones que tu
 consultorio tenga activas, y únicamente con los datos descritos en la
@@ -225,7 +225,7 @@ calendario; la cita puede copiarse a ese calendario con nombre, contacto y
 servicio, como detalla el aviso de privacidad. Las confirmaciones y
 recordatorios se envían por el canal elegido cuando la integración
 correspondiente está activa (correo vía Resend; Messenger directo con Meta
-o vía un puente de transporte (Zapier o Zernio); Pabbly, en su caso, solo opera en
+o vía el puente de transporte Zernio; Pabbly, en su caso, solo opera en
 modo sombra de prueba y no envía mensajes); ningún canal garantiza entrega inmediata ni
 que un mensaje de Messenger se entregue fuera de la ventana que Meta
 permita.</p>
@@ -243,8 +243,7 @@ cargue o publique. El consultorio debe mantener un canal alternativo
 para atender a sus pacientes.</p>
 <h2>7. Datos personales</h2>
 <p>El tratamiento de datos se rige por el <a href="/privacidad">aviso de
-privacidad</a>, incluidos los encargados Cloudflare, Meta, Zapier,
-Zernio, Pabbly, Resend, DeepSeek y Google cuando cada integración está activa. El
+privacidad</a>, incluidos los encargados Cloudflare, Meta, Zernio, Pabbly, Resend, DeepSeek y Google cuando cada integración está activa. El
 consultorio responde por la licitud de los datos que carga y por atender
 los derechos de sus pacientes con apoyo de la plataforma; el canal ARCO
 de la plataforma es
@@ -275,7 +274,7 @@ datos se eliminaron o bloquearon.</li>
 <p>Datos de contacto, citas, lista de espera, conversaciones y preferencias de
 aviso asociados a tu solicitud, en la plataforma y, cuando aplique, en los
 encargados que los traten por cuenta del consultorio (Cloudflare, Meta,
-Zapier, Zernio, Pabbly, Resend, DeepSeek y Google, incluido el evento espejo de Google
+Zernio, Pabbly, Resend, DeepSeek y Google, incluido el evento espejo de Google
 Calendar cuando la conexión sigue activa), en la medida en que cada
 proveedor permita suprimirlos. No prometemos borrado absoluto dentro de
 sistemas de terceros que no controlamos (por ejemplo el historial interno
@@ -294,7 +293,7 @@ propias reglas; pídelo directamente al consultorio.</p>
 <p>Si conversaste con «Inés», la asistente automatizada de Ginecología
 Integral Gto en Messenger, la eliminación incluye esa conversación en la
 plataforma y la solicitud de supresión a Meta, al puente de transporte
-Zapier o Zernio según el puente activo (y a Pabbly si su modo sombra de prueba estuvo activo) y a
+Zernio (y al puente anterior Zapier solo para datos históricos anteriores al 17 de diciembre de 2026, y a Pabbly si su modo sombra de prueba estuvo activo) y a
 DeepSeek en lo que cada uno permita.</p>
 <p>También puedes dejar de escribir a la página del consultorio y gestionar
 tus datos en tu cuenta de Facebook conforme a las herramientas de Meta. La

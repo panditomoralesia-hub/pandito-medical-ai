@@ -13,7 +13,7 @@ import {
 } from '../worker/integrations/deepseek';
 import type { IntegrationEnv } from '../worker/integrations/types';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 const settings = {
   enabled: true,
@@ -56,11 +56,26 @@ function makeEnv(captured: { sql: string; binds: unknown[] }[] = []) {
           };
         }
         if (/FROM services/.test(sql)) return service;
+        if (/google_calendar_connections/.test(sql)) return null;
         if (/FROM clinics/.test(sql)) return { id: 'clinic-1' };
         if (/FROM doctors/.test(sql)) return { id: 'doc-1', clinic_id: 'clinic-1' };
         return null;
       },
-      all: async () => ({ results: [], success: true, meta: { changes: 0 } }),
+      all: async () => {
+        if (/FROM doctors/.test(sql)) {
+          return { results: [{ id: 'doc-1', slot_minutes: 40 }], success: true, meta: { changes: 0 } };
+        }
+        if (/FROM business_hours/.test(sql)) {
+          return {
+            results: [{
+              clinic_id: 'clinic-1', doctor_id: null, day_of_week: 1,
+              open_time: '16:40', close_time: '20:40',
+            }],
+            success: true, meta: { changes: 0 },
+          };
+        }
+        return { results: [], success: true, meta: { changes: 0 } };
+      },
       run: async () => ({ success: true, meta: { changes: 1 } }),
     };
     return stmt;
@@ -161,6 +176,74 @@ describe('lista de espera Inés', () => {
     expect(insert).toBeTruthy();
     expect(insert?.binds).toContain('Jacqueline Bravo Vega');
     expect(insert?.binds).toContain('jacqueline.prueba@example.com');
+  });
+
+
+  it('Jacqueline lunes 21: agenda real manda sobre la lista abierta, sin repetir correo', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-17T16:36:47Z'));
+    const out = await reply('Disculpe, si tiene aún agenda pars el lunes 21??', [
+      { role: 'user', content: JACQUELINE },
+      {
+        role: 'assistant',
+        content: 'Claro 🙏 Sí la puedo anotar en lista de espera para el jueves 17 de diciembre; si se libera un espacio le avisamos. No necesita repetir datos que ya me dejó.\n👩 ¿Me deja su nombre completo?',
+      },
+      { role: 'user', content: 'Mi nombre es Jacqueline Bravo Vega' },
+      {
+        role: 'assistant',
+        content: 'Claro 🙏 Sí la puedo anotar en lista de espera para el jueves 17 de diciembre.\n📱 ¿Me deja su teléfono de WhatsApp o móvil?',
+      },
+      { role: 'user', content: '4730000000' },
+      {
+        role: 'assistant',
+        content: 'Claro 🙏 Sí la puedo anotar en lista de espera para el jueves 17 de diciembre.\n📧 ¿Me deja su correo electrónico? Es para avisarle si se libera el espacio.',
+      },
+    ]);
+    expect(out).toContain('lunes 21 de diciembre');
+    expect(out).toMatch(/4:40/);
+    expect(out).toContain('Ya tengo su nombre y teléfono');
+    expect(out).not.toMatch(/lista de espera|correo electrónico/i);
+  });
+
+  it('aviso por WhatsApp: aclara Messenger y no repite el correo', async () => {
+    const out = await reply('Si me pudieran avisar por whats app por favor 🙏🏻', [
+      { role: 'user', content: JACQUELINE },
+      {
+        role: 'assistant',
+        content: 'Claro 🙏 Sí la puedo anotar en lista de espera para hoy.\n👩 ¿Me deja su nombre completo?',
+      },
+      { role: 'user', content: 'Jacqueline Bravo Vega' },
+      {
+        role: 'assistant',
+        content: '📱 ¿Me deja su teléfono de WhatsApp o móvil?',
+      },
+      { role: 'user', content: '4730000000' },
+      {
+        role: 'assistant',
+        content: '📧 ¿Me deja su correo electrónico? Es para avisarle si se libera el espacio.',
+      },
+    ]);
+    expect(out).toContain('en Messenger, no por WhatsApp');
+    expect(out).toContain('¿Confirmo anotarla en la lista de espera');
+    expect(out).not.toMatch(/correo electrónico\?/i);
+  });
+
+  it('continuación de lista no repite la intro completa', async () => {
+    const out = await reply('4730000000', [
+      { role: 'user', content: JACQUELINE },
+      {
+        role: 'assistant',
+        content: 'Claro 🙏 Sí la puedo anotar en lista de espera para hoy jueves 17 de diciembre; si se libera un espacio le avisamos. No necesita repetir datos que ya me dejó.\n👩 ¿Me deja su nombre completo?',
+      },
+      { role: 'user', content: 'Jacqueline Bravo Vega' },
+      {
+        role: 'assistant',
+        content: '📱 ¿Me deja su teléfono de WhatsApp o móvil?',
+      },
+    ]);
+    expect(out).toContain('correo electrónico');
+    expect(out).not.toContain('Sí la puedo anotar en lista de espera');
+    expect(out).not.toContain('No necesita repetir datos que ya me dejó');
   });
 
   it('validador bloquea negar la lista de espera', () => {

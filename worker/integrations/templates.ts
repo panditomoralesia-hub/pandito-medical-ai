@@ -207,6 +207,59 @@ export function buildAppointmentConfirmation(
   return lines.join('\n');
 }
 
+export interface WaitlistAvailableInput {
+  patientName?: string | null;
+  serviceName?: string | null;
+  doctorName?: string | null;
+  date?: string | null;
+  time?: string | null;
+  address?: string | null;
+  clinicName?: string | null;
+  bookingUrl?: string | null;
+}
+
+/**
+ * Aviso real de lista de espera, armado en servidor con el horario que
+ * se liberó. No aparta el espacio: decir lo contrario crearía una cita
+ * fantasma si otra paciente reserva primero. La plantilla guardada en
+ * D1 puede ser vieja y no traer fecha/hora; por eso notifications usa
+ * este cuerpo determinista (respetando plantilla desactivada), igual
+ * que la confirmación.
+ */
+export function buildWaitlistAvailable(
+  input: WaitlistAvailableInput,
+): string {
+  const patient = input.patientName?.trim()
+    ? patientNameForDisplay(input.patientName)
+    : '';
+  const service = cleanLine(input.serviceName);
+  const doctor = cleanLine(input.doctorName);
+  const date = cleanLine(input.date);
+  const time = cleanLine(input.time);
+  const address = cleanLine(input.address) || cleanLine(input.clinicName);
+  const bookingUrl = cleanLine(input.bookingUrl);
+  const lines: string[] = [
+    patient ? `🌸 ¡Hola, ${patient}!` : '🌸 ¡Hola!',
+    'Se liberó un espacio 😊',
+    '',
+  ];
+  if (service) lines.push(`🩺 Servicio: ${service}`);
+  if (doctor) lines.push(`👩‍⚕️ Doctora: ${doctor}`);
+  if (date) lines.push(`📅 Fecha: ${date}`);
+  if (time) lines.push(`🕐 Hora: ${time}`);
+  if (address) lines.push(`📍 Dirección: ${address}`);
+  lines.push(
+    '',
+    '⚠️ El espacio no queda apartado: se confirma a quien complete primero su reserva.',
+    '',
+    '🔗 Agende aquí:',
+    bookingUrl || 'el sitio web del consultorio',
+    '',
+    '💬 Si prefiere, respóndanos por Messenger y le ayudamos 😊',
+  );
+  return lines.join('\n');
+}
+
 /**
  * Textos por defecto en español MX. Variables alineadas con el seed
  * ({{code}}, {{date}}, {{time}}, {{doctor_name}}...); el procesador de
@@ -335,11 +388,18 @@ export const DEFAULT_TEMPLATES: Record<string, DefaultTemplate> = {
       '🌸 ¡Hola, {{patient_name}}!',
       'Se liberó un espacio 😊',
       '',
-      '🩺 {{service_name}}',
-      '📍 {{clinic_name}}',
+      '🩺 Servicio: {{service_name}}',
+      '👩‍⚕️ Doctora: {{doctor_name}}',
+      '📅 Fecha: {{date}}',
+      '🕐 Hora: {{time}}',
+      '📍 Dirección: {{clinic_address}}',
+      '',
+      '⚠️ El espacio no queda apartado: se confirma a quien complete primero su reserva.',
       '',
       '🔗 Agende aquí:',
       '{{booking_url}}',
+      '',
+      '💬 Si prefiere, respóndanos por Messenger y le ayudamos 😊',
     ].join('\n'),
   },
 };

@@ -452,10 +452,9 @@ reservar encima de ellas, sin importar su contenido:
     `worker/auth/session.ts`): la fila se **borra** —no solo se rechaza la
     petición— y la cookie vieja deja de servir aunque después se revierta
     la causa, si ocurre cualquiera de estos cambios tras el login:
-    se **activa MFA** en la cuenta (`mfa_enabled` presente y no apagado
-    explícito `0`/`false`, incluido un valor corrupto; auditoría
-    `auth.session_revoked_mfa`, misma regla fail-closed que el login sin
-    flujo TOTP, ver abajo), la cuenta queda **desactivada o inválida**
+    `mfa_enabled` trae un **valor inválido** (ni apagado ni encendido
+    explícito; auditoría `auth.session_revoked_mfa`), la cuenta queda
+    **desactivada o inválida**
     (`is_active` no activo, rol/correo/tenant corruptos; reactivarla no
     revive la cookie; auditoría `auth.session_revoked_invalid_user`), la
     sesión trae **`revoked_at`** (limpiar `revoked_at` no la revive), su
@@ -480,20 +479,23 @@ reservar encima de ellas, sin importar su contenido:
   en profundidad además de `SameSite=Lax`. La reserva pública y el webhook
   quedan fuera a propósito: aquella es cross-origin por diseño y este se
   valida por firma del proveedor, no por cookie.
-- **MFA TOTP no expuesto todavía**: existe la librería TOTP (RFC 6238,
-  `worker/auth/totp.ts`, probada contra vectores oficiales) y las columnas
-  `users.mfa_secret`/`mfa_enabled`, pero **no hay endpoints de
-  enrolamiento/verificación ni paso MFA en el login**: falta guardar el
-  secreto cifrado en reposo, códigos de recuperación hasheados, sesión
-  parcial y UI de enrolamiento. Mientras tanto todo es fail-closed: una
-  cuenta con `mfa_enabled` presente y no apagado explícito
-  (`0`/`false`, incluido un valor corrupto) recibe 403
-  `mfa_not_available` en el login
-  tras validar la contraseña, en vez de pasar solo con contraseña, y si
-  MFA se activa **después** del login, la sesión ya creada se **revoca**
-  al resolverla (fila borrada + auditoría, ver sesión arriba), en vez de
-  seguir pasando solo con la cookie. No se debe activar `mfa_enabled` ni
-  prometer MFA hasta completar ese flujo.
+- **MFA TOTP operativo y opcional por cuenta** (`worker/auth/mfa.ts`,
+  `worker/auth/totp.ts`, rutas en `worker/routes/auth.ts`, UI en
+  «Mi cuenta» y login paso 2): enrolamiento autenticado con contraseña,
+  confirmación con código, desactivación con contraseña+código y
+  challenge firmado de 5 min en el login. El secreto se guarda **cifrado**
+  en `users.mfa_secret` (AES-GCM con `TOKEN_ENCRYPTION_KEY` fuerte; sin
+  clave no se enrola nada en claro). Activar/desactivar rota la sesión
+  actual y revoca todas las demás; código y challenge son de un solo uso
+  (anti-replay) y los intentos van con rate limit. **No es obligatorio**
+  para las cuentas actuales (`required:false` en el reporte de
+  `/me`/`/sessions`/`GET /mfa`): quien no lo enrola entra como siempre.
+  `MFA_ENROLLMENT_ENABLED='false'` apaga enrolamientos nuevos sin
+  desactivar el MFA ya activado. Fail-closed: `mfa_enabled` inválido o
+  activado sin secreto descifrable → 403 `mfa_not_available` tras validar
+  la contraseña, nunca paso solo con contraseña. Residual: aún sin
+  códigos de recuperación; perder el autenticador exige reseteo por
+  administración, y no imponer MFA por rol/tenant sin decidir esa política.
 - **Aislamiento multitenant** (`tenantScope` en
   `worker/auth/middleware.ts`, compartido por admin y Google):
   `tenant_id` en las tablas tenant-scoped y consultas siempre filtradas
@@ -1075,9 +1077,9 @@ encargados y respaldos en su ciclo.
    aislamiento entre tenants (ya probado conductual en
    `tests/qa-tenant-audit.test.ts`, pero sin revisión independiente ni FK
    compuestas por tenant en la DB), expiración/rotación de sesiones y tokens,
-   encabezados de seguridad y CSP. Decidir MFA: completar el flujo TOTP
-   (secreto cifrado, recuperación, enrolamiento) antes de exponerlo o de
-   activar `mfa_enabled` en cualquier cuenta. Cerrar el residual de
+   encabezados de seguridad y CSP. MFA TOTP ya es operativo y opcional;
+   decidir códigos de recuperación y si alguna política futura lo vuelve
+   obligatorio por rol/tenant antes de imponerlo. Cerrar el residual de
    PBKDF2: medir CPU/latencia de login en el plan Workers real y subir de
    100 000 a ≥600 000 iteraciones (recomendación OWASP para
    PBKDF2-HMAC-SHA256, con rehash al login y hash señuelo a la par) o
@@ -1186,9 +1188,9 @@ encargados y respaldos en su ciclo.
   registrado antes de publicar —sin puerta técnica que lo bloquee, así
   que registrarlo o retirar la foto es bloqueante previo al deploy— y se
   afirma solo cuando se verifique en vivo tras el deploy.
-- No se afirma que MFA esté disponible (la librería TOTP existe pero no hay
-  endpoints ni paso MFA en el login; con `mfa_enabled` el login y las
-  sesiones ya creadas fallan cerrados), ni que PBKDF2 cumpla la
+- No se afirma que MFA sea obligatorio ni que tenga códigos de
+  recuperación (es opcional por cuenta; perder el autenticador exige
+  reseteo por administración), ni que PBKDF2 cumpla la
   recomendación OWASP (100 000 iteraciones hoy, por CPU de Workers, contra
   las 600 000 recomendadas: residual abierto arriba), ni que el dominio de
   Resend esté verificado (cuenta abierta sin clave ni dominio; el código

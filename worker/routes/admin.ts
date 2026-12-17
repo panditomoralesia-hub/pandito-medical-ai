@@ -27,10 +27,12 @@ import { hasContradictoryDemoSignals, isDemo } from '../integrations/types';
 import { audit as auditLog, safeErrorName } from '../lib/db';
 import { PRIVACY_NOTICE_VERSION } from '../lib/legal-version';
 import {
+  cleanDisplayName,
   patientNameForDisplay,
   validatePatientFullName,
 } from '../lib/patient-name';
 import type { AppEnv, AuthUser } from '../lib/types';
+import { provisionTenant } from '../tenant-provisioning';
 
 export const adminRouter = new Hono<AppEnv>();
 adminRouter.use('*', requireAuth, tenantScope);
@@ -281,6 +283,57 @@ async function putSetting(db: D1Database, tenant: string, key: string, value: un
      ON CONFLICT(tenant_id, key) DO UPDATE SET value = excluded.value${cols.includes('is_public') ? ', is_public = excluded.is_public' : ''}${extra}`,
   ).bind(...vals).run();
 }
+
+// ---------- Alta de consultorio (solo superadmin) ----------
+// POST /api/admin/tenants — provisionador P0 (worker/tenant-provisioning.ts):
+// tenant trial + clínica + doctor (placeholder inactivo sin nombre) +
+// servicio/horarios plantilla inactivos + settings genéricos fail-closed
+// (IA y automatizaciones apagadas, sin heredar identidad/precios de otro
+// consultorio), todo en un batch atómico con auditoría. Idempotente con
+// idempotencyKey (cuerpo o encabezado Idempotency-Key): repetir la misma
+// petición devuelve created=false; slug ocupado por otra petición = 409.
+// Gate explícito de rol: requireRole('clinic_admin') dejaría pasar a
+// clinic_admin y rbacDenies tampoco lo frena; crear tenants es solo
+// superadmin. Sin ?tenantId=: el alta no opera sobre un tenant existente.
+adminRouter.post('/tenants', requireRole('superadmin'), async (c) => {
+  if (user(c)?.role !== 'superadmin') {
+    return fail(c, 403, 'Solo el superadmin puede crear consultorios.', 'superadmin_required');
+  }
+  if (c.req.query('tenantId')) {
+    return fail(c, 400, 'El alta de consultorio no lleva ?tenantId=: crea un tenant nuevo.', 'tenant_scope_not_allowed');
+  }
+  let raw: unknown;
+  try { raw = await c.req.json(); } catch { return fail(c, 400, 'Cuerpo JSON no válido.', 'invalid_json'); }
+  const result = await provisionTenant(
+    c.env.DB,
+    raw,
+    { userId: user(c).id },
+    c.req.header('Idempotency-Key'),
+  );
+  if (!result.ok) return fail(c, result.status, result.error, result.code);
+  return c.json({
+    ok: true,
+    created: result.created,
+    tenant: result.summary.tenant,
+    clinic: result.summary.clinic,
+    doctor: result.summary.doctor,
+    service: result.summary.service,
+    // Estado fail-closed del alta, para que el panel lo muestre tal cual.
+    provisioning: {
+      aiEnabled: false,
+      automationsEnabled: false,
+      serviceActive: false,
+      businessHoursActive: false,
+      nextSteps: [
+        'Configurar servicio, precio y duración reales y activarlo',
+        'Confirmar horarios reales y activarlos',
+        'Completar datos del doctor o doctora',
+        'Invitar al administrador del consultorio',
+        'Encender automatizaciones e IA solo con su configuración real',
+      ],
+    },
+  }, result.created ? 201 : 200);
+});
 
 // ---------- Fechas en timezone del tenant ----------
 function tzOffsetMs(date: Date, tz: string): number {
@@ -2681,9 +2734,22 @@ async function markConversationRead(db: D1Database, tenant: string, id: string, 
   }
   return first(db, CONV_SELECT, tenant, id).catch(() => null);
 }
+// Último relleno de nombres de perfil desde Zernio por tenant: la
+// bandeja se auto-refresca cada 30 s y no debe martillar su API.
+const displayNameSyncAt = new Map<string, number>();
+
 adminRouter.get('/conversations', async (c) => {
   const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
   const db = c.env.DB;
+  // Nombre a mostrar: ficha válida > nombre ya dado en el intake >
+  // nombre de perfil Messenger (display_name, migración 0007). Antes
+  // solo ficha: todo hilo sin agendar decía «Contacto» aunque la
+  // paciente ya hubiera dado su nombre o Zernio mandara el de perfil.
+  // Columnas/tablas opcionales según migración aplicada: sin ellas la
+  // lista sigue saliendo (nunca vacía por un nombre).
+  const convCols = await columns(db, 'conversations').catch(() => [] as string[]);
+  const hasDisplayName = convCols.includes('display_name');
+  const hasIntakes = (await columns(db, 'booking_intakes').catch(() => [] as string[])).length > 0;
   // Esperando persona PRIMERO (la que más lleva esperando arriba) y el
   // resto por actividad reciente: con el tope de 200, una derivada vieja
   // ya no puede quedar fuera de la lista por hilos recientes.
@@ -2691,7 +2757,13 @@ adminRouter.get('/conversations', async (c) => {
     `SELECT conv.id, conv.tenant_id,
             CASE WHEN p.id IS NOT NULL THEN conv.patient_id END AS patient_id,
             conv.channel, conv.status, conv.ai_enabled, conv.ai_paused,
-            conv.unread_count, conv.last_message_at, conv.created_at, conv.updated_at, p.full_name AS patient_name,
+            conv.unread_count, conv.last_message_at, conv.created_at, conv.updated_at,
+            conv.external_id, p.full_name AS patient_name,
+            ${hasDisplayName ? 'conv.display_name' : 'NULL'} AS display_name,
+            ${hasIntakes
+              ? `(SELECT json_extract(intake.state_json, '$.fullName') FROM booking_intakes intake
+                   WHERE intake.tenant_id=conv.tenant_id AND intake.conversation_id=conv.id)`
+              : 'NULL'} AS intake_name,
        CASE WHEN ${WAITING_HUMAN_SQL} THEN 1 ELSE 0 END AS waiting_human,
        CASE WHEN ${WAITING_HUMAN_SQL} THEN ${WAITING_SINCE_SQL} END AS waiting_since,
        (SELECT body FROM messages m WHERE m.tenant_id=conv.tenant_id AND m.conversation_id=conv.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,
@@ -2703,7 +2775,47 @@ adminRouter.get('/conversations', async (c) => {
               CASE WHEN waiting_human = 1 THEN waiting_since END ASC,
               COALESCE(conv.last_message_at, conv.updated_at, conv.created_at) DESC
      LIMIT 200`, tenant).catch(() => []);
-  const items = camelRows(rows);
+  const resolveName = (r: Row): string | null =>
+    validatePatientFullName(r.patient_name) ??
+    validatePatientFullName(r.intake_name) ??
+    cleanDisplayName(r.display_name);
+  // Relleno de hilos viejos sin nombre: una lectura del inbox Zernio
+  // (participantName por PSID exacto, solo transporte activo zernio de
+  // este tenant, máx. cada 10 min) y se guarda en display_name. Un
+  // fallo no rompe la lista: quedan como estaban.
+  const missing = rows.filter((r) => !resolveName(r) && r.channel !== 'email' && str(r.external_id));
+  if (hasDisplayName && missing.length > 0 &&
+      Date.now() - (displayNameSyncAt.get(tenant) ?? 0) > 10 * 60 * 1000) {
+    displayNameSyncAt.set(tenant, Date.now());
+    try {
+      const transportMod = await import('../integrations/messenger-transport');
+      const provider = await transportMod.loadMessengerProvider(c.env, tenant);
+      if (provider.active === 'zernio') {
+        const zernioMod = await import('../integrations/zernio-messenger');
+        const names = await zernioMod.listZernioParticipantNames(c.env, {
+          accountLock: provider.zernioAccountId,
+          profileLock: provider.zernioProfileId,
+          pageId: (c.env as { META_PAGE_ID?: string }).META_PAGE_ID,
+        });
+        if (names) {
+          for (const r of missing) {
+            const name = names.get(str(r.external_id));
+            if (!name) continue;
+            r.display_name = name;
+            await db.prepare(
+              `UPDATE conversations SET display_name = ?
+                WHERE id = ? AND tenant_id = ? AND display_name IS NULL`,
+            ).bind(name, r.id, tenant).run().catch(() => undefined);
+          }
+        }
+      }
+    } catch { /* nombres cosméticos: la lista manda */ }
+  }
+  const items = camelRows(rows).map((item, i) => {
+    const name = resolveName(rows[i]);
+    const { intake_name: _in, intakeName: _iN, external_id: _ex, externalId: _eI, ...rest } = item;
+    return { ...rest, patient_name: name, patientName: name };
+  });
   return c.json({ conversations: items, items });
 });
 // Contador de la cola humana para el badge fuera de Conversaciones:
@@ -3437,7 +3549,17 @@ adminRouter.get('/ai-settings', adminOnly, async (c) => {
   const saved = await getSetting(c.env.DB, tenant, 'ai-settings');
   const merged = { ...DEFAULT_AI, ...(saved && typeof saved === 'object' ? saved as Row : {}) };
   // Lo guardado con el default viejo no resucita el modelo retirado.
-  const settings = { ...merged, model: panelAiModel(merged.model) };
+  // Fail-closed también al anunciar: un enabled guardado corrupto
+  // ("true", 1) no es true — el motor exige enabled === true y el
+  // panel no debe anunciar encendida una IA que no va a responder.
+  const settings = {
+    ...merged,
+    model: panelAiModel(merged.model),
+    enabled: merged.enabled === true,
+    canBook: merged.canBook === true,
+    canReschedule: merged.canReschedule === true,
+    escalateOnMedical: merged.escalateOnMedical !== false,
+  };
   const env = c.env as unknown as Record<string, string | undefined>;
   const deepseekKey = (env.DEEPSEEK_API_KEY ?? '').trim();
   // Clave con espacios internos = mal copiada: el motor la rechaza

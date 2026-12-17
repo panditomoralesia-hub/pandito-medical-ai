@@ -31,6 +31,10 @@ TIMEZONE=
 # TOKEN_ENCRYPTION_KEY: requerido solo cuando se guarden tokens de
 # integraciones (p. ej. Google); no cargar en la demo inicial.
 TOKEN_ENCRYPTION_KEY=
+# MFA TOTP opcional por cuenta: usa TOKEN_ENCRYPTION_KEY para cifrar el
+# secreto. Solo 'false' exacto apaga enrolamientos nuevos; MFA nunca es
+# obligatorio para cuentas actuales.
+MFA_ENROLLMENT_ENABLED=
 
 # --- DeepSeek (IA) ---
 # Cuenta con saldo; clave aún sin cargar. Cargarla solo por flujo seguro
@@ -62,6 +66,15 @@ ZAPIER_OUTBOUND_WEBHOOK_URL=
 # manda en X-Pandito-Pabbly-Secret. Solo registra metadatos; no responde.
 # Ver docs/CONECTAR-PABBLY-MESSENGER.md.
 PABBLY_BRIDGE_SECRET=
+
+# --- Puente Zernio Messenger, sombra/piloto (autorizado 2026-12-16) ---
+# ZERNIO_API_KEY: clave API de la cuenta Zernio (dashboard, flujo seguro).
+# ZERNIO_WEBHOOK_SECRET: secreto propio del webhook v1; firma
+# X-Zernio-Signature HMAC-SHA256 del cuerpo crudo. Sin ambos, el
+# endpoint /api/webhooks/zernio/messenger responde 503 y Zapier sigue
+# atendiendo. Ver docs/CONECTAR-ZERNIO-MESSENGER.md.
+ZERNIO_API_KEY=
+ZERNIO_WEBHOOK_SECRET=
 # MESSENGER_TEST_PSID: opcional; si se carga, Messenger solo procesa y
 # responde a ese PSID (prueba controlada). Quitarlo para abrir a pacientes.
 MESSENGER_TEST_PSID=

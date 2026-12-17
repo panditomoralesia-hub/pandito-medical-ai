@@ -525,7 +525,15 @@ describe('processDueNotificationJobs: despacho inmediato', () => {
     const jobsQuery = calls.find(
       (c) => c.sql.includes('FROM notification_jobs') && c.sql.includes('LIMIT 50'),
     );
-    expect(jobsQuery?.binds.slice(1)).toEqual(['appt-9', 'appt-9']);
+    // Tres binds del alcance acotado: (? IS NULL OR appointment_id = ?
+    // OR aviso waitlist_available cuyo releasedAppointmentId es esta
+    // cita). El tercer bind NO amplía a otros jobs: la rama por
+    // payload va limitada a template_key='waitlist_available' (su
+    // appointment_id va NULL a propósito), para que el aviso de
+    // espacio liberado salga en el despacho inmediato y no al cron.
+    expect(jobsQuery?.binds.slice(1)).toEqual(['appt-9', 'appt-9', 'appt-9']);
+    expect(jobsQuery?.sql).toContain("template_key = 'waitlist_available'");
+    expect(jobsQuery?.sql).toContain('releasedAppointmentId');
     expect(googleQueries(calls)).toHaveLength(0);
     // El resumen logueado son solo conteos.
     expect(lines.join('\n')).toContain('[notifications] resumen:');

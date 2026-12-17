@@ -60,6 +60,20 @@
  *   `ctx.waitUntil(processDueNotificationJobs(env, { appointmentId }))`
  *   (ver integrations/cron.ts); el cron queda como red de seguridad.
  *   Aquí ya se acepta ese filtro por cita para acotar el despacho.
+ * - Lista de espera (waitlist_available, P0): job sin appointment_id
+ *   (la cita liberada puede estar cancelada) con waitlistId y
+ *   releasedAppointmentId en payload. Al enviar se revalida la espera
+ *   (contacted/waiting, consentimiento sin revocación, canal vigente),
+ *   que el horario siga futuro y libre para esa doctora, y el
+ *   destinatario se refresca de la ficha/lista. Messenger respeta la
+ *   ventana de 24 h; fuera de ella/sin PSID, el fallback a correo
+ *   existente también rescata este aviso si hay correo válido,
+ *   consentimiento y no hay job correo hermano. El despacho acotado
+ *   por appointmentId incluye el aviso cuyo releasedAppointmentId es
+ *   esa cita, para que salga al momento y no hasta el cron. El cuerpo
+ *   es determinista (fecha/hora del espacio y «no queda apartado»),
+ *   aunque la plantilla guardada sea vieja; plantilla desactivada sí
+ *   lo frena.
  * - Canal email vía Resend, messenger vía Send API respetando ventana 24 h.
  * - Defensa en profundidad (REVIEW-NOTIFICATIONS N-05/N-06): el payload se
  *   sanea al encolar (ninguna clave manage… ni booking_url, ni anidada, ni un
@@ -138,6 +152,7 @@ import {
   DEFAULT_TEMPLATES,
   MAX_ATTEMPTS,
   buildAppointmentConfirmation,
+  buildWaitlistAvailable,
   dedupeJobs,
   hasInformalTu,
   maskEmail,
@@ -423,7 +438,9 @@ export interface ProcessOptions {
   /**
    * Acota el lote a los jobs vencidos de una cita: es el despacho
    * inmediato tras crear/cancelar/reagendar vía waitUntil en rutas
-   * (ver cabecera). Sin esto procesa todos los vencidos (cron).
+   * (ver cabecera). Incluye el aviso waitlist_available cuyo
+   * releasedAppointmentId es esa cita (su appointment_id va NULL).
+   * Sin esto procesa todos los vencidos (cron).
    */
   appointmentId?: string;
 }
@@ -492,6 +509,138 @@ function validTimezone(tz: unknown): string | null {
   }
 }
 
+interface WaitlistState {
+  id: string;
+  patient_id: string | null;
+  full_name: string;
+  phone: string | null;
+  email: string | null;
+  notify_channel: string;
+  consent_given: number;
+  status: string;
+  patient_full_name: string | null;
+  patient_phone: string | null;
+  patient_email: string | null;
+  patient_psid: string | null;
+  service_name: string | null;
+  clinic_name: string | null;
+  clinic_address: string | null;
+  doctor_name: string | null;
+}
+
+function payloadId(
+  payload: Record<string, unknown>,
+  key: string,
+): string | null {
+  const value = payload[key];
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+/**
+ * Espera actual del job waitlist_available (tenant-scoped), con ficha
+ * y nombres del servicio/clínica/doctora del espacio liberado (ids del
+ * payload; la espera pudo anotarse sin fijarlos). Sin waitlistId
+ * utilizable o sin fila en el tenant devuelve null; error de DB se
+ * propaga para reintentar, nunca enviar a ciegas.
+ */
+async function loadWaitlistState(
+  env: IntegrationEnv,
+  job: JobRow,
+  payload: Record<string, unknown>,
+): Promise<WaitlistState | null> {
+  const waitlistId = payloadId(payload, 'waitlistId');
+  if (!waitlistId) return null;
+  const state = await env.DB.prepare(
+    `SELECT w.id, w.patient_id, w.full_name, w.phone, w.email,
+            w.notify_channel, w.consent_given, w.status,
+            p.full_name AS patient_full_name, p.phone AS patient_phone,
+            p.email AS patient_email, p.messenger_psid AS patient_psid,
+            s.name AS service_name, cl.name AS clinic_name,
+            cl.address AS clinic_address, d.full_name AS doctor_name
+       FROM waitlist w
+       LEFT JOIN patients p
+         ON p.id = w.patient_id AND p.tenant_id = w.tenant_id
+       LEFT JOIN services s
+         ON s.id = COALESCE(?, w.service_id) AND s.tenant_id = w.tenant_id
+       LEFT JOIN clinics cl
+         ON cl.id = COALESCE(?, w.clinic_id) AND cl.tenant_id = w.tenant_id
+       LEFT JOIN doctors d
+         ON d.id = COALESCE(?, w.doctor_id) AND d.tenant_id = w.tenant_id
+      WHERE w.tenant_id = ? AND w.id = ?`,
+  )
+    .bind(
+      payloadId(payload, 'serviceId'),
+      payloadId(payload, 'clinicId'),
+      payloadId(payload, 'doctorId'),
+      job.tenant_id,
+      waitlistId,
+    )
+    .first<WaitlistState>();
+  return state ?? null;
+}
+
+/**
+ * ¿El espacio liberado sigue libre para esa doctora? Otra cita activa
+ * o celdas appointment_slots que traslapen (excluyendo la cita que lo
+ * liberó, que al reagendar puede seguir cerca) lo ocupan: avisar
+ * sería ofrecer un lugar ya tomado. Horario/ids inválidos = no libre
+ * (fail-closed); error de DB se propaga para reintentar.
+ */
+async function waitlistSlotStillFree(
+  env: IntegrationEnv,
+  job: JobRow,
+  payload: Record<string, unknown>,
+): Promise<boolean> {
+  const doctorId = payloadId(payload, 'doctorId');
+  const releasedAppointmentId = payloadId(payload, 'releasedAppointmentId');
+  const startsAt =
+    typeof payload.startsAt === 'string' ? payload.startsAt : '';
+  const endsAt = typeof payload.endsAt === 'string' ? payload.endsAt : '';
+  const startsMs = new Date(startsAt).getTime();
+  const endsMs = new Date(endsAt).getTime();
+  if (
+    !doctorId ||
+    !Number.isFinite(startsMs) ||
+    !Number.isFinite(endsMs) ||
+    endsMs <= startsMs
+  ) {
+    return false;
+  }
+  const row = await env.DB.prepare(
+    `SELECT
+       EXISTS (
+         SELECT 1 FROM appointments a
+          WHERE a.tenant_id = ? AND a.doctor_id = ?
+            AND a.status IN ('pending', 'reserved', 'confirmed',
+                             'waiting', 'in_consultation')
+            AND a.starts_at < ? AND a.ends_at > ?
+            AND (? IS NULL OR a.id <> ?)
+       ) AS appointment_busy,
+       EXISTS (
+         SELECT 1 FROM appointment_slots sl
+          WHERE sl.tenant_id = ? AND sl.doctor_id = ?
+            AND sl.slot_start < ? AND sl.slot_end > ?
+            AND (? IS NULL OR sl.appointment_id <> ?)
+       ) AS slot_busy`,
+  )
+    .bind(
+      job.tenant_id,
+      doctorId,
+      new Date(endsMs).toISOString(),
+      new Date(startsMs).toISOString(),
+      releasedAppointmentId,
+      releasedAppointmentId,
+      job.tenant_id,
+      doctorId,
+      new Date(endsMs).toISOString(),
+      new Date(startsMs).toISOString(),
+      releasedAppointmentId,
+      releasedAppointmentId,
+    )
+    .first<{ appointment_busy: number; slot_busy: number }>();
+  return row?.appointment_busy !== 1 && row?.slot_busy !== 1;
+}
+
 /** Variables de plantilla desde payload + cita/servicio/clínica/doctora/paciente. */
 async function buildVars(
   env: IntegrationEnv,
@@ -532,7 +681,38 @@ async function buildVars(
     validTimezone(tenantTimezone(env)) ??
     'America/Mexico_City';
 
-  if (job.appointment_id) {
+  if (job.template_key === 'waitlist_available') {
+    // La ficha/lista actuales mandan sobre la foto del payload; el
+    // horario ofrecido sale de payload.startsAt (abajo), nunca de la
+    // cita que liberó el espacio ni de su paciente/folio.
+    const waitlist = await loadWaitlistState(env, job, payload);
+    if (waitlist) {
+      const str = (v: unknown): string =>
+        typeof v === 'string' ? v : '';
+      if (str(waitlist.service_name)) {
+        vars.service_name = str(waitlist.service_name);
+      }
+      if (str(waitlist.clinic_name)) {
+        vars.clinic_name = str(waitlist.clinic_name);
+      }
+      if (str(waitlist.clinic_address)) {
+        vars.clinic_address = str(waitlist.clinic_address);
+      }
+      if (str(waitlist.doctor_name)) {
+        vars.doctor_name = str(waitlist.doctor_name);
+      }
+      const validPatientName = validatePatientFullName(
+        waitlist.patient_full_name || waitlist.full_name,
+      );
+      if (validPatientName) vars.patient_name = validPatientName;
+      const masked = maskEmail(
+        str(waitlist.patient_email) || str(waitlist.email),
+      );
+      if (masked) vars.patient_email_masked = masked;
+      delete vars.code;
+      delete vars.appointment_code;
+    }
+  } else if (job.appointment_id) {
     // Joins tenant-scoped: una cita corrupta que apunte a servicio/
     // clínica/doctora/paciente de otro tenant no filtra esos nombres.
     const row = await env.DB.prepare(
@@ -579,7 +759,10 @@ async function buildVars(
       }
     }
   }
-  if (!vars.date && typeof payload.startsAt === 'string') {
+  if (
+    typeof payload.startsAt === 'string' &&
+    (!vars.date || job.template_key === 'waitlist_available')
+  ) {
     const { date, time } = formatDateTime(payload.startsAt, timeZone);
     vars.date = date;
     vars.time = time;
@@ -980,7 +1163,11 @@ export function reminderQuietHoursDeferral(
 }
 
 type JobRevalidation =
-  | { kind: 'ok'; state: AppointmentState | null }
+  | {
+      kind: 'ok';
+      state: AppointmentState | null;
+      waitlist?: WaitlistState | null;
+    }
   | { kind: 'blocked'; reason: string; staleReminder?: boolean }
   | { kind: 'retry'; detail: string };
 
@@ -999,8 +1186,110 @@ async function revalidateJob(
   payload: Record<string, unknown>,
   now: Date,
 ): Promise<JobRevalidation> {
+  if (job.template_key === 'waitlist_available') {
+    let waitlist: WaitlistState | null;
+    try {
+      waitlist = await loadWaitlistState(env, job, payload);
+    } catch (err) {
+      return {
+        kind: 'retry',
+        detail: `No se pudo revalidar la lista de espera (${safeErrorName(err)}); no se envió.`,
+      };
+    }
+    if (!waitlist) {
+      return {
+        kind: 'blocked',
+        reason:
+          'La espera del aviso no existe en este tenant; no se envió a un destinatario huérfano.',
+      };
+    }
+    if (job.patient_id && waitlist.patient_id !== job.patient_id) {
+      return {
+        kind: 'blocked',
+        reason:
+          'La paciente de la espera ya no coincide con la del aviso; no se envió.',
+      };
+    }
+    if (waitlist.status !== 'contacted' && waitlist.status !== 'waiting') {
+      return {
+        kind: 'blocked',
+        reason:
+          'La espera ya no está activa para este aviso; no se envió.',
+      };
+    }
+    if (waitlist.consent_given !== 1) {
+      return {
+        kind: 'blocked',
+        reason:
+          'La espera no trae consentimiento vigente para avisos; no se envió.',
+      };
+    }
+    const allowedChannels =
+      waitlist.notify_channel === 'both'
+        ? ['email', 'messenger']
+        : waitlist.notify_channel === 'email' ||
+            waitlist.notify_channel === 'messenger'
+          ? [waitlist.notify_channel]
+          : [];
+    if (!allowedChannels.includes(job.channel)) {
+      return {
+        kind: 'blocked',
+        reason:
+          'El canal de aviso de la espera ya no incluye este canal; no se envió.',
+      };
+    }
+    const startsMs =
+      typeof payload.startsAt === 'string'
+        ? new Date(payload.startsAt).getTime()
+        : NaN;
+    if (!Number.isFinite(startsMs) || startsMs <= now.getTime()) {
+      return {
+        kind: 'blocked',
+        reason:
+          'El espacio liberado ya empezó o tiene horario inválido; aviso obsoleto, no se envió.',
+      };
+    }
+    if (waitlist.patient_id) {
+      let consent: boolean | null;
+      try {
+        consent = await latestNotificationsConsent(
+          env,
+          job.tenant_id,
+          waitlist.patient_id,
+        );
+      } catch (err) {
+        return {
+          kind: 'retry',
+          detail: `No se pudo verificar el consentimiento de avisos (${safeErrorName(err)}); no se envió.`,
+        };
+      }
+      if (consent === false) {
+        return {
+          kind: 'blocked',
+          reason: 'Consentimiento de avisos revocado; no se envió.',
+        };
+      }
+    }
+    let stillFree: boolean;
+    try {
+      stillFree = await waitlistSlotStillFree(env, job, payload);
+    } catch (err) {
+      return {
+        kind: 'retry',
+        detail: `No se pudo verificar si el espacio sigue libre (${safeErrorName(err)}); no se envió.`,
+      };
+    }
+    if (!stillFree) {
+      return {
+        kind: 'blocked',
+        reason:
+          'El espacio liberado ya fue ocupado; no se envió un aviso falso.',
+      };
+    }
+    return { kind: 'ok', state: null, waitlist };
+  }
   if (!job.appointment_id) {
-    // Job solo-paciente (p. ej. lista de espera, sin emisor hoy): la
+    // Job solo-paciente: la
     // revocación de avisos también lo bloquea. Sin registro no bloquea
     // (mismo criterio que el job primario); error de DB = reintentar.
     if (job.patient_id && job.template_key !== 'appointment_cancelled') {
@@ -1146,7 +1435,32 @@ async function revalidateJob(
  *   recepcionista DeepSeek encola con el PSID de la conversación aunque
  *   aún no esté vinculado a la ficha, y ese destino sí es real.
  */
-function refreshRecipient(job: JobRow, state: AppointmentState | null): void {
+function refreshRecipient(
+  job: JobRow,
+  state: AppointmentState | null,
+  waitlist?: WaitlistState | null,
+): void {
+  if (waitlist) {
+    if (job.channel === 'email') {
+      const patientEmail =
+        typeof waitlist.patient_email === 'string'
+          ? waitlist.patient_email.trim()
+          : '';
+      const waitlistEmail =
+        typeof waitlist.email === 'string' ? waitlist.email.trim() : '';
+      const email = EMAIL_RECIPIENT_RE.test(patientEmail)
+        ? patientEmail
+        : waitlistEmail;
+      job.recipient = EMAIL_RECIPIENT_RE.test(email) ? email : '';
+    }
+    if (
+      job.channel === 'messenger' &&
+      isValidMessengerPsid(waitlist.patient_psid)
+    ) {
+      job.recipient = (waitlist.patient_psid as string).trim();
+    }
+    return;
+  }
   if (!state) return;
   if (job.channel === 'email') {
     const email =
@@ -1164,18 +1478,23 @@ function refreshRecipient(job: JobRow, state: AppointmentState | null): void {
  * Correo destino para el fallback de un job Messenger que no pudo salir
  * (fuera de ventana 24 h / sin PSID), o null si no procede. Fail-closed
  * en cada duda; jamás se inventa destino:
- * - Solo jobs ligados a cita (sin cita no hay canal/consentimiento que
- *   consultar: p. ej. lista de espera queda skipped, como antes).
- * - Correo válido en la ficha de la paciente DE ESA cita (tenant-scoped
- *   vía loadAppointmentState), no el recipient del job ni un payload.
+ * - Jobs ligados a cita y el aviso waitlist_available (su cita va en
+ *   payload como releasedAppointmentId, no en appointment_id).
+ * - Correo válido en la ficha de la paciente DE ESA cita/espera
+ *   (tenant-scoped vía loadAppointmentState/loadWaitlistState; en la
+ *   espera también vale el correo anotado en la lista), no el
+ *   recipient del job ni un payload. En lista de espera además: canal
+ *   Messenger vigente en la lista, consentimiento de la espera sin
+ *   revocación, horario futuro y espacio todavía libre, y payload sin
+ *   fallbackEmailAllowed=false (filtro de canales apagó el correo).
  * - Consentimiento positivo de avisos: consent_given=1 en la cita o
  *   último consentimiento 'notifications' otorgado; una revocación /
  *   no otorgamiento posterior bloquea aunque consent_given siga en 1.
  *   Sin consentimiento positivo (p. ej. captura admin sin registro) no
  *   hay fallback: la paciente pidió Messenger, no correo.
  * - notify_channel='both'/'email' ya encola su propio job de correo:
- *   si existe un hermano correo vivo del mismo aviso (misma cita,
- *   plantilla y kind, momento programado ±3 h para cubrir su
+ *   si existe un hermano correo vivo del mismo aviso (misma cita o
+ *   misma espera, plantilla y kind, momento programado ±3 h para cubrir su
  *   reprogramación por reintento) no se duplica. Con 'messenger' el fallback
  *   solo rescata un aviso imposible por ese canal, amparado en el
  *   consentimiento de avisos; no cambia la preferencia general.
@@ -1183,6 +1502,44 @@ function refreshRecipient(job: JobRow, state: AppointmentState | null): void {
  *   se intentaba Messenger, tampoco sale por correo (salvo el aviso de
  *   cancelación con la cita aún cancelada).
  */
+/** ¿Un job correo hermano vivo ya cubre este aviso? (anti-duplicado). */
+async function emailSiblingBlocks(
+  env: IntegrationEnv,
+  job: JobRow,
+  scopeSql: string,
+  scopeBinds: unknown[],
+): Promise<boolean> {
+  // No basta scheduled_at exacto: si el job de correo falló y se
+  // reprogramó (+5/+30/+120 min), su scheduled_at ya no coincide y el
+  // fallback duplicaba el aviso cuando ese reintento salía. Se compara
+  // kind del payload y una ventana de ±3 h (los recordatorios 24 h/2 h
+  // distan 22 h). Un hermano 'failed' terminal ya no va a salir: no
+  // bloquea el rescate; 'pending'/'processing'/'sent' sí.
+  const { results: siblings } = await env.DB.prepare(
+    `SELECT scheduled_at, payload_json, status FROM notification_jobs
+      WHERE tenant_id = ? AND ${scopeSql} AND channel = 'email'
+        AND COALESCE(template_key, '') = COALESCE(?, '')
+        AND id != ? AND status IN ('pending', 'processing', 'sent')`,
+  )
+    .bind(job.tenant_id, ...scopeBinds, job.template_key, job.id)
+    .all<{ scheduled_at: string; payload_json: string; status: string }>();
+  const jobKind = parseJson(job.payload_json).kind;
+  const jobMs = new Date(job.scheduled_at).getTime();
+  return siblings.some((sibling) => {
+    const siblingKind = parseJson(sibling.payload_json).kind;
+    if (
+      typeof jobKind === 'string' &&
+      typeof siblingKind === 'string' &&
+      jobKind !== siblingKind
+    ) {
+      return false;
+    }
+    const siblingMs = new Date(sibling.scheduled_at).getTime();
+    if (Number.isNaN(siblingMs) || Number.isNaN(jobMs)) return true;
+    return Math.abs(siblingMs - jobMs) <= 3 * 60 * 60_000;
+  });
+}
+
 async function emailFallbackRecipient(
   env: IntegrationEnv,
   job: JobRow,
@@ -1195,7 +1552,82 @@ async function emailFallbackRecipient(
   // verifyError = no se PUDO verificar (DB): quien llama reintenta el
   // job en vez de matar el aviso como skipped terminal por un fallo
   // transitorio. email null sin verifyError = no procede, definitivo.
-  if (!job.appointment_id || job.channel !== 'messenger') return { email: null };
+  if (job.channel !== 'messenger') return { email: null };
+  if (job.template_key === 'waitlist_available') {
+    const payload = parseJson(job.payload_json);
+    if (payload.fallbackEmailAllowed === false) return { email: null };
+    let waitlist: WaitlistState | null;
+    try {
+      waitlist = await loadWaitlistState(env, job, payload);
+    } catch {
+      return { email: null, verifyError: true };
+    }
+    if (!waitlist) return { email: null };
+    if (job.patient_id && waitlist.patient_id !== job.patient_id) {
+      return { email: null };
+    }
+    if (waitlist.status !== 'contacted' && waitlist.status !== 'waiting') {
+      return { email: null };
+    }
+    if (waitlist.consent_given !== 1) return { email: null };
+    if (
+      waitlist.notify_channel !== 'messenger' &&
+      waitlist.notify_channel !== 'both'
+    ) {
+      return { email: null };
+    }
+    const startsMs =
+      typeof payload.startsAt === 'string'
+        ? new Date(payload.startsAt).getTime()
+        : NaN;
+    if (!Number.isFinite(startsMs) || startsMs <= now.getTime()) {
+      return { email: null };
+    }
+    const patientEmail =
+      typeof waitlist.patient_email === 'string'
+        ? waitlist.patient_email.trim()
+        : '';
+    const waitlistEmail =
+      typeof waitlist.email === 'string' ? waitlist.email.trim() : '';
+    const email = EMAIL_RECIPIENT_RE.test(patientEmail)
+      ? patientEmail
+      : waitlistEmail;
+    if (!EMAIL_RECIPIENT_RE.test(email)) return { email: null };
+    if (waitlist.patient_id) {
+      let notificationsConsent: boolean | null;
+      try {
+        notificationsConsent = await latestNotificationsConsent(
+          env,
+          job.tenant_id,
+          waitlist.patient_id,
+        );
+      } catch {
+        return { email: null, verifyError: true };
+      }
+      if (notificationsConsent === false) return { email: null };
+    }
+    try {
+      if (!(await waitlistSlotStillFree(env, job, payload))) {
+        return { email: null };
+      }
+      const waitlistId = payloadId(payload, 'waitlistId');
+      if (
+        waitlistId &&
+        (await emailSiblingBlocks(
+          env,
+          job,
+          `json_extract(payload_json, '$.waitlistId') = ?`,
+          [waitlistId],
+        ))
+      ) {
+        return { email: null };
+      }
+    } catch {
+      return { email: null, verifyError: true };
+    }
+    return { email };
+  }
+  if (!job.appointment_id) return { email: null };
   const { state, error } = await loadAppointmentState(env, job);
   if (error) return { email: null, verifyError: true };
   if (!state) return { email: null };
@@ -1237,36 +1669,9 @@ async function emailFallbackRecipient(
   if (state.consent_given !== 1 && notificationsConsent !== true) return { email: null };
 
   try {
-    // Hermano correo del mismo aviso. No basta scheduled_at exacto:
-    // si el job de correo falló y se reprogramó (+5/+30/+120 min), su
-    // scheduled_at ya no coincide y el fallback duplicaba el aviso
-    // cuando ese reintento salía. Se compara kind del payload y una
-    // ventana de ±3 h (los recordatorios 24 h/2 h distan 22 h). Un
-    // hermano 'failed' terminal ya no va a salir: no bloquea el
-    // rescate; 'pending'/'processing'/'sent' sí.
-    const { results: siblings } = await env.DB.prepare(
-      `SELECT scheduled_at, payload_json, status FROM notification_jobs
-        WHERE tenant_id = ? AND appointment_id = ? AND channel = 'email'
-          AND COALESCE(template_key, '') = COALESCE(?, '')
-          AND id != ? AND status IN ('pending', 'processing', 'sent')`,
-    )
-      .bind(job.tenant_id, job.appointment_id, job.template_key, job.id)
-      .all<{ scheduled_at: string; payload_json: string; status: string }>();
-    const jobKind = parseJson(job.payload_json).kind;
-    const jobMs = new Date(job.scheduled_at).getTime();
-    const blocks = siblings.some((sibling) => {
-      const siblingKind = parseJson(sibling.payload_json).kind;
-      if (
-        typeof jobKind === 'string' &&
-        typeof siblingKind === 'string' &&
-        jobKind !== siblingKind
-      ) {
-        return false;
-      }
-      const siblingMs = new Date(sibling.scheduled_at).getTime();
-      if (Number.isNaN(siblingMs) || Number.isNaN(jobMs)) return true;
-      return Math.abs(siblingMs - jobMs) <= 3 * 60 * 60_000;
-    });
+    const blocks = await emailSiblingBlocks(env, job, 'appointment_id = ?', [
+      job.appointment_id,
+    ]);
     if (blocks) return { email: null }; // ya hay aviso por correo: no duplicar
   } catch {
     return { email: null, verifyError: true }; // sin descartar duplicado, no se manda
@@ -1526,6 +1931,18 @@ export async function processNotificationJobs(
     now = new Date();
   }
   const nowIsoStr = now.toISOString();
+  // Alcance del despacho acotado: jobs de la cita + aviso de lista de
+  // espera que esa cita liberó (appointment_id NULL a propósito). La
+  // rama por payload se limita a template_key='waitlist_available':
+  // un job de otro tipo con releasedAppointmentId en el payload (fila
+  // corrupta o futura) no entra al despacho acotado de esta cita.
+  const appointmentScopeSql =
+    "(? IS NULL OR appointment_id = ? OR (template_key = 'waitlist_available' AND json_extract(payload_json, '$.releasedAppointmentId') = ?))";
+  const appointmentScopeBinds = [
+    opts.appointmentId ?? null,
+    opts.appointmentId ?? null,
+    opts.appointmentId ?? null,
+  ];
 
   // 1) Cancela avisos pendientes obsoletos por estado de la cita y
   //    libera claims atorados >30 min. Obsoleto = cita
@@ -1540,7 +1957,8 @@ export async function processNotificationJobs(
     const cancelled = await env.DB.prepare(
       `UPDATE notification_jobs SET status = 'cancelled', updated_at = ?
         WHERE status = 'pending'
-          AND (? IS NULL OR appointment_id = ?)
+          AND ${appointmentScopeSql}
+          AND COALESCE(template_key, '') <> 'waitlist_available'
           AND EXISTS (
             SELECT 1 FROM appointments a
              WHERE a.id = notification_jobs.appointment_id
@@ -1556,7 +1974,7 @@ export async function processNotificationJobs(
                )
           )`,
     )
-      .bind(nowIsoStr, opts.appointmentId ?? null, opts.appointmentId ?? null)
+      .bind(nowIsoStr, ...appointmentScopeBinds)
       .run();
     summary.cancelled += cancelled.meta.changes ?? 0;
     // Claim Messenger atorado >30 min SIN log 'sent': el proceso pudo
@@ -1574,7 +1992,7 @@ export async function processNotificationJobs(
               locked_at = NULL, updated_at = ?
         WHERE status IN ('processing') AND channel = 'messenger'
           AND locked_at IS NOT NULL AND locked_at < ?
-          AND (? IS NULL OR appointment_id = ?)
+          AND ${appointmentScopeSql}
           AND NOT EXISTS (
             SELECT 1 FROM notification_logs l
              WHERE l.job_id = notification_jobs.id AND l.status = 'sent'
@@ -1583,8 +2001,7 @@ export async function processNotificationJobs(
       .bind(
         nowIsoStr,
         new Date(now.getTime() - 30 * 60_000).toISOString(),
-        opts.appointmentId ?? null,
-        opts.appointmentId ?? null,
+        ...appointmentScopeBinds,
       )
       .run();
     summary.unknownMaybeSent += stuckMessenger.meta.changes ?? 0;
@@ -1610,13 +2027,12 @@ export async function processNotificationJobs(
               locked_at = NULL, updated_at = ?
         WHERE status = 'processing' AND locked_at IS NOT NULL
           AND locked_at < ?
-          AND (? IS NULL OR appointment_id = ?)`,
+          AND ${appointmentScopeSql}`,
     )
       .bind(
         nowIsoStr,
         new Date(now.getTime() - 30 * 60_000).toISOString(),
-        opts.appointmentId ?? null,
-        opts.appointmentId ?? null,
+        ...appointmentScopeBinds,
       )
       .run();
   } catch (err) {
@@ -1633,18 +2049,19 @@ export async function processNotificationJobs(
     const { results } = await env.DB.prepare(
       `SELECT * FROM notification_jobs
         WHERE status = 'pending' AND scheduled_at <= ?
-          AND (? IS NULL OR appointment_id = ?)
+          AND ${appointmentScopeSql}
         ORDER BY CASE COALESCE(template_key, '')
                    WHEN 'appointment_cancelled' THEN 0
                    WHEN 'appointment_confirmation' THEN 1
                    WHEN 'appointment_rescheduled' THEN 1
+                   WHEN 'waitlist_available' THEN 1
                    WHEN 'appointment_reminder' THEN 2
                    ELSE 3
                  END,
                  scheduled_at ASC
         LIMIT 50`,
     )
-      .bind(nowIsoStr, opts.appointmentId ?? null, opts.appointmentId ?? null)
+      .bind(nowIsoStr, ...appointmentScopeBinds)
       .all<JobRow>();
     // Defensa en profundidad: D1 no devuelve filas nulas, pero una fila
     // null/corrupta (sin id utilizable) no debe tronar dedupeJobs —
@@ -1710,7 +2127,7 @@ export async function processNotificationJobs(
       await finishJob(env, job, 'cancelled', { lastError: check.reason });
       return { proceed: false, state: null };
     }
-    refreshRecipient(job, check.state);
+    refreshRecipient(job, check.state, check.waitlist);
     return { proceed: true, state: check.state };
   };
 
@@ -1941,6 +2358,8 @@ export async function processNotificationJobs(
       job.template_key === 'appointment_confirmation' ||
       job.template_key === 'appointment_rescheduled' ||
       job.template_key === 'appointment_reminder';
+    const isWaitlistAvailable =
+      job.template_key === 'waitlist_available';
     const missing = [
       ...new Set([
         ...renderedBody.missing,
@@ -1950,6 +2369,13 @@ export async function processNotificationJobs(
         // sale una confirmación incompleta.
         ...(isConfirmation
           ? (['date', 'time', 'code'] as const).filter((k) => !vars[k])
+          : []),
+        // Igual el aviso de espacio liberado: sin fecha/hora/enlace
+        // reales no sale un «se liberó algo» inútil.
+        ...(isWaitlistAvailable
+          ? (['date', 'time', 'booking_url'] as const).filter(
+              (k) => !vars[k],
+            )
           : []),
       ]),
     ];
@@ -1992,7 +2418,18 @@ export async function processNotificationJobs(
             rescheduled: job.template_key === 'appointment_rescheduled',
             reminder: job.template_key === 'appointment_reminder',
           })
-        : renderedBody.text,
+        : isWaitlistAvailable
+          ? buildWaitlistAvailable({
+              patientName: vars.patient_name,
+              serviceName: vars.service_name,
+              doctorName: vars.doctor_name,
+              date: vars.date,
+              time: vars.time,
+              address: vars.clinic_address,
+              clinicName: vars.clinic_name,
+              bookingUrl: vars.booking_url,
+            })
+          : renderedBody.text,
     );
     // Asunto en una línea: un nombre con saltos no rompe encabezados
     // ni quema reintentos contra la validación de Resend.
@@ -2221,7 +2658,9 @@ export async function processNotificationJobs(
           }
           continue;
         }
-        if (recheck.email && recheck.state) {
+        // Lista de espera no trae AppointmentState ni enlace manage:
+        // su recheck ya revalidó espera/consentimiento/espacio libre.
+        if (recheck.email && (recheck.state || isWaitlistAvailable)) {
           summary.fallbackEmail++;
           const emailBody = redactManageTokens(
             isConfirmation
@@ -2240,7 +2679,18 @@ export async function processNotificationJobs(
                     job.template_key === 'appointment_rescheduled',
                   reminder: job.template_key === 'appointment_reminder',
                 })
-              : renderedEmailBody.text,
+              : isWaitlistAvailable
+                ? buildWaitlistAvailable({
+                    patientName: vars.patient_name,
+                    serviceName: vars.service_name,
+                    doctorName: vars.doctor_name,
+                    date: vars.date,
+                    time: vars.time,
+                    address: vars.clinic_address,
+                    clinicName: vars.clinic_name,
+                    bookingUrl: vars.booking_url,
+                  })
+                : renderedEmailBody.text,
           );
           const emailSubject =
             redactManageTokens(renderedEmailSubject.text)
@@ -2250,7 +2700,7 @@ export async function processNotificationJobs(
           const manageLink = await prepareEmailManageLink(
             env,
             job,
-            recheck.state,
+            recheck.state ?? null,
             emailSubject,
             emailBody,
             now,

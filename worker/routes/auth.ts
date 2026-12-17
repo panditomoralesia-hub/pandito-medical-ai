@@ -47,16 +47,38 @@
  * - CSRF: requireSameOrigin está exportado en worker/auth/middleware.ts;
  *   el coordinador lo monta en /api/auth/* y /api/admin/*.
  *
- * MFA TOTP: la librería está en worker/auth/totp.ts (RFC 6238, probada) y
- * el esquema ya trae users.mfa_secret/mfa_enabled, pero los endpoints
- * setup/verify NO se exponen aún: falta cifrado del secreto en reposo,
- * códigos de recuperación, paso MFA en login y UI de enrolamiento.
- * Mientras tanto el login es fail-closed (REVIEW-4 M2): si mfa_enabled no está apagado explícito,
- * tras validar la contraseña responde 403 mfa_not_available en vez de
- * dejar pasar solo con contraseña. Ver totp.ts.
+ * MFA TOTP operativo y OPCIONAL por cuenta (worker/auth/mfa.ts +
+ * totp.ts): enrolamiento autenticado con contraseña (POST /mfa/setup),
+ * confirmación con código (POST /mfa/confirm), desactivación con
+ * contraseña+código (POST /mfa/disable) y login paso 2 con challenge
+ * firmado (POST /login -> {mfaRequired, challenge}; POST /login/mfa).
+ * El secreto se guarda CIFRADO en users.mfa_secret (AES-GCM con
+ * TOKEN_ENCRYPTION_KEY); sin clave fuerte no se enrola nada. Activar o
+ * desactivar rota la sesión actual y revoca todas las demás.
+ * MFA NO es obligatorio para las cuentas actuales (required=false en
+ * el reporte de /me y /sessions): quien no lo enrola entra como siempre
+ * y nadie queda bloqueado por desplegar esto. MFA_ENROLLMENT_ENABLED=
+ * 'false' apaga enrolamientos nuevos sin tocar el MFA ya activado.
+ * Fail-closed: mfa_enabled inválido, o activado sin secreto descifrable,
+ * responde 403 mfa_not_available tras validar la contraseña; jamás se
+ * deja pasar solo con contraseña a una cuenta con MFA. Aún sin códigos
+ * de recuperación: perder el autenticador exige reseteo por administración.
  */
 import { Hono, type Context } from 'hono';
 import { isDemoAccessBlocked, isDemoAccountEmail } from '../auth/demo-guard';
+import {
+  createMfaChallenge,
+  decryptTotpSecret,
+  encryptTotpSecret,
+  isMfaEncryptionConfigured,
+  isMfaEnrollmentEnabled,
+  MFA_CHALLENGE_TTL_SECONDS,
+  mfaFingerprint,
+  mfaReport,
+  mfaState,
+  normalizeTotpCode,
+  verifyMfaChallenge,
+} from '../auth/mfa';
 import { requireAuth } from '../auth/middleware';
 import {
   DUMMY_PASSWORD_HASH,
@@ -71,7 +93,6 @@ import {
   createSession,
   deleteSession,
   getSessionUser,
-  isMfaEnabled,
   listUserSessions,
   readSessionCookie,
   revokeOtherUserSessions,
@@ -82,6 +103,7 @@ import {
   userRowToAuthUser,
   type UserRow,
 } from '../auth/session';
+import { generateTotpSecret, totpUri, verifyTotp } from '../auth/totp';
 import { audit, clientIp, nowIso, safeErrorName, sha256hex } from '../lib/db';
 import {
   ApiError,
@@ -137,11 +159,10 @@ const LOGOUT_WINDOW_SECONDS = 15 * 60;
  */
 
 /**
- * MFA: se usa isMfaEnabled de worker/auth/session.ts, la MISMA regla
- * fail-closed de las sesiones (todo valor que no sea apagado explícito
- * bloquea). Antes el login solo bloqueaba 1/true/'1'/'true' y una fila
- * con mfa_enabled=2/' TRUE '/null creaba sesión que requireAuth
- * revocaba al instante: login "exitoso" con cookie muerta.
+ * MFA: mfaState (worker/auth/mfa.ts) clasifica mfa_enabled en
+ * off/on/invalid sin coerciones: 'on' exige paso 2 TOTP, 'invalid'
+ * bloquea fail-closed y 'off' entra solo con contraseña (cuentas
+ * actuales: MFA opcional, nunca obligatorio por despliegue).
  */
 
 /**
@@ -154,109 +175,80 @@ function isInactive(row: UserRow | null | undefined): boolean {
   return row?.is_active === 0 || row?.is_active === false || row?.is_active === '0';
 }
 
-authRouter.post('/login', async (c) => {
-  c.header('Cache-Control', 'no-store');
-  // Media type exacto (application/json o *+json, con parámetros):
-  // 'application/jsonx' o 'text/plain; application/json' no pasan.
-  const mediaType = (c.req.header('content-type') ?? '').split(';')[0].trim().toLowerCase();
-  if (!/^application\/([a-z0-9!#$&^_.+-]+\+)?json$/.test(mediaType)) {
-    return jsonError(c, badRequest('Correo y contraseña son obligatorios'));
-  }
-  const input = parseLoginBody(await readJsonBody(c.req.raw));
-  if (!input) return jsonError(c, badRequest('Correo y contraseña son obligatorios'));
+const MFA_LOGIN_LIMIT = 10;
+const MFA_LOGIN_USER_LIMIT = 20;
+const MFA_WINDOW_SECONDS = 15 * 60;
 
-  const ip = clientIp(c.req.raw);
-  const rateKey = `login:${ip}:${input.email}`;
-  const rate = await checkRateLimit(c.env.DB, rateKey, LOGIN_LIMIT, LOGIN_WINDOW_SECONDS);
-  // Segunda cubeta por IP sola: rotar emails no evade el límite.
-  const ipRate = rate.allowed
-    ? await checkRateLimit(c.env.DB, `login-ip:${ip}`, LOGIN_IP_LIMIT, LOGIN_WINDOW_SECONDS)
-    : rate;
-  if (!rate.allowed || !ipRate.allowed) {
-    const bucket = rate.allowed ? 'ip' : 'ip_email';
-    // Auditoría acotada: 1 fila por IP+bucket+ventana. Auditar cada golpe
-    // ya limitado sería un INSERT por petición sin tope (flood de
-    // audit_logs por quien ya está bloqueado); la primera fila basta
-    // como señal y la cubeta queda en rate_limits con la clave hasheada.
-    const auditGate = await checkRateLimit(
-      c.env.DB,
-      `login-rate-limited-audit:${ip}:${bucket}`,
-      1,
-      LOGIN_WINDOW_SECONDS,
-    );
-    if (auditGate.allowed) {
-      await audit(c.env.DB, {
-        action: 'auth.login_rate_limited',
-        // Sin PII en claro: hash del email para correlacionar intentos.
-        metadata: { email_hash: await sha256hex(input.email), bucket },
-        ip,
-      });
-    }
-    c.header(
-      'Retry-After',
-      String(Math.max(rate.retryAfterSeconds, ipRate.retryAfterSeconds)),
-    );
-    return jsonError(c, tooManyRequests());
-  }
+/**
+ * Freno de intentos TOTP de login: por cuenta+IP y por cuenta sola
+ * (rotar IP no multiplica los intentos contra un código de 6 dígitos).
+ * Devuelve segundos de espera si está limitado, 0 si puede intentar.
+ */
+async function mfaLoginRetryAfter(
+  c: Context<AppEnv>,
+  userId: string,
+  ip: string,
+): Promise<number> {
+  const byIp = await checkRateLimit(
+    c.env.DB, `mfa-login:${userId}:${ip}`, MFA_LOGIN_LIMIT, MFA_WINDOW_SECONDS,
+  );
+  if (!byIp.allowed) return byIp.retryAfterSeconds;
+  const byUser = await checkRateLimit(
+    c.env.DB, `mfa-login-user:${userId}`, MFA_LOGIN_USER_LIMIT, MFA_WINDOW_SECONDS,
+  );
+  return byUser.allowed ? 0 : byUser.retryAfterSeconds;
+}
 
-  // Email único global (el login del contrato no pide tenant). Columnas
-  // explícitas (mínimo privilegio): solo lo que usan la verificación
-  // PBKDF2/rehash, el chequeo MFA, la auditoría y userRowToAuthUser;
-  // mfa_secret, full_name y timestamps jamás se cargan en el login.
-  const row = await c.env.DB.prepare(
-    `SELECT id, tenant_id, email, password_hash, role, is_active, mfa_enabled
-       FROM users WHERE lower(email) = ?`,
-  )
-    .bind(input.email)
-    .first<UserRow>();
+/**
+ * Anti-replay: un código TOTP que ya abrió sesión no vuelve a abrirla
+ * dentro de su ventana de validez (±1 paso = hasta ~90 s; la cubeta
+ * dura 180 s). La clave va hasheada en rate_limits, el código no se
+ * guarda en claro. true = primera vez, puede seguir.
+ */
+async function consumeTotpLoginCode(
+  c: Context<AppEnv>,
+  userId: string,
+  code: string,
+): Promise<boolean> {
+  const gate = await checkRateLimit(c.env.DB, `mfa-login-used:${userId}:${code}`, 1, 180);
+  return gate.allowed;
+}
 
-  // Guard demo fail-closed (T1): cuenta demo bloqueada verifica contra el
-  // señuelo (mismo coste) y falla con el 401 genérico, sin sesión.
-  const demoBlocked = isDemoAccessBlocked(c.env, input.email);
-  const storedHash =
-    !demoBlocked && row && typeof row.password_hash === 'string'
-      ? row.password_hash
-      : DUMMY_PASSWORD_HASH;
-  const passwordVerified = await verifyPassword(input.password, storedHash);
-  const passwordOk = passwordVerified && !demoBlocked && !isInactive(row);
-  const user = passwordOk ? userRowToAuthUser(row) : null;
+/** Un challenge paso 2 acertado no se puede reusar para otra sesión. */
+async function consumeMfaChallenge(c: Context<AppEnv>, challenge: string): Promise<boolean> {
+  const gate = await checkRateLimit(
+    c.env.DB,
+    `mfa-challenge-used:${await sha256hex(challenge)}`,
+    1,
+    MFA_CHALLENGE_TTL_SECONDS + 60,
+  );
+  return gate.allowed;
+}
 
-  if (!user) {
-    await audit(c.env.DB, {
-      tenantId: row && typeof row.tenant_id === 'string' ? row.tenant_id : null,
-      userId: row && typeof row.id === 'string' ? row.id : null,
-      action: 'auth.login_failed',
-      entityType: 'user',
-      entityId: row && typeof row.id === 'string' ? row.id : null,
-      metadata: demoBlocked
-        ? { email_hash: await sha256hex(input.email), reason: 'demo_blocked' }
-        : { email_hash: await sha256hex(input.email) },
-      ip,
-    });
-    return jsonError(c, invalidCredentials());
-  }
+function mfaInvalid(c: Context<AppEnv>): Response {
+  return jsonError(
+    c,
+    new ApiError(401, 'El código de verificación no es correcto. Revisa tu app autenticadora e inténtalo de nuevo.', 'mfa_invalid'),
+  );
+}
 
-  // MFA fail-closed (REVIEW-4 M2): la contraseña ya se validó (no se revela
-  // nada a quien no la sabe), pero el flujo MFA aún no existe; jamás dejar
-  // pasar solo con contraseña a una cuenta con MFA activo/corrupto.
-  if (isMfaEnabled(row)) {
-    await audit(c.env.DB, {
-      tenantId: user.tenantId,
-      userId: user.id,
-      action: 'auth.login_mfa_not_available',
-      entityType: 'user',
-      entityId: user.id,
-      ip,
-    });
-    return jsonError(
-      c,
-      forbidden(
-        'Esta cuenta tiene la verificación en dos pasos (MFA) activada, pero MFA aún no está disponible en la plataforma. Contacta al administrador.',
-        'mfa_not_available',
-      ),
-    );
-  }
-
+/**
+ * Cierre común de login (con o sin MFA): rehash PBKDF2 best-effort si
+ * la contraseña viene en esta petición, sesión nueva con rotación
+ * anti-fijación, limpieza de la cubeta IP+email y auditoría.
+ */
+async function finishLogin(
+  c: Context<AppEnv>,
+  input: {
+    user: NonNullable<ReturnType<typeof userRowToAuthUser>>;
+    row: UserRow;
+    password: string | null;
+    ip: string;
+    rateKey: string;
+    secondFactor: boolean;
+  },
+): Promise<Response> {
+  const { user, row, ip, rateKey } = input;
   // Rehash PBKDF2 best-effort si el hash guardado usa parámetros viejos
   // (menos iteraciones o clave corta): la contraseña ya se verificó, así
   // que se puede regenerar con los parámetros actuales sin pedirla otra
@@ -267,9 +259,9 @@ authRouter.post('/login', async (c) => {
   // actuales pero salt/clave no estándar cumple needsRehash, y
   // regenerarlo con los parámetros de hoy lo debilitaría.
   const parsedHash =
-    row && typeof row.password_hash === 'string' ? parsePasswordHash(row.password_hash) : null;
+    typeof row.password_hash === 'string' ? parsePasswordHash(row.password_hash) : null;
   if (
-    row &&
+    input.password !== null &&
     typeof row.password_hash === 'string' &&
     parsedHash &&
     parsedHash.iterations <= PBKDF2_ITERATIONS &&
@@ -310,9 +302,288 @@ authRouter.post('/login', async (c) => {
     action: 'auth.login_success',
     entityType: 'user',
     entityId: user.id,
+    metadata: input.secondFactor ? { second_factor: true } : undefined,
     ip,
   });
   return c.json({ user });
+}
+
+authRouter.post('/login', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  // Media type exacto (application/json o *+json, con parámetros):
+  // 'application/jsonx' o 'text/plain; application/json' no pasan.
+  const mediaType = (c.req.header('content-type') ?? '').split(';')[0].trim().toLowerCase();
+  if (!/^application\/([a-z0-9!#$&^_.+-]+\+)?json$/.test(mediaType)) {
+    return jsonError(c, badRequest('Correo y contraseña son obligatorios'));
+  }
+  const rawBody = await readJsonBody(c.req.raw);
+  const input = parseLoginBody(rawBody);
+  if (!input) return jsonError(c, badRequest('Correo y contraseña son obligatorios'));
+  // Código TOTP opcional en la misma petición (compatibilidad); el flujo
+  // normal de la UI es paso 2 con challenge en POST /login/mfa.
+  const rawRecord =
+    rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)
+      ? (rawBody as Record<string, unknown>)
+      : null;
+  const hasOneShotCode = rawRecord !== null && 'mfaCode' in rawRecord;
+  const oneShotCode = hasOneShotCode ? normalizeTotpCode(rawRecord.mfaCode) : null;
+
+  const ip = clientIp(c.req.raw);
+  const rateKey = `login:${ip}:${input.email}`;
+  const rate = await checkRateLimit(c.env.DB, rateKey, LOGIN_LIMIT, LOGIN_WINDOW_SECONDS);
+  // Segunda cubeta por IP sola: rotar emails no evade el límite.
+  const ipRate = rate.allowed
+    ? await checkRateLimit(c.env.DB, `login-ip:${ip}`, LOGIN_IP_LIMIT, LOGIN_WINDOW_SECONDS)
+    : rate;
+  if (!rate.allowed || !ipRate.allowed) {
+    const bucket = rate.allowed ? 'ip' : 'ip_email';
+    // Auditoría acotada: 1 fila por IP+bucket+ventana. Auditar cada golpe
+    // ya limitado sería un INSERT por petición sin tope (flood de
+    // audit_logs por quien ya está bloqueado); la primera fila basta
+    // como señal y la cubeta queda en rate_limits con la clave hasheada.
+    const auditGate = await checkRateLimit(
+      c.env.DB,
+      `login-rate-limited-audit:${ip}:${bucket}`,
+      1,
+      LOGIN_WINDOW_SECONDS,
+    );
+    if (auditGate.allowed) {
+      await audit(c.env.DB, {
+        action: 'auth.login_rate_limited',
+        // Sin PII en claro: hash del email para correlacionar intentos.
+        metadata: { email_hash: await sha256hex(input.email), bucket },
+        ip,
+      });
+    }
+    c.header(
+      'Retry-After',
+      String(Math.max(rate.retryAfterSeconds, ipRate.retryAfterSeconds)),
+    );
+    return jsonError(c, tooManyRequests());
+  }
+
+  // Email único global (el login del contrato no pide tenant). Columnas
+  // explícitas (mínimo privilegio): solo lo que usan la verificación
+  // PBKDF2/rehash, el chequeo MFA, la auditoría y userRowToAuthUser;
+  // mfa_secret solo se carga después, y únicamente si MFA está activo;
+  // full_name y timestamps jamás se cargan en el login.
+  const row = await c.env.DB.prepare(
+    `SELECT id, tenant_id, email, password_hash, role, is_active, mfa_enabled
+       FROM users WHERE lower(email) = ?`,
+  )
+    .bind(input.email)
+    .first<UserRow>();
+
+  // Guard demo fail-closed (T1): cuenta demo bloqueada verifica contra el
+  // señuelo (mismo coste) y falla con el 401 genérico, sin sesión.
+  const demoBlocked = isDemoAccessBlocked(c.env, input.email);
+  const storedHash =
+    !demoBlocked && row && typeof row.password_hash === 'string'
+      ? row.password_hash
+      : DUMMY_PASSWORD_HASH;
+  const passwordVerified = await verifyPassword(input.password, storedHash);
+  const passwordOk = passwordVerified && !demoBlocked && !isInactive(row);
+  const user = passwordOk ? userRowToAuthUser(row) : null;
+
+  if (!user) {
+    await audit(c.env.DB, {
+      tenantId: row && typeof row.tenant_id === 'string' ? row.tenant_id : null,
+      userId: row && typeof row.id === 'string' ? row.id : null,
+      action: 'auth.login_failed',
+      entityType: 'user',
+      entityId: row && typeof row.id === 'string' ? row.id : null,
+      metadata: demoBlocked
+        ? { email_hash: await sha256hex(input.email), reason: 'demo_blocked' }
+        : { email_hash: await sha256hex(input.email) },
+      ip,
+    });
+    return jsonError(c, invalidCredentials());
+  }
+
+  // MFA opcional por cuenta: 'off' (cuentas actuales) entra solo con
+  // contraseña; 'on' exige paso 2; 'invalid' o activado sin secreto
+  // descifrable falla cerrado (403) sin crear sesión. La contraseña ya
+  // se validó: no se revela nada a quien no la sabe.
+  const state = mfaState(row);
+  if (state !== 'off') {
+    const secretRow =
+      state === 'on'
+        ? await c.env.DB.prepare('SELECT mfa_secret FROM users WHERE id = ?')
+            .bind(user.id)
+            .first<UserRow>()
+        : null;
+    const secret = secretRow ? await decryptTotpSecret(c.env, secretRow.mfa_secret) : null;
+    if (state === 'invalid' || !secret || typeof secretRow?.mfa_secret !== 'string') {
+      await audit(c.env.DB, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: 'auth.login_mfa_not_available',
+        entityType: 'user',
+        entityId: user.id,
+        metadata: {
+          reason:
+            state === 'invalid'
+              ? 'invalid_state'
+              : !isMfaEncryptionConfigured(c.env)
+                ? 'encryption_unavailable'
+                : 'missing_or_unreadable_secret',
+        },
+        ip,
+      });
+      return jsonError(
+        c,
+        forbidden(
+          'Esta cuenta tiene la verificación en dos pasos (MFA) activada, pero no se pudo verificar en este momento. Contacta al administrador.',
+          'mfa_not_available',
+        ),
+      );
+    }
+    if (hasOneShotCode) {
+      const retryAfter = oneShotCode ? await mfaLoginRetryAfter(c, user.id, ip) : 0;
+      if (retryAfter > 0) {
+        c.header('Retry-After', String(retryAfter));
+        return jsonError(c, tooManyRequests());
+      }
+      if (!oneShotCode || !(await verifyTotp(secret, oneShotCode)) || !(await consumeTotpLoginCode(c, user.id, oneShotCode))) {
+        await audit(c.env.DB, {
+          tenantId: user.tenantId,
+          userId: user.id,
+          action: 'auth.login_mfa_failed',
+          entityType: 'user',
+          entityId: user.id,
+          ip,
+        });
+        return mfaInvalid(c);
+      }
+      return finishLogin(c, {
+        user, row: row as UserRow, password: input.password, ip, rateKey, secondFactor: true,
+      });
+    }
+    // Paso 2: challenge firmado efímero, sin sesión ni cookie todavía.
+    const challenge = await createMfaChallenge(c.env, {
+      userId: user.id,
+      passwordHash: String(row?.password_hash ?? ''),
+      mfaSecretCiphertext: secretRow.mfa_secret,
+    });
+    await audit(c.env.DB, {
+      tenantId: user.tenantId,
+      userId: user.id,
+      action: 'auth.login_mfa_challenge',
+      entityType: 'user',
+      entityId: user.id,
+      ip,
+    });
+    return c.json({
+      mfaRequired: true,
+      challenge,
+      expiresInSeconds: MFA_CHALLENGE_TTL_SECONDS,
+    });
+  }
+
+  return finishLogin(c, {
+    user, row: row as UserRow, password: input.password, ip, rateKey, secondFactor: false,
+  });
+});
+
+/**
+ * Login paso 2: challenge firmado (emitido tras la contraseña) + código
+ * TOTP. El challenge se liga a la huella del password_hash y del
+ * ciphertext MFA vigentes: cambiar contraseña o desactivar/reenrolar
+ * MFA lo invalida. Al acertar se consume challenge y código (anti-replay).
+ */
+authRouter.post('/login/mfa', async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const mediaType = (c.req.header('content-type') ?? '').split(';')[0].trim().toLowerCase();
+  if (!/^application\/([a-z0-9!#$&^_.+-]+\+)?json$/.test(mediaType)) {
+    return jsonError(c, badRequest('Código de verificación obligatorio'));
+  }
+  const body = await readJsonBody(c.req.raw);
+  const record =
+    body && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : null;
+  const challenge = typeof record?.challenge === 'string' ? record.challenge : null;
+  const code = normalizeTotpCode(record?.code ?? record?.mfaCode);
+  const payload = challenge ? await verifyMfaChallenge(c.env, challenge) : null;
+  if (!challenge || !payload) {
+    return jsonError(
+      c,
+      new ApiError(
+        401,
+        'La verificación venció o no es válida. Inicia sesión de nuevo.',
+        'mfa_challenge_invalid',
+      ),
+    );
+  }
+  const ip = clientIp(c.req.raw);
+  const retryAfter = await mfaLoginRetryAfter(c, payload.sub, ip);
+  if (retryAfter > 0) {
+    c.header('Retry-After', String(retryAfter));
+    return jsonError(c, tooManyRequests());
+  }
+  const row = await c.env.DB.prepare(
+    `SELECT id, tenant_id, email, password_hash, role, is_active, mfa_enabled, mfa_secret
+       FROM users WHERE id = ?`,
+  )
+    .bind(payload.sub)
+    .first<UserRow>();
+  const user = row && !isInactive(row) ? userRowToAuthUser(row) : null;
+  const secret =
+    row && mfaState(row) === 'on' ? await decryptTotpSecret(c.env, row.mfa_secret) : null;
+  const boundToCurrentState =
+    row !== null &&
+    typeof row.password_hash === 'string' &&
+    typeof row.mfa_secret === 'string' &&
+    (await mfaFingerprint(row.password_hash)) === payload.ph &&
+    (await mfaFingerprint(row.mfa_secret)) === payload.mh;
+  if (
+    !user ||
+    !secret ||
+    !boundToCurrentState ||
+    isDemoAccessBlocked(c.env, user.email)
+  ) {
+    await audit(c.env.DB, {
+      tenantId: user?.tenantId ?? null,
+      userId: payload.sub,
+      action: 'auth.login_mfa_failed',
+      entityType: 'user',
+      entityId: payload.sub,
+      metadata: { reason: 'challenge_state_changed' },
+      ip,
+    });
+    return jsonError(
+      c,
+      new ApiError(
+        401,
+        'La verificación venció o no es válida. Inicia sesión de nuevo.',
+        'mfa_challenge_invalid',
+      ),
+    );
+  }
+  if (
+    !code ||
+    !(await verifyTotp(secret, code)) ||
+    !(await consumeMfaChallenge(c, challenge)) ||
+    !(await consumeTotpLoginCode(c, user.id, code))
+  ) {
+    await audit(c.env.DB, {
+      tenantId: user.tenantId,
+      userId: user.id,
+      action: 'auth.login_mfa_failed',
+      entityType: 'user',
+      entityId: user.id,
+      ip,
+    });
+    return mfaInvalid(c);
+  }
+  return finishLogin(c, {
+    user,
+    row: row as UserRow,
+    password: null,
+    ip,
+    rateKey: `login:${ip}:${user.email.toLowerCase()}`,
+    secondFactor: true,
+  });
 });
 
 authRouter.post('/logout', async (c) => {
@@ -375,18 +646,22 @@ authRouter.post('/logout', async (c) => {
 authRouter.get('/me', requireAuth, async (c) => {
   c.header('Cache-Control', 'no-store');
   const user = c.get('user');
-  // Estado MFA honesto para «Mi cuenta»: available=false siempre hasta
-  // que exista el flujo completo (ver cabecera); enabled refleja la
-  // fila real (si estuviera activo, requireAuth ya habría revocado la
-  // sesión fail-closed, así que en la práctica llega false).
-  const row = await c.env.DB.prepare('SELECT mfa_enabled FROM users WHERE id = ?')
+  // Reporte MFA honesto para «Mi cuenta»: capacidad, estado propio y
+  // política (required=false: opcional, nadie bloqueado por despliegue).
+  const row = await c.env.DB.prepare(
+    'SELECT mfa_enabled, mfa_secret IS NOT NULL AS mfa_secret_present FROM users WHERE id = ?',
+  )
     .bind(user.id)
     .first<UserRow>();
+  const report = mfaReport(c.env, row);
   return c.json({
     user,
     security: {
-      mfaEnabled: isMfaEnabled(row),
-      mfaAvailable: false,
+      mfaEnabled: report.enabled,
+      mfaAvailable: report.available,
+      mfaRequired: report.required,
+      mfaEnrollmentEnabled: report.enrollmentEnabled,
+      mfaPendingEnrollment: report.pendingEnrollment,
       idleTimeoutSeconds: SESSION_IDLE_SECONDS,
       sessionTtlSeconds: SESSION_TTL_SECONDS,
     },
@@ -470,23 +745,15 @@ authRouter.post('/change-password', requireAuth, async (c) => {
     c.header('Retry-After', String(rate.retryAfterSeconds));
     return jsonError(c, tooManyRequests());
   }
-  const row = await c.env.DB.prepare(
-    'SELECT password_hash, mfa_enabled FROM users WHERE id = ?',
-  )
+  const row = await c.env.DB.prepare('SELECT password_hash FROM users WHERE id = ?')
     .bind(user.id)
     .first<UserRow>();
   if (!row || typeof row.password_hash !== 'string') {
     return jsonError(c, unauthorized());
   }
-  if (isMfaEnabled(row)) {
-    return jsonError(
-      c,
-      forbidden(
-        'Esta cuenta tiene la verificación en dos pasos (MFA) activada, pero MFA aún no está disponible en la plataforma. Contacta al administrador.',
-        'mfa_not_available',
-      ),
-    );
-  }
+  // Con MFA activado también se puede cambiar la contraseña: la sesión
+  // ya pasó el paso 2 (o rotó al enrolar) y aquí se exige la actual;
+  // al cambiarla se revocan las demás sesiones como siempre.
   const currentOk = await verifyPassword(currentPassword, row.password_hash);
   if (!currentOk) {
     await audit(c.env.DB, {
@@ -566,13 +833,391 @@ authRouter.post('/change-password', requireAuth, async (c) => {
   return c.json({ ok: true, otherSessionsRevoked });
 });
 
-/** Sesiones propias vivas + estado MFA honesto (sin simular MFA). */
+
+// ---------- MFA TOTP propio (opcional por cuenta) ----------
+
+const MFA_ACTION_LIMIT = 5;
+const MFA_ACTION_WINDOW_SECONDS = 15 * 60;
+
+type MfaActionRecord = Record<string, unknown>;
+
+/** Cuerpo JSON de una acción MFA; null si no es JSON válido. */
+async function readMfaActionBody(c: Context<AppEnv>): Promise<MfaActionRecord | null> {
+  if (!hasJsonContentType(c)) return null;
+  const body = await readJsonBody(c.req.raw);
+  return body && typeof body === 'object' && !Array.isArray(body)
+    ? (body as MfaActionRecord)
+    : null;
+}
+
+/** Contraseña de confirmación (password o currentPassword), acotada. */
+function mfaActionPassword(record: MfaActionRecord | null): string | null {
+  const value = record?.currentPassword ?? record?.password;
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_PASSWORD_LENGTH
+    ? value
+    : null;
+}
+
+async function mfaActionRateLimited(
+  c: Context<AppEnv>,
+  action: string,
+): Promise<boolean> {
+  const rate = await checkRateLimit(
+    c.env.DB,
+    `mfa-${action}:${c.get('user').id}:${clientIp(c.req.raw)}`,
+    MFA_ACTION_LIMIT,
+    MFA_ACTION_WINDOW_SECONDS,
+  );
+  if (!rate.allowed) c.header('Retry-After', String(rate.retryAfterSeconds));
+  return !rate.allowed;
+}
+
+async function loadOwnMfaRow(c: Context<AppEnv>): Promise<UserRow | null> {
+  return c.env.DB.prepare(
+    'SELECT password_hash, mfa_enabled, mfa_secret FROM users WHERE id = ?',
+  )
+    .bind(c.get('user').id)
+    .first<UserRow>();
+}
+
+async function auditMfaFailure(
+  c: Context<AppEnv>,
+  reason: 'password' | 'code' | 'state',
+): Promise<void> {
+  const user = c.get('user');
+  await audit(c.env.DB, {
+    tenantId: user.tenantId,
+    userId: user.id,
+    action: 'auth.mfa_action_failed',
+    entityType: 'user',
+    entityId: user.id,
+    metadata: { reason },
+    ip: clientIp(c.req.raw),
+  });
+}
+
+/**
+ * Tras activar/desactivar MFA: sesión nueva para este navegador y
+ * revocación de TODAS las demás. Lanza si no se confirma; el caller
+ * responde 500 honesto (el cambio MFA ya quedó aplicado).
+ */
+async function rotateSessionsAfterMfaChange(c: Context<AppEnv>): Promise<number> {
+  const user = c.get('user');
+  const priorToken = readSessionCookie(c);
+  const session = await createSession(c.env.DB, user.id);
+  const revoked = await revokeOtherUserSessions(c.env.DB, user.id, session.token);
+  setSessionCookie(c, session.token);
+  return Math.max(0, revoked - (priorToken ? 1 : 0));
+}
+
+function demoMfaBlocked(c: Context<AppEnv>): Response | null {
+  if (!isDemoAccountEmail(c.get('user').email)) return null;
+  return jsonError(
+    c,
+    forbidden(
+      'Las cuentas demo usan credenciales compartidas del seed y no enrolan MFA desde el panel.',
+      'demo_mfa_readonly',
+    ),
+  );
+}
+
+/** Estado MFA propio (mismo reporte que /me y /sessions). */
+authRouter.get('/mfa', requireAuth, async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const row = await c.env.DB.prepare(
+    'SELECT mfa_enabled, mfa_secret IS NOT NULL AS mfa_secret_present FROM users WHERE id = ?',
+  )
+    .bind(c.get('user').id)
+    .first<UserRow>();
+  return c.json({ mfa: mfaReport(c.env, row) });
+});
+
+/**
+ * Inicio de enrolamiento: exige contraseña actual, genera secreto nuevo
+ * y lo guarda CIFRADO como pendiente (mfa_enabled sigue 0: todavía no
+ * pide código al entrar). El secreto en claro se devuelve UNA vez para
+ * cargarlo en la app autenticadora; reintentar setup genera otro y el
+ * anterior deja de servir.
+ */
+authRouter.post('/mfa/setup', requireAuth, async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const demo = demoMfaBlocked(c);
+  if (demo) return demo;
+  if (!isMfaEnrollmentEnabled(c.env)) {
+    return jsonError(
+      c,
+      forbidden('El enrolamiento MFA está desactivado por administración.', 'mfa_enrollment_disabled'),
+    );
+  }
+  if (!isMfaEncryptionConfigured(c.env)) {
+    return jsonError(
+      c,
+      new ApiError(
+        503,
+        'MFA no está configurado en el servidor (falta la clave de cifrado). Contacta al administrador.',
+        'mfa_not_configured',
+      ),
+    );
+  }
+  const password = mfaActionPassword(await readMfaActionBody(c));
+  if (!password) return jsonError(c, badRequest('Contraseña obligatoria'));
+  if (await mfaActionRateLimited(c, 'setup')) return jsonError(c, tooManyRequests());
+  const user = c.get('user');
+  const row = await loadOwnMfaRow(c);
+  if (!row || typeof row.password_hash !== 'string') return jsonError(c, unauthorized());
+  const state = mfaState(row);
+  if (state === 'on') {
+    return jsonError(
+      c,
+      new ApiError(409, 'Tu cuenta ya tiene MFA activado. Desactívalo antes de enrolar otro autenticador.', 'mfa_already_enabled'),
+    );
+  }
+  if (state === 'invalid') {
+    await auditMfaFailure(c, 'state');
+    return jsonError(
+      c,
+      forbidden('El estado MFA de tu cuenta no es válido. Contacta al administrador.', 'mfa_not_available'),
+    );
+  }
+  if (!(await verifyPassword(password, row.password_hash))) {
+    await auditMfaFailure(c, 'password');
+    return jsonError(
+      c,
+      new ApiError(401, 'La contraseña actual no es correcta.', 'current_password_invalid'),
+    );
+  }
+  const secret = generateTotpSecret();
+  const encrypted = await encryptTotpSecret(c.env, secret);
+  const previousSecret = typeof row.mfa_secret === 'string' ? row.mfa_secret : null;
+  // CAS sobre hash y secreto previo: un cambio concurrente no se pisa.
+  const updated = await c.env.DB.prepare(
+    `UPDATE users SET mfa_secret = ?, mfa_enabled = 0, updated_at = ?
+      WHERE id = ? AND password_hash = ? AND mfa_secret IS ?`,
+  )
+    .bind(encrypted, nowIso(), user.id, row.password_hash, previousSecret)
+    .run();
+  if ((updated.meta?.changes ?? 0) === 0) {
+    return jsonError(
+      c,
+      new ApiError(409, 'Tu cuenta cambió en otra sesión mientras hacías esto. Vuelve a intentarlo.', 'mfa_changed_concurrently'),
+    );
+  }
+  await audit(c.env.DB, {
+    tenantId: user.tenantId,
+    userId: user.id,
+    action: 'auth.mfa_setup_started',
+    entityType: 'user',
+    entityId: user.id,
+    ip: clientIp(c.req.raw),
+  });
+  return c.json({
+    ok: true,
+    enabled: false,
+    pendingEnrollment: true,
+    secret,
+    otpauthUri: totpUri(secret, user.email, 'Recepción Médica'),
+    issuer: 'Recepción Médica',
+    account: user.email,
+    digits: 6,
+    periodSeconds: 30,
+  });
+});
+
+/**
+ * Confirmación de enrolamiento: contraseña + código del autenticador.
+ * Recién aquí mfa_enabled pasa a 1; se rota la sesión actual y se
+ * revocan todas las demás (nadie sigue dentro solo con la sesión vieja).
+ */
+authRouter.post('/mfa/confirm', requireAuth, async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const demo = demoMfaBlocked(c);
+  if (demo) return demo;
+  if (!isMfaEnrollmentEnabled(c.env)) {
+    return jsonError(
+      c,
+      forbidden('El enrolamiento MFA está desactivado por administración.', 'mfa_enrollment_disabled'),
+    );
+  }
+  const record = await readMfaActionBody(c);
+  const password = mfaActionPassword(record);
+  const code = normalizeTotpCode(record?.code ?? record?.mfaCode);
+  if (!password || !code) {
+    return jsonError(c, badRequest('Contraseña y código de 6 dígitos son obligatorios'));
+  }
+  if (await mfaActionRateLimited(c, 'confirm')) return jsonError(c, tooManyRequests());
+  const user = c.get('user');
+  const row = await loadOwnMfaRow(c);
+  if (!row || typeof row.password_hash !== 'string') return jsonError(c, unauthorized());
+  if (mfaState(row) !== 'off' || typeof row.mfa_secret !== 'string' || !row.mfa_secret) {
+    await auditMfaFailure(c, 'state');
+    return jsonError(
+      c,
+      new ApiError(409, 'No hay un enrolamiento MFA pendiente de confirmar. Inicia el enrolamiento de nuevo.', 'mfa_enrollment_not_pending'),
+    );
+  }
+  if (!(await verifyPassword(password, row.password_hash))) {
+    await auditMfaFailure(c, 'password');
+    return jsonError(
+      c,
+      new ApiError(401, 'La contraseña actual no es correcta.', 'current_password_invalid'),
+    );
+  }
+  const secret = await decryptTotpSecret(c.env, row.mfa_secret);
+  if (!secret || !(await verifyTotp(secret, code))) {
+    await auditMfaFailure(c, 'code');
+    return mfaInvalid(c);
+  }
+  const updated = await c.env.DB.prepare(
+    `UPDATE users SET mfa_enabled = 1, updated_at = ?
+      WHERE id = ? AND password_hash = ? AND mfa_secret = ?`,
+  )
+    .bind(nowIso(), user.id, row.password_hash, row.mfa_secret)
+    .run();
+  if ((updated.meta?.changes ?? 0) === 0) {
+    return jsonError(
+      c,
+      new ApiError(409, 'Tu cuenta cambió en otra sesión mientras hacías esto. Vuelve a intentarlo.', 'mfa_changed_concurrently'),
+    );
+  }
+  let otherSessionsRevoked = 0;
+  try {
+    otherSessionsRevoked = await rotateSessionsAfterMfaChange(c);
+  } catch (err) {
+    console.error('[auth] activar MFA: rotar/revocar sesiones falló:', safeErrorName(err));
+    await audit(c.env.DB, {
+      tenantId: user.tenantId,
+      userId: user.id,
+      action: 'auth.mfa_enabled',
+      entityType: 'user',
+      entityId: user.id,
+      metadata: { revoked: 0, complete: false },
+      ip: clientIp(c.req.raw),
+    });
+    return jsonError(
+      c,
+      new ApiError(
+        500,
+        'MFA sí quedó activado, pero no se pudieron revocar las demás sesiones. Ciérralas desde Mi cuenta.',
+        'mfa_sessions_not_revoked',
+      ),
+    );
+  }
+  await audit(c.env.DB, {
+    tenantId: user.tenantId,
+    userId: user.id,
+    action: 'auth.mfa_enabled',
+    entityType: 'user',
+    entityId: user.id,
+    metadata: { revoked: otherSessionsRevoked },
+    ip: clientIp(c.req.raw),
+  });
+  return c.json({ ok: true, enabled: true, otherSessionsRevoked });
+});
+
+/**
+ * Desactivación: contraseña + código vigente. Borra el secreto, rota la
+ * sesión actual y revoca todas las demás. Siempre disponible aunque el
+ * enrolamiento esté apagado por flag (salir de MFA no se bloquea).
+ */
+authRouter.post('/mfa/disable', requireAuth, async (c) => {
+  c.header('Cache-Control', 'no-store');
+  const demo = demoMfaBlocked(c);
+  if (demo) return demo;
+  const record = await readMfaActionBody(c);
+  const password = mfaActionPassword(record);
+  const code = normalizeTotpCode(record?.code ?? record?.mfaCode);
+  if (!password || !code) {
+    return jsonError(c, badRequest('Contraseña y código de 6 dígitos son obligatorios'));
+  }
+  if (await mfaActionRateLimited(c, 'disable')) return jsonError(c, tooManyRequests());
+  const user = c.get('user');
+  const row = await loadOwnMfaRow(c);
+  if (!row || typeof row.password_hash !== 'string') return jsonError(c, unauthorized());
+  if (mfaState(row) !== 'on' || typeof row.mfa_secret !== 'string' || !row.mfa_secret) {
+    await auditMfaFailure(c, 'state');
+    return jsonError(
+      c,
+      new ApiError(409, 'Tu cuenta no tiene MFA activado.', 'mfa_not_enabled'),
+    );
+  }
+  if (!(await verifyPassword(password, row.password_hash))) {
+    await auditMfaFailure(c, 'password');
+    return jsonError(
+      c,
+      new ApiError(401, 'La contraseña actual no es correcta.', 'current_password_invalid'),
+    );
+  }
+  const secret = await decryptTotpSecret(c.env, row.mfa_secret);
+  if (!secret) {
+    await auditMfaFailure(c, 'state');
+    return jsonError(
+      c,
+      forbidden(
+        'No se pudo verificar MFA en este momento. Contacta al administrador.',
+        'mfa_not_available',
+      ),
+    );
+  }
+  if (!(await verifyTotp(secret, code))) {
+    await auditMfaFailure(c, 'code');
+    return mfaInvalid(c);
+  }
+  const updated = await c.env.DB.prepare(
+    `UPDATE users SET mfa_secret = NULL, mfa_enabled = 0, updated_at = ?
+      WHERE id = ? AND password_hash = ? AND mfa_secret = ?`,
+  )
+    .bind(nowIso(), user.id, row.password_hash, row.mfa_secret)
+    .run();
+  if ((updated.meta?.changes ?? 0) === 0) {
+    return jsonError(
+      c,
+      new ApiError(409, 'Tu cuenta cambió en otra sesión mientras hacías esto. Vuelve a intentarlo.', 'mfa_changed_concurrently'),
+    );
+  }
+  let otherSessionsRevoked = 0;
+  try {
+    otherSessionsRevoked = await rotateSessionsAfterMfaChange(c);
+  } catch (err) {
+    console.error('[auth] desactivar MFA: rotar/revocar sesiones falló:', safeErrorName(err));
+    await audit(c.env.DB, {
+      tenantId: user.tenantId,
+      userId: user.id,
+      action: 'auth.mfa_disabled',
+      entityType: 'user',
+      entityId: user.id,
+      metadata: { revoked: 0, complete: false },
+      ip: clientIp(c.req.raw),
+    });
+    return jsonError(
+      c,
+      new ApiError(
+        500,
+        'MFA sí quedó desactivado, pero no se pudieron revocar las demás sesiones. Ciérralas desde Mi cuenta.',
+        'mfa_sessions_not_revoked',
+      ),
+    );
+  }
+  await audit(c.env.DB, {
+    tenantId: user.tenantId,
+    userId: user.id,
+    action: 'auth.mfa_disabled',
+    entityType: 'user',
+    entityId: user.id,
+    metadata: { revoked: otherSessionsRevoked },
+    ip: clientIp(c.req.raw),
+  });
+  return c.json({ ok: true, enabled: false, otherSessionsRevoked });
+});
+
+/** Sesiones propias vivas + reporte MFA (capacidad/estado/política). */
 authRouter.get('/sessions', requireAuth, async (c) => {
   c.header('Cache-Control', 'no-store');
   const user = c.get('user');
   const [sessions, row] = await Promise.all([
     listUserSessions(c.env.DB, user.id, readSessionCookie(c)),
-    c.env.DB.prepare('SELECT mfa_enabled FROM users WHERE id = ?')
+    c.env.DB.prepare(
+      'SELECT mfa_enabled, mfa_secret IS NOT NULL AS mfa_secret_present FROM users WHERE id = ?',
+    )
       .bind(user.id)
       .first<UserRow>(),
   ]);
@@ -580,7 +1225,7 @@ authRouter.get('/sessions', requireAuth, async (c) => {
     sessions,
     idleTimeoutSeconds: SESSION_IDLE_SECONDS,
     sessionTtlSeconds: SESSION_TTL_SECONDS,
-    mfa: { enabled: isMfaEnabled(row), available: false },
+    mfa: mfaReport(c.env, row),
   });
 });
 
