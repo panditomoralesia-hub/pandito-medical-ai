@@ -107,6 +107,8 @@ import { adminRouter } from './routes/admin';
 import { webhooksRouter } from './routes/webhooks';
 import { googleRouter } from './routes/google';
 import { legalRouter } from './routes/legal';
+import { resultsAdminRouter } from './routes/results';
+import { resultsAccess, resultsDownload, resultsPage } from './routes/results';
 import { brandRouter } from './routes/brand';
 import { isLegalPath } from './routes/legal';
 import { processNotificationJobs } from './integrations/cron';
@@ -419,6 +421,7 @@ app.use('*', async (c, next) => {
     return hostGateRedirect(c, appAdminUrl(url));
   }
 
+  if (host.kind === 'app' && isGatePath(path, '/resultados')) return next();
   if (host.kind === 'app') {
     // Raíz de app. (y su /index.html): nunca la landing pública/demo,
     // siempre el panel real. El resto de rutas públicas no existe aquí.
@@ -671,7 +674,11 @@ app.use('/api/admin/*',requireSameOrigin);
 app.route('/api/public',publicRouter);
 app.route('/api/auth',authRouter);
 app.route('/api/admin/google',googleRouter);
+app.route('/api/admin/results',resultsAdminRouter);
 app.route('/api/admin',adminRouter);
+app.post('/api/results/access', resultsAccess);
+app.post('/api/results/download', resultsDownload);
+app.get('/resultados', resultsPage);
 app.route('/api/webhooks',webhooksRouter);
 app.all('/api/*', (c) => c.json({ error: 'Ruta no encontrada', code: 'not_found' }, 404));
 app.route('/', brandRouter);

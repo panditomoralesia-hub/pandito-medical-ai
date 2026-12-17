@@ -81,7 +81,7 @@ function columnNames(body: string): Set<string> {
 }
 const compact = (s: string) => s.replace(/\s+/g, ' ');
 
-const schemaSql = `${readMig('0001_init.sql')}\n${readMig('0002_fixes.sql')}`;
+const schemaSql = `${readMig('0001_init.sql')}\n${readMig('0002_fixes.sql')}\n${readMig('0003_zernio_provider_identities.sql')}`;
 const seedSql = readMig('seed-demo.sql');
 const sql = `${schemaSql}\n${seedSql}`;
 const tbl = tables(schemaSql);
@@ -92,7 +92,8 @@ const EXPECTED_TABLES = [
   'blocked_slots', 'business_hours', 'clinics', 'consents', 'conversations',
   'doctors', 'external_busy_slots', 'google_calendar_connections', 'integrations',
   'knowledge_base', 'messages', 'notification_jobs', 'notification_logs',
-  'notification_templates', 'patients', 'payments', 'rate_limits', 'roles',
+  'notification_templates', 'patients', 'payments', 'provider_identities',
+  'rate_limits', 'roles',
   'services', 'sessions', 'settings', 'subscriptions', 'tenants', 'users',
   'waitlist', 'webhook_events',
 ];
@@ -114,37 +115,41 @@ const HANDLE_DESCARTADO = 'gineco' + 'integraldelamujer';
 const PAGE_ID_CORRECTO = '1121622451045438';
 
 describe('QA esquema D1 (cierre)', () => {
-  it('migraciones exactas: 0001_init + 0002_fixes + seed-demo', () => {
-    expect(sqlFiles()).toEqual(['0001_init.sql', '0002_fixes.sql', 'seed-demo.sql']);
+  it('migraciones exactas: 0001-0005 + seed-demo', () => {
+    expect(sqlFiles()).toEqual([
+      '0001_init.sql', '0002_fixes.sql',
+      '0003_zernio_provider_identities.sql', '0004_user_invitations.sql',
+      '0005_lab_results.sql', 'seed-demo.sql',
+    ]);
   });
 
-  it('exactamente 30 tablas, las del contrato', () => {
+  it('exactamente 31 tablas, las del contrato', () => {
     expect([...tbl.keys()].sort()).toEqual(EXPECTED_TABLES);
-    expect(tbl.size).toBe(30);
+    expect(tbl.size).toBe(31);
   });
 
-  it('69 FKs y todas apuntan a tabla/columna existente', () => {
+  it('71 FKs y todas apuntan a tabla/columna existente', () => {
     const refs = [...schemaSql.matchAll(/\bREFERENCES\s+([a-z_]+)\(([a-z_]+)\)/g)]
       .map((m) => ({ table: m[1], column: m[2] }));
-    expect(refs.length, 'Conteo exacto de FK (REFERENCES) en 0001+0002').toBe(69);
+    expect(refs.length, 'Conteo exacto de FK (REFERENCES) en 0001+0002+0003').toBe(71);
     const broken = refs.filter(
       (r) => !tbl.has(r.table) || !columnNames(tbl.get(r.table)!).has(r.column),
     );
     expect(broken, `FK rotas: ${JSON.stringify(broken)}`).toEqual([]);
   });
 
-  it('tenant_id en las 27 tablas tenant-scoped, FK a tenants(id); 23 NOT NULL y 4 nullable', () => {
+  it('tenant_id en las 28 tablas tenant-scoped, FK a tenants(id); 24 NOT NULL y 4 nullable', () => {
     const withTenant = EXPECTED_TABLES.filter((t) => /\btenant_id\b/.test(tbl.get(t) ?? ''));
     expect(withTenant).toEqual(EXPECTED_TABLES.filter((t) => !NO_TENANT.includes(t)));
-    expect(withTenant.length).toBe(27);
+    expect(withTenant.length).toBe(28);
     const tenantFks = schemaSql.match(
       /^\s*tenant_id\s+TEXT(?:\s+NOT NULL)?\s+REFERENCES tenants\(id\)/gm,
     ) ?? [];
-    expect(tenantFks.length, 'Cada tenant_id debe ser FK a tenants(id)').toBe(27);
+    expect(tenantFks.length, 'Cada tenant_id debe ser FK a tenants(id)').toBe(28);
     const notNull = schemaSql.match(
       /^\s*tenant_id\s+TEXT NOT NULL REFERENCES tenants\(id\)/gm,
     ) ?? [];
-    expect(notNull.length).toBe(23);
+    expect(notNull.length).toBe(24);
     const nullable = withTenant.filter((t) => {
       const m = (tbl.get(t) ?? '').match(/^\s*tenant_id\s+TEXT\s+(NOT NULL\s+)?REFERENCES/m);
       return m !== null && !m[1];
@@ -376,7 +381,7 @@ describe('QA esquema D1 (cierre)', () => {
     expect(fixes.includes('idx_payments_tenant_direction_paid')).toBe(true);
   });
 
-  it('exactamente 40 índices explícitos (34 idx + 6 uq) con nombres del contrato', () => {
+  it('exactamente 41 índices explícitos (35 idx + 6 uq) con nombres del contrato', () => {
     const names = [...schemaSql.matchAll(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS ([a-z0-9_]+)/g)]
       .map((m) => m[1]).sort();
     expect(names).toEqual([
@@ -391,7 +396,8 @@ describe('QA esquema D1 (cierre)', () => {
       'idx_notification_jobs_due', 'idx_notification_jobs_tenant',
       'idx_notification_logs_tenant', 'idx_patients_tenant',
       'idx_payments_appointment', 'idx_payments_tenant',
-      'idx_payments_tenant_direction_paid', 'idx_rate_limits_expires',
+      'idx_payments_tenant_direction_paid', 'idx_provider_identities_tenant',
+      'idx_rate_limits_expires',
       'idx_services_tenant', 'idx_sessions_user', 'idx_status_history_appointment',
       'idx_subscriptions_tenant', 'idx_users_tenant', 'idx_waitlist_tenant',
       'idx_webhook_events_status', 'uq_business_hours_block',

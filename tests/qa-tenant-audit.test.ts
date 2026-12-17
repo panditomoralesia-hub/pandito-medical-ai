@@ -549,11 +549,14 @@ describe('QA tenant-audit: clasificación de autorización de cada ruta', () => 
       .sort();
     expect(auth).toEqual([
       'DELETE /sessions/:id requireAuth',
+      'GET /invite propio',
       'GET /me requireAuth',
       'GET /sessions requireAuth',
       'GET /setup-admin propio',
       'GET /tenants requireAuth',
       'POST /change-password requireAuth',
+      'POST /invitations propio',
+      'POST /invite/accept propio',
       'POST /login propio',
       'POST /logout propio',
       'POST /sessions/revoke-others requireAuth',

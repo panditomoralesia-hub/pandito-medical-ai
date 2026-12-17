@@ -2,7 +2,7 @@
 // Login, sidebar responsive, tema claro/oscuro persistente y vistas por rol.
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import {
-  CalendarDays, Clock, Globe, HeartPulse, KeyRound, LayoutDashboard, LogOut, Menu, MessagesSquare,
+  CalendarDays, Clock, FlaskConical, Globe, HeartPulse, KeyRound, LayoutDashboard, LogOut, Menu, MessagesSquare,
   Moon, RefreshCw, ShieldCheck, Stethoscope, Sun, Users, Wallet, WifiOff, X, Bot,
 } from 'lucide-react';
 import { Alert, Badge, Button, Input, Label, Spinner } from '../components';
@@ -24,8 +24,8 @@ import type { Toast } from './ui';
 // sessionStorage no se recarga nada y el ViewErrorBoundary lo dice tal
 // cual; recargaVistaYaIntentada solo vale true si la marca prueba que
 // la recarga automática ya ocurrió en esta sesión.
-type View = 'dashboard' | 'agenda' | 'pacientes' | 'servicios' | 'horarios' | 'finanzas' | 'pagina' | 'conversaciones' | 'sistema' | 'cuenta';
-const VIEW_IDS: View[] = ['dashboard', 'agenda', 'pacientes', 'conversaciones', 'servicios', 'horarios', 'finanzas', 'pagina', 'sistema', 'cuenta'];
+type View = 'dashboard' | 'agenda' | 'pacientes' | 'resultados' | 'servicios' | 'horarios' | 'finanzas' | 'pagina' | 'conversaciones' | 'sistema' | 'cuenta';
+const VIEW_IDS: View[] = ['dashboard', 'agenda', 'pacientes', 'resultados', 'conversaciones', 'servicios', 'horarios', 'finanzas', 'pagina', 'sistema', 'cuenta'];
 const CLAVE_RECARGA_VISTA = 'pandito-admin-view-chunk-reload';
 let recargaVistaYaIntentada = false;
 function lazyView<P>(id: View, load: () => Promise<{ default: ComponentType<P> }>) {
@@ -71,6 +71,7 @@ function lazyView<P>(id: View, load: () => Promise<{ default: ComponentType<P> }
 const Dashboard = lazyView('dashboard', () => import('./views/Dashboard'));
 const Agenda = lazyView('agenda', () => import('./views/Agenda'));
 const Patients = lazyView('pacientes', () => import('./views/Patients'));
+const Results = lazyView('resultados', () => import('./views/Results'));
 const Services = lazyView('servicios', () => import('./views/Services'));
 const Hours = lazyView('horarios', () => import('./views/Hours'));
 const Finance = lazyView('finanzas', () => import('./views/Finance'));
@@ -79,10 +80,13 @@ const Conversations = lazyView('conversaciones', () => import('./views/Conversat
 const System = lazyView('sistema', () => import('./views/System'));
 import './admin.css';
 
-const NAV: { id: View; label: string; icon: typeof LayoutDashboard; adminOnly?: boolean }[] = [
+// adminOnly: solo clinic_admin/superadmin. sinRecepcion: doctor,
+// clinic_admin y superadmin (resultados clínicos; recepción no los ve).
+const NAV: { id: View; label: string; icon: typeof LayoutDashboard; adminOnly?: boolean; sinRecepcion?: boolean }[] = [
   { id: 'dashboard', label: 'Resumen', icon: LayoutDashboard },
   { id: 'agenda', label: 'Agenda', icon: CalendarDays },
   { id: 'pacientes', label: 'Pacientes', icon: Users },
+  { id: 'resultados', label: 'Resultados', icon: FlaskConical, sinRecepcion: true },
   { id: 'conversaciones', label: 'Conversaciones', icon: MessagesSquare },
   { id: 'servicios', label: 'Servicios', icon: Stethoscope },
   { id: 'horarios', label: 'Horarios y bloqueos', icon: Clock },
@@ -640,11 +644,13 @@ export default function AdminApp() {
     if (!user) return;
     const admin = user.role === 'clinic_admin' || user.role === 'superadmin';
     const item = NAV.find((n) => n.id === view);
-    if (item?.adminOnly && !admin) {
+    if ((item?.adminOnly && !admin) || (item?.sinRecepcion && user.role === 'receptionist')) {
       limpiarSucio();
       setView('dashboard');
       history.replaceState(null, '', '#dashboard');
-      toast('Esa sección es solo para administración.', false);
+      toast(item?.adminOnly
+        ? 'Esa sección es solo para administración.'
+        : 'Esa sección no está disponible para recepción.', false);
     }
   }, [user, view, toast, limpiarSucio]);
 
@@ -760,9 +766,12 @@ export default function AdminApp() {
     // filtro del menú: una vista adminOnly sin rol admin no se abre
     // aunque un caller futuro la pida (el servidor además responde 403).
     const admin = user?.role === 'clinic_admin' || user?.role === 'superadmin';
-    if (NAV.find((n) => n.id === v)?.adminOnly && !admin) {
+    const destino = NAV.find((n) => n.id === v);
+    if ((destino?.adminOnly && !admin) || (destino?.sinRecepcion && user?.role === 'receptionist')) {
       setMenuOpen(false);
-      toast('Esa sección es solo para administración.', false);
+      toast(destino?.adminOnly
+        ? 'Esa sección es solo para administración.'
+        : 'Esa sección no está disponible para recepción.', false);
       return;
     }
     if (v === view) {
@@ -820,7 +829,7 @@ export default function AdminApp() {
   }
 
   const isAdmin = user.role === 'clinic_admin' || user.role === 'superadmin';
-  const nav = NAV.filter((n) => !n.adminOnly || isAdmin);
+  const nav = NAV.filter((n) => (!n.adminOnly || isAdmin) && (!n.sinRecepcion || user.role !== 'receptionist'));
   const activeView = nav.some((n) => n.id === view) ? view : 'dashboard';
   // Superadmin sin consultorio elegido (o con uno que no existe según la
   // lista real): NO se montan las vistas del tenant, que solo pedirían
@@ -1004,6 +1013,7 @@ export default function AdminApp() {
             {activeView === 'dashboard' && <Dashboard goAgenda={() => go('agenda', true)} />}
             {activeView === 'agenda' && <Agenda toast={toastVista} />}
             {activeView === 'pacientes' && <Patients toast={toastVista} />}
+            {activeView === 'resultados' && user.role !== 'receptionist' && <Results toast={toastVista} role={user.role} />}
             {activeView === 'conversaciones' && <Conversations toast={toastVista} />}
             {activeView === 'servicios' && <Services toast={toastVista} />}
             {activeView === 'horarios' && <Hours toast={toastVista} />}

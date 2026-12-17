@@ -92,6 +92,7 @@ const MOUNTS: Record<string, string> = {
   'admin.ts': '/api/admin',
   'google.ts': '/api/admin/google',
   'webhooks.ts': '/api/webhooks',
+  'results.ts': '/api/admin/results',
 };
 const normPath = (p: string) =>
   p.replace(/:[A-Za-z]+/g, ':p').replace(/\/+$/, '') || '/';
@@ -110,6 +111,7 @@ function backendRoutes(): Set<string> {
     '/api/public publicRouter',
     '/api/auth authRouter',
     '/api/admin/google googleRouter',
+    '/api/admin/results resultsAdminRouter',
     '/api/admin adminRouter',
     '/api/webhooks webhooksRouter',
     '/ brandRouter',
@@ -204,7 +206,7 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
     // health/ready). Mismo set que tests/qa-api-contract.test.ts.
     // Una ruta nueva o borrada debe actualizar este conteo a propósito,
     // no colarse con un umbral flojo.
-    expect(backend.size).toBe(76);
+    expect(backend.size).toBe(89);
     expect(front.length).toBeGreaterThan(40);
   });
 
@@ -228,6 +230,8 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
       'POST /api/webhooks/zapier/messenger',
       // Puente Pabbly sombra: lo llama el workflow, no la SPA.
       'POST /api/webhooks/pabbly/messenger',
+      // Puente Zernio sombra/piloto: lo llama Zernio, no la SPA.
+      'POST /api/webhooks/zernio/messenger',
       // Setup único del primer superadmin: página/formulario servidos por
       // el Worker, no fetch de la SPA; inerte sin secreto o con usuario real.
       'GET /api/auth/setup-admin',
@@ -244,6 +248,12 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
       // operador (docs/RETENCION-ARCO.md), sin UI en la SPA y
       // sin forma de activar la purga desde la petición.
       'GET /api/admin/retention/dry-run',
+      'POST /api/auth/invitations', // invitación por correo, sin UI SPA
+      'GET /api/auth/invite', // página servida por Worker
+      'POST /api/auth/invite/accept', // formulario página invitación
+      'POST /api/results/access', // página pública resultados (Worker)
+      'POST /api/results/download', // página pública resultados (Worker)
+      'GET /resultados', // página pública resultados (Worker)
     ]);
     // Una excepción que ya no existe en el worker es lista podrida:
     // taparía una ruta futura con el mismo nombre sin consumidor.
@@ -845,6 +855,7 @@ describe('QA cierre: DeepSeek/Resend/Google/correo/mark-read/teléfono/foto', ()
       'POST /messenger',
       'POST /pabbly/messenger',
       'POST /zapier/messenger',
+      'POST /zernio/messenger',
     ]);
     expect(seed()).toContain('"whatsapp": {"enabled": false, "automation": false');
   });

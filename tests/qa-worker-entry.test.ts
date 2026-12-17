@@ -850,6 +850,7 @@ describe('QA worker-entry: montaje único en worker/index.ts, sin WhatsApp ni se
       '/api/public publicRouter',
       '/api/auth authRouter',
       '/api/admin/google googleRouter',
+      '/api/admin/results resultsAdminRouter',
       '/api/admin adminRouter',
       '/api/webhooks webhooksRouter',
       '/ brandRouter',

@@ -119,6 +119,8 @@ import {
   type ProcessSummary,
 } from './notifications';
 import { processZapierMessengerQueue } from '../routes/webhooks';
+import { processIncompleteFollowups } from './incomplete-followup';
+import { processResultReminders } from '../routes/results';
 import { releaseExpiredAppointmentHolds } from '../booking/appointments';
 import {
   hasContradictoryDemoSignals,
@@ -430,6 +432,12 @@ export async function processNotificationJobs(
     .catch((err) =>
       console.error('[cron] cola Zapier falló:', safeErrorName(err)),
     );
+  await processIncompleteFollowups(env)
+    .then((f) => { if (f.sent || f.failed) console.log('[cron] seguimiento incompleto:', JSON.stringify(f)); })
+    .catch((err) => console.error('[cron] seguimiento incompleto falló:', safeErrorName(err)));
+  await processResultReminders(env)
+    .then((r) => { if (r.sent || r.failed) console.log('[cron] recordatorios resultados:', JSON.stringify(r)); })
+    .catch((err) => console.error('[cron] recordatorios resultados falló:', safeErrorName(err)));
   await syncAllGoogleBusySlots(env).catch((err) =>
     console.error('[cron] sync Google falló:', safeErrorName(err)),
   );

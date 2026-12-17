@@ -61,7 +61,7 @@ function workerRoutes(): string[] {
     // mencione la ruta no cuenta como ruta.
     for (const m of src.matchAll(/^\s*(\w+Router)\.(get|post|put|patch|delete)\(\s*'([^']+)'/gm)) {
       expect(m[1], `ruta declarada con otro router en ${fileOf.get(router)}.ts`).toBe(router);
-      routes.push(`${m[2].toUpperCase()} ${prefix === '/' ? m[3] : `${prefix}${m[3]}`}`);
+      routes.push(`${m[2].toUpperCase()} ${(prefix === '/' ? m[3] : `${prefix}${m[3]}`).replace(/\/+$/, '') || '/'}`);
     }
   }
   for (const m of index.matchAll(/^\s*app\.(get|post|put|patch|delete)\(\s*'([^']+)'/gm)) {
@@ -94,6 +94,9 @@ const EXPECTED_WORKER_ROUTES = [
   'POST /api/auth/sessions/revoke-others',
   'DELETE /api/auth/sessions/:id',
   'GET /api/auth/tenants',
+  'POST /api/auth/invitations',
+  'GET /api/auth/invite',
+  'POST /api/auth/invite/accept',
   // Setup único del primer superadmin (inerte sin secreto/usuario real)
   'GET /api/auth/setup-admin',
   'POST /api/auth/setup-admin',
@@ -145,6 +148,16 @@ const EXPECTED_WORKER_ROUTES = [
   'DELETE /api/admin/knowledge-base/:id',
   // Retención/ARCO: dry-run operativo de solo lectura, sin UI.
   'GET /api/admin/retention/dry-run',
+  // Portal resultados: subida/emparejar/aprobar/reenviar/revocar
+  'GET /api/admin/results',
+  'POST /api/admin/results',
+  'POST /api/admin/results/:id/match',
+  'POST /api/admin/results/:id/approve',
+  'POST /api/admin/results/:id/resend',
+  'POST /api/admin/results/:id/revoke',
+  'POST /api/results/access',
+  'POST /api/results/download',
+  'GET /resultados',
   // Google Calendar (espejo opcional)
   'GET /api/admin/google/status',
   'GET /api/admin/google/calendars',
@@ -158,6 +171,7 @@ const EXPECTED_WORKER_ROUTES = [
   'POST /api/webhooks/messenger',
   'POST /api/webhooks/zapier/messenger',
   'POST /api/webhooks/pabbly/messenger', // sombra Pabbly 2026-12-15
+  'POST /api/webhooks/zernio/messenger', // sombra/piloto Zernio 2026-12-16
   // Landing de marca recepcionmedica.com (solo host raíz/www)
   'GET /',
   'GET /index.html',
@@ -215,11 +229,11 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
     // ops, cuenta propia/picker, retención dry-run y cola humana 2026-12-15): 46 admin + 7 pública +
     // 7 google + 10 auth +
     // 4 webhooks (incl. sombra Pabbly 2026-12-15) + health/ready.
-    expect(EXPECTED_WORKER_ROUTES).toHaveLength(78);
+    expect(EXPECTED_WORKER_ROUTES).toHaveLength(91);
     const bucket = (route: string) => {
       const path = route.split(' ')[1];
       if (path === '/api/health' || path === '/api/ready') return 'health';
-      if (path === '/' || path === '/index.html') return 'brand';
+      if (path === '/' || path === '/index.html' || path === '/resultados') return 'brand';
       if (path.startsWith('/api/admin/google/')) return 'google';
       return path.split('/')[2];
     };
@@ -228,7 +242,7 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       return acc;
     }, {});
     expect(counts).toEqual({
-      admin: 46, public: 7, google: 7, auth: 10, webhooks: 4, health: 2, brand: 2,
+      admin: 52, public: 7, google: 7, auth: 13, webhooks: 5, health: 2, brand: 3, results: 2,
     });
     expect(workerRoutes()).toEqual(EXPECTED_WORKER_ROUTES);
   });
@@ -266,6 +280,7 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       'POST /api/webhooks/messenger', // eventos de Meta
       'POST /api/webhooks/zapier/messenger', // Zap entrante
       'POST /api/webhooks/pabbly/messenger', // workflow Pabbly sombra
+      'POST /api/webhooks/zernio/messenger', // webhook Zernio sombra/piloto
       'GET /api/auth/setup-admin', // página setup único, no fetch de la SPA
       'POST /api/auth/setup-admin', // formulario setup único, no fetch de la SPA
       // mark-read es el gesto explícito alternativo; la UI limpia el badge
@@ -276,6 +291,12 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       'GET /api/admin/retention/dry-run', // dry-run operativo sin UI (solo lectura, adminOnly)
       'GET /', // landing de marca, HTML del Worker (no fetch de la SPA)
       'GET /index.html', // alias de la landing de marca
+      'POST /api/auth/invitations', // invitación por correo, sin UI SPA
+      'GET /api/auth/invite', // página Worker
+      'POST /api/auth/invite/accept', // formulario página Worker
+      'POST /api/results/access', // página pública resultados Worker
+      'POST /api/results/download', // página pública resultados Worker
+      'GET /resultados', // página pública resultados Worker
     ]);
     const expectedFront = EXPECTED_WORKER_ROUTES
       .filter((r) => !notFront.has(r))

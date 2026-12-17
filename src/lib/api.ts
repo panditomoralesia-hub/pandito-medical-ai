@@ -230,8 +230,10 @@ async function requestOnce<T>(method: string, path: string, body?: unknown): Pro
   if (!path.startsWith('/api/') || badSegment || /[\s\\#\u0000-\u001f\u007f]/.test(path)) {
     throw new ApiError('Ruta de API no válida.', 0, 'invalid_path');
   }
-  let payload: string | undefined;
-  if (body !== undefined) {
+  let payload: string | FormData | undefined;
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData;
+  if (isForm) payload = body as FormData;
+  else if (body !== undefined) {
     try { payload = JSON.stringify(body); } catch {
       // Circular/BigInt de un caller: ApiError legible, no el TypeError
       // crudo en inglés que errMsg pintaría en la vista. Sin `cause`: la
@@ -256,7 +258,7 @@ async function requestOnce<T>(method: string, path: string, body?: unknown): Pro
       method,
       credentials: 'same-origin',
       cache: 'no-store',
-      headers: body !== undefined ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
+      headers: body !== undefined && !isForm ? { 'Content-Type': 'application/json', Accept: 'application/json' } : { Accept: 'application/json' },
       body: payload,
       signal: controller?.signal,
     } as RequestInit);
