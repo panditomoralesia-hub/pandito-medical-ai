@@ -33,8 +33,6 @@ export interface SendZapierMessengerInput {
   idempotencyKey?: string;
   lastInboundAt?: string | Date | null;
   now?: Date;
-  /** Pausa humana ya aplicada antes de este envío (ms), solo informativa. */
-  typingMs?: number;
 }
 
 /** Límite de texto de Messenger que el Zap pasa a «Send Message». */
@@ -187,14 +185,6 @@ export async function sendZapierMessengerMessage(
         ...(pageId ? { page_id: pageId } : {}),
         ...(messageId ? { message_id: messageId } : {}),
         ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
-        // Typing: el Zap actual solo mapea recipient/text y estos campos
-        // extra se ignoran; quedan listos si el Zap gana typing_on. La
-        // pausa humana ya corrió en el Worker antes de este POST.
-        sender_action: 'typing_on',
-        typing: true,
-        ...(typeof input.typingMs === 'number' && input.typingMs > 0
-          ? { typing_ms: Math.round(input.typingMs) }
-          : {}),
         // El segundo Zap debe filtrar por este valor antes de enviar; así
         // conocer solo la URL Catch Hook no basta para mandar como Página.
         bridge_secret: secret,

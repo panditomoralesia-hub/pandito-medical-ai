@@ -343,51 +343,6 @@ export interface SendMessengerInput {
   now?: Date;
 }
 
-/**
- * sender_action typing_on (Meta directo): la paciente ve «escribiendo…»
- * mientras corre la pausa humana. Best-effort: cualquier fallo se traga
- * (nunca frena ni duplica la respuesta) y sin token/demo/ventana no
- * sale nada. Por Zapier no existe esta acción en el Zap actual; ahí
- * solo aplica la pausa (human-pause.ts).
- */
-export async function sendMessengerTypingOn(
-  env: IntegrationEnv,
-  input: { psid: string; lastInboundAt?: string | Date | null; now?: Date },
-): Promise<boolean> {
-  try {
-    const psid = typeof input?.psid === 'string' ? input.psid.trim() : '';
-    const token = pageAccessToken(env);
-    if (
-      !token ||
-      !isValidMessengerPsid(psid) ||
-      !messengerPsidAllowed(env, psid) ||
-      isDemo(env) ||
-      hasContradictoryDemoSignals(env) ||
-      !isWithin24hWindow(input.lastInboundAt, input.now ?? new Date())
-    ) {
-      return false;
-    }
-    const res = await fetch(
-      `https://graph.facebook.com/${GRAPH_VERSION}/me/messages`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          recipient: { id: psid },
-          sender_action: 'typing_on',
-        }),
-        signal: AbortSignal.timeout(5_000),
-      },
-    );
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
 export async function sendMessengerMessage(
   env: IntegrationEnv,
   input: SendMessengerInput,
