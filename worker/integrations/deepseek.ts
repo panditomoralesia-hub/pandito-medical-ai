@@ -1624,11 +1624,14 @@ export function bookingFlowState(
   // recomendación» nunca se guarda como identidad).
   let promptedName = false;
   let namePromptPending = false;
+  let promptedCoverage: string | null = null;
+  let previousAssistantText = '';
   for (const turn of [
     ...history,
     ...(userText ? [{ role: 'user' as const, content: userText }] : []),
   ]) {
     if (turn.role === 'assistant') {
+      previousAssistantText = turn.content;
       namePromptPending =
         /nombre completo|como se llama|a nombre de quien/.test(
           normalizeForGuardrail(turn.content),
@@ -1640,7 +1643,11 @@ export function bookingFlowState(
       ) {
         promptedName = true;
       }
+      promptedCoverage =
+        extractCoverageFromAnswer(turn.content, previousAssistantText) ??
+        promptedCoverage;
       namePromptPending = false;
+      previousAssistantText = '';
     }
   }
   const has = {
@@ -1656,7 +1663,9 @@ export function bookingFlowState(
       collected?.email || allUser.some((t) => extractEmailFromText(t)),
     ),
     cobertura: Boolean(
-      collected?.coverage || allUser.some((t) => extractCoverageFromText(t)),
+      collected?.coverage ||
+        promptedCoverage ||
+        allUser.some((t) => extractCoverageFromText(t)),
     ),
     visita: Boolean(
       collected?.visitType || allUser.some((t) => extractVisitTypeFromText(t)),
@@ -1674,7 +1683,7 @@ export function bookingFlowState(
     extractFullNameFromText(userText) ||
       extractPhoneFromText(userText) ||
       extractEmailFromText(userText) ||
-      extractCoverageFromText(userText) ||
+      extractCoverageFromAnswer(userText, lastAssistant) ||
       extractVisitTypeFromText(userText),
   );
   const anyCollected = Object.values(has).some(Boolean);
@@ -1935,7 +1944,7 @@ export async function contextualFallbackMessage(
   userText: string,
   history: { role: 'user' | 'assistant'; content: string }[] = [],
 ): Promise<string> {
-  const collected = await collectedWithKnownPatient(env, ctx, userText).catch(
+  const collected = await collectedWithKnownPatient(env, ctx, userText, history).catch(
     () => null,
   );
   // Hold antes de pedir privacidad/confirmación también en fallback
@@ -4598,6 +4607,39 @@ export function extractCoverageFromText(text: string): string | null {
   return null;
 }
 
+/**
+ * Respuesta breve EN CONTEXTO a «¿Es paciente de RED MEDICA o
+ * particular?» (caso 2026-12-17): «No» a secas niega RED MEDICA,
+ * así que se registra particular y el flujo sigue a
+ * recurrente/primera vez sin repetir datos. Fuera de esa pregunta
+ * inmediata un «no» NO registra nada (puede negar otra cosa), y un
+ * «sí» ambiguo tampoco se adivina como RED MEDICA.
+ */
+export function extractCoverageFromAnswer(
+  text: string,
+  previousAssistantText = '',
+): string | null {
+  const direct = extractCoverageFromText(text);
+  if (direct) return direct;
+  const askedCoverage =
+    /red medica o particular|su cita seria por red medica|por seguro o paga/.test(
+      normalizeForGuardrail(previousAssistantText),
+    );
+  if (!askedCoverage) return null;
+  const t = normalizeForGuardrail(text)
+    .replace(/[^a-z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (
+    /^(no|no gracias|no soy|no es|ninguna|ninguno|no tengo seguro|sin seguro|no cuento con seguro|no vengo de gobierno|no es de gobierno|no me manda el gobierno)$/.test(
+      t,
+    )
+  ) {
+    return 'Particular';
+  }
+  return null;
+}
+
 /** Paciente recurrente o primera vez, dicho en el chat (servidor). */
 export function extractVisitTypeFromText(text: string): string | null {
   const t = normalizeForGuardrail(text);
@@ -4720,9 +4762,11 @@ async function contactFromConversation(
   // («ana lopez» tras pedir nombre completo sí cuenta; sin contexto
   // una frase de dos palabras en minúsculas no se guarda).
   let namePromptPending = false;
+  let previousAssistantText = '';
   for (const row of [...results].reverse()) {
     const body = String(row.body ?? '');
     if (row.direction !== 'inbound') {
+      previousAssistantText = body;
       namePromptPending =
         /nombre completo|como se llama|a nombre de quien/.test(
           normalizeForGuardrail(body),
@@ -4746,7 +4790,9 @@ async function contactFromConversation(
       phone = foundPhone;
       phoneCorrection = correction;
     }
-    coverage = extractCoverageFromText(body) ?? coverage;
+    coverage =
+      extractCoverageFromAnswer(body, previousAssistantText) ?? coverage;
+    previousAssistantText = '';
     visitType = extractVisitTypeFromText(body) ?? visitType;
     if (extractEmailDeclinedFromText(body)) emailDeclined = true;
   }
@@ -4776,6 +4822,7 @@ async function collectedWithKnownPatient(
   env: IntegrationEnv,
   ctx: ToolContext,
   userText = '',
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
 ): Promise<Awaited<ReturnType<typeof contactFromConversation>>> {
   const chat = await contactFromConversation(env, ctx);
   let patient: {
@@ -4827,7 +4874,12 @@ async function collectedWithKnownPatient(
       extractEmailFromText(userText) ??
       chat.email ??
       validatePatientEmail(patient?.email),
-    coverage: extractCoverageFromText(userText) ?? chat.coverage,
+    coverage:
+      extractCoverageFromAnswer(
+        userText,
+        [...history].reverse().find((h) => h.role === 'assistant')
+          ?.content ?? '',
+      ) ?? chat.coverage,
     visitType: extractVisitTypeFromText(userText) ?? chat.visitType,
     emailDeclined:
       chat.emailDeclined || extractEmailDeclinedFromText(userText),
@@ -6946,6 +6998,7 @@ async function deterministicStudyPreparationReply(
     env,
     ctx,
     userText,
+    history,
   ).catch(() => null);
   const flow = bookingFlowState(history, userText, collected, localDateOf(new Date(), tenantTimezone(env)));
   const continuation = bookingContinuationFallback(
@@ -6974,7 +7027,11 @@ async function deterministicStudyPreparationReply(
   } else {
     nextStep = '¿Quiere que le ayude a agendar su chequeo?';
   }
-  const coverage = extractCoverageFromText(userText);
+  const coverage = extractCoverageFromAnswer(
+    userText,
+    [...history].reverse().find((h) => h.role === 'assistant')?.content ??
+      '',
+  );
   return {
     reply: `${coverage ? `Perfecto 🙏 Lo registro como ${coverage === 'RED MEDICA' ? 'RED MEDICA' : 'particular'}.\n` : ''}${STUDY_REQUIREMENTS_REPLY}\n${nextStep}`,
     status: 'ok',
@@ -7355,6 +7412,7 @@ async function deterministicResultsOrAttachmentReply(
     env,
     ctx,
     userText,
+    history,
   ).catch(() => null);
   const continuation = bookingContinuationFallback(
     history,
@@ -7409,7 +7467,7 @@ async function deterministicHardClinicalReply(
   history: { role: 'user' | 'assistant'; content: string }[],
 ): Promise<AssistantReply> {
   const queued = await markHumanQueueWithoutPausing(env, ctx);
-  const collected = await collectedWithKnownPatient(env, ctx, userText).catch(
+  const collected = await collectedWithKnownPatient(env, ctx, userText, history).catch(
     () => null,
   );
   const continuation = bookingContinuationFallback(history, userText, collected, localDateOf(new Date(), tenantTimezone(env)));
@@ -7499,7 +7557,7 @@ async function deterministicPackageAvailabilityReply(
 ): Promise<AssistantReply | null> {
   const offer = effectiveMainOffer(settings);
   if (!isConfirmedClinicOffer(settings, offer)) return null;
-  const collected = await collectedWithKnownPatient(env, ctx, userText).catch(
+  const collected = await collectedWithKnownPatient(env, ctx, userText, history).catch(
     () => null,
   );
   const continuation = bookingContinuationFallback(
@@ -7713,7 +7771,11 @@ export function deterministicAdminReply(
   if (/\b(correo|email)\b/.test(t) && /@/.test(userText) && !extractEmailFromText(userText)) {
     return 'Ese correo parece incompleto 🙏 ¿Me lo revisa, por favor? Debe llevar @ y terminación, por ejemplo nombre@correo.com. Es obligatorio para su confirmación.';
   }
-  const coverage = extractCoverageFromText(userText);
+  const coverage = extractCoverageFromAnswer(
+    userText,
+    [...history].reverse().find((h) => h.role === 'assistant')?.content ??
+      '',
+  );
   if (coverage && flowActive) {
     return `Perfecto 🙏 Lo registro como ${coverage === 'RED MEDICA' ? 'RED MEDICA' : 'particular'}.`;
   }
@@ -7729,7 +7791,6 @@ export function deterministicAdminReply(
   if (/\b(cambiala|reagendala|muevela)\b[^.!?\n]{0,35}\b(no se|cuando puedas|otro dia)\b|\bsi pero otro dia\b/.test(t)) {
     return 'Claro 😊 No cancelo nada. ¿Para qué día y hora quiere cambiar su cita? Atendemos de lunes a viernes, de 4:40 a 8:00 p. m.';
   }
-  void history;
   return null;
 }
 
@@ -7943,6 +8004,7 @@ export async function runAssistant(
         env,
         ctx,
         userText,
+        history,
       ).catch(() => null);
       const holdOutcome = await ensureMessengerAppointmentHold(
         env,
@@ -8023,6 +8085,7 @@ export async function runAssistant(
     env,
     ctx,
     userText,
+    history,
   ).catch(() => null);
   const flowState = bookingFlowState(history, userText, collectedEarly, localDateOf(new Date(), tenantTimezone(env)));
   const cancelNegation = isCancelNegation(normalizedUser);
@@ -8385,7 +8448,7 @@ export async function runAssistant(
     const indirectCoverage =
       !flowState.has.cobertura &&
       /red medica o particular/.test(lastAsked) &&
-      !extractCoverageFromText(userText);
+      !extractCoverageFromAnswer(userText, lastAssistant?.content ?? '');
     const indirectVisit =
       flowState.has.cobertura &&
       !flowState.has.visita &&
@@ -8413,7 +8476,9 @@ export async function runAssistant(
     nombre: Boolean(collected?.fullName || extractFullNameFromText(userText)),
     telefono: Boolean(collected?.phone || extractPhoneFromText(userText)),
     correo: Boolean(collected?.email || extractEmailFromText(userText)),
-    cobertura: collected?.coverage ?? extractCoverageFromText(userText),
+    cobertura:
+      collected?.coverage ??
+      extractCoverageFromAnswer(userText, lastAssistant?.content ?? ''),
     visita: collected?.visitType ?? extractVisitTypeFromText(userText),
   };
   // collectedNote SOLO en flujo activo de agendar: fuera de flujo
