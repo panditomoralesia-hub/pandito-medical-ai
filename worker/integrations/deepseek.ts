@@ -3425,9 +3425,12 @@ async function toolGetAvailableSlots(
     service: { id: service.id, name: service.name },
     slots,
     note:
-      slots.length === 0
-        ? 'Sin disponibilidad ese día; ofrece otra fecha o el enlace de agenda. No inventes horarios.'
-        : 'Ofrece solo estos horarios, en hora local.',
+      isVacationClosureTenantSlug(ctx.tenantSlug) &&
+      isVacationClosureDate(date)
+        ? `${VACATION_CLOSURE_NOTICE} No ofrezcas horarios del 24 de diciembre al 3 de enero; ofrece solo a partir del lunes 4 de enero de 2027 con get_available_slots.`
+        : slots.length === 0
+          ? 'Sin disponibilidad ese día; ofrece otra fecha o el enlace de agenda. No inventes horarios.'
+          : 'Ofrece solo estos horarios, en hora local.',
   };
 }
 
@@ -4859,10 +4862,16 @@ async function deterministicSlotTakenReply(
   slotDate: string,
   slotLabel: string | null,
 ): Promise<string> {
+  // Día de vacaciones: no es que se haya ocupado, es cierre. Avisar
+  // y ofrecer solo desde el regreso (lunes 4 de enero).
+  const vacationClosure =
+    isVacationClosureTenantSlug(ctx.tenantSlug) &&
+    isVacationClosureDate(slotDate);
+  const searchStart = vacationClosure ? VACATION_RETURN_DATE : slotDate;
   // Alternativas reales desde el mismo día elegido; si ese día ya no
   // tiene lugares, el siguiente día con disponibilidad real.
   for (let offset = 0; offset < 14; offset += 1) {
-    const date = addDaysIso(slotDate, offset);
+    const date = addDaysIso(searchStart, offset);
     const result = (await toolGetAvailableSlots(env, ctx, { date }).catch(
       () => null,
     )) as { slots?: { localTime?: string }[] } | null;
@@ -4875,13 +4884,17 @@ async function deterministicSlotTakenReply(
     ].slice(0, 6);
     if (!times.length) continue;
     return [
-      `Disculpe 🙏 El horario${slotLabel ? ` del ${slotLabel}` : ''} acaba de ocuparse y ya no se lo puedo apartar.`,
+      vacationClosure
+        ? VACATION_CLOSURE_NOTICE
+        : `Disculpe 🙏 El horario${slotLabel ? ` del ${slotLabel}` : ''} acaba de ocuparse y ya no se lo puedo apartar.`,
       `El ${dateLabelEs(date)} tengo estos horarios reales:`,
       times.map((time) => `• ${time}`).join('\n'),
       'Ya tengo sus datos, no necesita repetirlos. ¿Cuál le acomoda?',
     ].join('\n');
   }
-  return 'Disculpe 🙏 Ese horario acaba de ocuparse. Ya tengo sus datos, no necesita repetirlos. ¿Qué otro día le acomoda para su chequeo?';
+  return vacationClosure
+    ? `${VACATION_CLOSURE_NOTICE}\nYa tengo sus datos, no necesita repetirlos. ¿Qué día a partir del lunes 4 de enero le acomoda para su chequeo?`
+    : 'Disculpe 🙏 Ese horario acaba de ocuparse. Ya tengo sus datos, no necesita repetirlos. ¿Qué otro día le acomoda para su chequeo?';
 }
 
 /**
@@ -6416,6 +6429,14 @@ export function systemPrompt(
       '- El precio de la oferta principal es permanente, sin fecha de término: nunca digas "vigencia por confirmar" ni metas escasez, cupos, últimos lugares, cuenta regresiva ni descuentos.',
     );
   }
+  if (
+    isVacationClosureTenantSlug(ctx.tenantSlug) &&
+    today <= VACATION_RETURN_DATE
+  ) {
+    lines.push(
+      `- VACACIONES DE FIN DE AÑO: ${VACATION_CLOSURE_NOTICE} Nunca ofrezcas ni agendes citas del 24 de diciembre de 2026 al 3 de enero de 2027; si piden esos días, avise el cierre y ofrezca solo horarios reales hasta el 23 de diciembre o desde el lunes 4 de enero de 2027.`,
+    );
+  }
   if (offer?.name) {
     const price = offerPriceLabel(offer);
     lines.push(
@@ -6994,6 +7015,187 @@ async function deterministicWeekendScheduleReply(
   const offer = await nextRealSlotOffer(env, ctx, userText);
   return {
     reply: `Los sábados y domingos no atendemos 😊 Nuestro horario es de lunes a viernes, de 4:40 a 8:00 p. m.\n${offer}`,
+    status: 'ok',
+    toolsUsed: ['get_available_slots'],
+    transferredToHuman: false,
+  };
+}
+
+/**
+ * Fecha explícita pedida en el mensaje, resuelta en servidor contra
+ * hoy local: ISO, «28 de diciembre (de 2026)», «2/1/2027»,
+ * «sábado 26» (próxima fecha con ese día de semana y día de mes) y
+ * fiestas del cierre (nochebuena/navidad/año nuevo/fin de año).
+ * Devuelve YYYY-MM-DD o null; nunca la calcula el modelo.
+ */
+export function vacationClosureRequestedDate(
+  text: string,
+  todayLocal: string,
+): string | null {
+  const t = normalizeForGuardrail(text);
+  const iso = t.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+  if (iso && weekdayNameEsForDate(iso[1])) return iso[1];
+  if (/\bnochebuena\b/.test(t)) return '2026-12-24';
+  if (/\bnavidad\b/.test(t)) return '2026-12-25';
+  if (/\bfin de ano\b/.test(t)) return '2026-12-31';
+  if (/\bano nuevo\b/.test(t)) return '2027-01-01';
+  const monthAlt = MONTH_NAMES_ES.join('|');
+  const explicit = t.match(
+    new RegExp(
+      String.raw`\b(\d{1,2})\s+de\s+(${monthAlt})\b(?:\s+de\s+(\d{4}))?`,
+    ),
+  );
+  if (explicit) {
+    const day = Number(explicit[1]);
+    const month =
+      MONTH_NAMES_ES.indexOf(
+        explicit[2] as (typeof MONTH_NAMES_ES)[number],
+      ) + 1;
+    if (explicit[3]) {
+      const candidate = isoDate(Number(explicit[3]), month, day);
+      return weekdayNameEsForDate(candidate) ? candidate : null;
+    }
+    return resolveDayMonthNearToday(day, month, todayLocal);
+  }
+  const slash = t.match(/\b(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\b/);
+  if (slash) {
+    const day = Number(slash[1]);
+    const month = Number(slash[2]);
+    if (slash[3]) {
+      const candidate = isoDate(Number(slash[3]), month, day);
+      return weekdayNameEsForDate(candidate) ? candidate : null;
+    }
+    return resolveDayMonthNearToday(day, month, todayLocal);
+  }
+  const weekdayDay = t.match(
+    /\b(domingo|lunes|martes|miercoles|jueves|viernes|sabado)\s+(\d{1,2})\b/,
+  );
+  if (weekdayDay) {
+    const wantedWeekday = WEEKDAY_INDEX_ES[weekdayDay[1]];
+    const wantedDay = Number(weekdayDay[2]);
+    for (let offset = 0; offset < 70; offset += 1) {
+      const candidate = addDaysIso(todayLocal, offset);
+      if (
+        Number(candidate.slice(8, 10)) === wantedDay &&
+        weekdayOf(candidate) === wantedWeekday
+      ) {
+        return candidate;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * ¿La paciente pregunta por vacaciones o pide un día del cierre
+ * (24 dic 2026–3 ene 2027)? Determinista: Inés avisa el cierre y
+ * nunca ofrece esos días. Cancelar/reagendar/resultados no se
+ * secuestran; un saludo de navidad tampoco.
+ */
+export function isVacationClosureQuestion(
+  text: string,
+  todayLocal: string,
+): boolean {
+  const t = normalizeForGuardrail(text);
+  if (!t.trim()) return false;
+  if (/\b(cancelar|cancela|cancele|reagendar|reagenda|resultados?)\b/.test(t)) {
+    return false;
+  }
+  const bookingIntent =
+    /\b(cita|agendar|agenda|agende|reservar|reserva|disponible|disponibilidad|horarios?|atienden|abren|abierto|quiero|quisiera|puedo|me gustaria|se puede|hay lugar|hay espacio)\b/.test(
+      t,
+    ) || /\?\s*$/.test(text.trim());
+  if (
+    /\b(vacaciones|descanso|cerrado|cierran|cierre)\b/.test(t) &&
+    /\b(cuando|que dias|atienden|abren|abierto|horario|horarios|cita|agendar|disponible|regresan|vuelven|tienen|hay|van a|estaran|estan)\b/.test(
+      t,
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(navidad|nochebuena|ano nuevo|fin de ano)\b/.test(t) &&
+    bookingIntent
+  ) {
+    return true;
+  }
+  const requested = vacationClosureRequestedDate(text, todayLocal);
+  if (requested && isVacationClosureDate(requested) && bookingIntent) {
+    return true;
+  }
+  // «Quiero cita el 28» en diciembre: día suelto del cierre.
+  const dayOnly = t.match(/\b(?:el|dia)\s+(2[4-9]|3[01])\b/);
+  if (
+    dayOnly &&
+    todayLocal >= '2026-12-01' &&
+    todayLocal <= '2026-12-23' &&
+    bookingIntent
+  ) {
+    return true;
+  }
+  // Ya en vacaciones y pide cita/horario en general: avisar primero.
+  if (isVacationClosureDate(todayLocal) && bookingIntent) return true;
+  return false;
+}
+
+async function deterministicVacationClosureReply(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+  collected?: BookingCollectedState | null,
+  settings: AiSettings | null = null,
+): Promise<AssistantReply> {
+  const todayLocal = localDateOf(new Date(), tenantTimezone(env));
+  const flow = bookingFlowState(history, userText, collected, todayLocal);
+  const continuation = bookingContinuationFallback(
+    history,
+    userText,
+    collected,
+    todayLocal,
+  );
+  const multiInfo = deterministicMultiInfoReply(userText, settings, {
+    allowSingle: history.some((h) => h.role === 'assistant'),
+  });
+  const prefix = multiInfo ? `${multiInfo}\n` : '';
+  // Flujo activo con horario válido fuera del cierre: avisar y
+  // seguir con el dato faltante, sin perder la cita en curso.
+  if (
+    flow.active &&
+    flow.slotDate &&
+    !isVacationClosureDate(flow.slotDate) &&
+    continuation
+  ) {
+    return {
+      reply: `${prefix}${VACATION_CLOSURE_NOTICE}\n${continuation}`,
+      status: 'ok',
+      toolsUsed: [],
+      transferredToHuman: false,
+    };
+  }
+  const requested = vacationClosureRequestedDate(userText, todayLocal);
+  const wantsBooking =
+    (requested !== null && isVacationClosureDate(requested)) ||
+    isVacationClosureDate(todayLocal) ||
+    /\b(cita|agendar|agenda|agende|reservar|reserva|disponible|disponibilidad|horarios?)\b/.test(
+      normalizeForGuardrail(userText),
+    );
+  if (!wantsBooking) {
+    // Solo preguntó por las vacaciones: aviso, sin ofrecer nada.
+    return {
+      reply: `${prefix}${VACATION_CLOSURE_NOTICE}`,
+      status: 'ok',
+      toolsUsed: [],
+      transferredToHuman: false,
+    };
+  }
+  // Pidió un día cerrado: aviso + horarios reales desde el regreso
+  // (lunes 4 de enero), nunca del 24 dic al 3 ene.
+  const offer = await nextRealSlotOffer(env, ctx, '4 de enero de 2027', {
+    suppressVacationNotice: true,
+  });
+  return {
+    reply: `${prefix}${VACATION_CLOSURE_NOTICE}\n${offer}`,
     status: 'ok',
     toolsUsed: ['get_available_slots'],
     transferredToHuman: false,
@@ -7856,6 +8058,25 @@ export async function runAssistant(
       toolsUsed: [],
       transferredToHuman: false,
     };
+  }
+  // Vacaciones de fin de año (24 dic–3 ene, regreso 4 ene): aviso
+  // determinista antes que precio/paquete/fin de semana, para nunca
+  // ofrecer esos días ni depender del modelo.
+  if (
+    isVacationClosureTenantSlug(ctx.tenantSlug) &&
+    isVacationClosureQuestion(
+      userText,
+      localDateOf(new Date(), tenantTimezone(env)),
+    )
+  ) {
+    return deterministicVacationClosureReply(
+      env,
+      ctx,
+      userText,
+      history,
+      collectedEarly,
+      settings,
+    );
   }
   // Consulta sola / multi-info / gracias: deterministas, sin modelo
   // y sin pedir datos. Gracias solo fuera de flujo activo (a mitad

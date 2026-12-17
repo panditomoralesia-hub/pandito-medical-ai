@@ -70,6 +70,10 @@
  */
 import { getGoogleBusyFreshness } from '../integrations/google-calendar';
 import type { IntegrationEnv } from '../integrations/types';
+import {
+  isVacationClosureDate,
+  isVacationClosureTenantSlug,
+} from './vacation-closure';
 
 export const DEFAULT_TIMEZONE = 'America/Mexico_City';
 
@@ -744,6 +748,25 @@ export async function getAvailability(
   ).results;
 
   if (doctors.length === 0) return [];
+
+  // Vacaciones de fin de año de Ginecología Integral Gto
+  // (2026-12-24 a 2027-01-03, regreso 2027-01-04): cero lugares
+  // aunque faltara la fila de blocked_slots en D1. Solo ese tenant;
+  // la consulta del slug solo corre en fechas del cierre.
+  if (isVacationClosureDate(query.date)) {
+    const tenantRow = await db
+      .prepare('SELECT slug FROM tenants WHERE id = ?')
+      .bind(query.tenantId)
+      .first<{ slug: string | null }>()
+      .catch(() => null);
+    if (isVacationClosureTenantSlug(tenantRow?.slug)) {
+      return doctors.map((doctor) => ({
+        doctorId: doctor.id,
+        clinicId: query.clinicId,
+        slots: [],
+      }));
+    }
+  }
 
   // Frescura del espejo Google POR DOCTORA: solo bloquea a la doctora
   // conectada (o en error con tokens) cuyo busy está stale/nunca
