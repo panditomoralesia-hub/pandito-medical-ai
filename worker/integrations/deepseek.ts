@@ -3813,6 +3813,32 @@ export async function dispatchDueAppointmentNotifications(
   }
 }
 
+
+/**
+ * La respuesta inmediata de Inés ya lleva la confirmación determinista
+ * con folio. El job Messenger equivalente se difiere 2 min: si la
+ * respuesta sale, notifications lo cierra sin reenviar; si falla, el
+ * cron lo rescata. El correo no se difiere.
+ */
+async function deferMessengerConfirmationNotice(
+  env: IntegrationEnv,
+  tenantId: string,
+  appointmentId: string,
+  templateKey: 'appointment_confirmation' | 'appointment_rescheduled',
+): Promise<void> {
+  const deferredAt = new Date(Date.now() + 2 * 60_000).toISOString();
+  await env.DB.prepare(
+    `UPDATE notification_jobs
+        SET scheduled_at = ?, updated_at = ?
+      WHERE tenant_id = ? AND appointment_id = ?
+        AND template_key = ? AND channel = 'messenger'
+        AND status = 'pending' AND scheduled_at < ?`,
+  )
+    .bind(deferredAt, nowIso(), tenantId, appointmentId, templateKey, deferredAt)
+    .run()
+    .catch(() => undefined);
+}
+
 async function enqueueAppointmentNotices(
   env: IntegrationEnv,
   ctx: ToolContext,
@@ -4243,7 +4269,21 @@ export function extractFullNameFromText(text: string): string | null {
     // «Nombre: no sé» no debe caer al cluster y guardar basura.
     if (/nombre(?: completo)?\s*[:\-]/i.test(withoutEmail)) return null;
   }
-  const trimmed = withoutEmail.trim();
+  // Afirmación amable antes del nombre («Claro que sí, Galilea …»,
+  // caso 2026-12-16): no es parte de la identidad. Sin quitarla, la
+  // coma se leía como «Apellidos, Nombre» y el estado marcaba nombre
+  // faltante aunque ya lo había dado; tras Particular Inés lo repetía
+  // en vez de seguir a recurrente/primera vez. Solo se quita al
+  // inicio y con separador (o la frase completa «claro que sí»), para
+  // no mutilar un nombre real tipo «Claro López García».
+  const trimmed = withoutEmail
+    .trim()
+    .replace(
+      /^(?:claro\s+que\s+s[ií]|por\s+supuesto|desde\s+luego|con\s+gusto)(?:\s*[,:\-]\s*|\s+)/i,
+      '',
+    )
+    .replace(/^(?:s[ií]\s*,\s*claro|claro|s[ií])\s*[,:\-]\s*/i, '')
+    .trim();
   // Nombre + teléfono en cualquier orden, con etiquetas Tel/cel,
   // emojis, guiones o saltos: se quita contacto/etiquetas/símbolos y
   // lo que queda debe ser solo el nombre (con de la/de los/del).
@@ -5895,6 +5935,12 @@ async function executeToolInternal(
           // canal de la reserva IA es messenger; si la regla solo
           // permite email, el job Messenger ni nació y no se inventa
           // un correo que la paciente no dejó aquí.
+          await deferMessengerConfirmationNotice(
+            env,
+            ctx.tenantId,
+            created.appointment.id,
+            'appointment_confirmation',
+          );
           await dispatchDueAppointmentNotifications(
             env,
             ctx,
@@ -6118,6 +6164,12 @@ async function executeToolInternal(
         }
         const updated = { ...appt, starts_at: new Date(startMs).toISOString(), ends_at: endsAt };
         await enqueueAppointmentNotices(env, ctx, updated, 'rescheduled');
+        await deferMessengerConfirmationNotice(
+          env,
+          ctx.tenantId,
+          String(appt.id),
+          'appointment_rescheduled',
+        );
         // Aviso de reagendado inmediato (transaccional) y cualquier
         // recordatorio ya vencido que automations permita, sin
         // esperar al cron; demo/contradicción = test_logged.

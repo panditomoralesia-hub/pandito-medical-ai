@@ -384,6 +384,7 @@ interface JobRow {
   max_attempts: number;
   idempotency_key: string | null;
   locked_at?: string | null;
+  created_at?: string | null;
 }
 
 export interface ProcessSummary {
@@ -1454,6 +1455,49 @@ function jobIdempotencyKey(job: JobRow): string {
   return key || job.id;
 }
 
+
+/**
+ * Inés ya mandó esta confirmación como respuesta inmediata (mismo
+ * folio y encabezado) antes de que venciera el job diferido. Sin
+ * esto, Teresa recibió dos confirmaciones idénticas: una del job
+ * despachado al reservar y otra de la respuesta (2026-12-16).
+ */
+async function messengerConfirmationAlreadyReplied(
+  env: IntegrationEnv,
+  job: JobRow,
+  code: string,
+): Promise<boolean> {
+  if (
+    job.channel !== 'messenger' ||
+    (job.template_key !== 'appointment_confirmation' &&
+      job.template_key !== 'appointment_rescheduled') ||
+    !code ||
+    !isValidMessengerPsid(job.recipient)
+  ) return false;
+  const phrase =
+    job.template_key === 'appointment_rescheduled'
+      ? '%cita quedó reagendada%'
+      : '%cita quedó reservada%';
+  const sinceMs = Date.parse(job.created_at ?? job.scheduled_at);
+  const since = new Date(
+    (Number.isFinite(sinceMs) ? sinceMs : Date.now()) - 5 * 60_000,
+  ).toISOString();
+  const row = await env.DB.prepare(
+    `SELECT m.id
+       FROM messages m
+       JOIN conversations c ON c.id = m.conversation_id
+      WHERE c.tenant_id = ? AND c.channel = 'messenger'
+        AND c.external_id = ?
+        AND m.direction = 'outbound' AND m.status = 'sent'
+        AND m.created_at >= ?
+        AND m.body LIKE ? AND m.body LIKE ?
+      ORDER BY m.created_at DESC LIMIT 1`,
+  )
+    .bind(job.tenant_id, job.recipient, since, phrase, `%${code}%`)
+    .first<{ id: string }>();
+  return Boolean(row);
+}
+
 export async function processNotificationJobs(
   env: IntegrationEnv,
   now: Date = new Date(),
@@ -1963,6 +2007,20 @@ export async function processNotificationJobs(
     const finalCheck = await applyRevalidation(job, payload);
     if (!finalCheck.proceed) continue;
     if (await cancelInvalidEmailRecipient(job)) continue;
+    if (
+      await messengerConfirmationAlreadyReplied(env, job, vars.code ?? '')
+    ) {
+      const detail =
+        'Confirmación ya enviada en la respuesta inmediata de Messenger con el mismo folio; no se duplicó.';
+      summary.duplicates++;
+      await writeLog(env, job, 'skipped', 'none', detail);
+      await finishJob(env, job, 'sent', {
+        attempts: job.attempts + 1,
+        sentAt: nowIso(),
+        lastError: detail,
+      });
+      continue;
+    }
     if (
       payload.messengerPsidPending === true &&
       isValidMessengerPsid(job.recipient)

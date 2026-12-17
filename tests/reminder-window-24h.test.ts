@@ -278,6 +278,7 @@ function makeDb(s: Scenario) {
           if (sql.includes('AS tenant_slug')) return state;
           if (sql.includes('FROM consents')) return null;
           if (sql.includes('FROM messages')) {
+            if (sql.includes("m.direction = 'outbound'")) return null;
             return s.lastInboundAt
               ? { at: s.lastInboundAt.toISOString() }
               : null;

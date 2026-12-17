@@ -640,6 +640,7 @@ interface FakeCfg {
   varsRow?: Row | null;
   templateThrowsOnce?: boolean;
   sentLog?: Row | null;
+  outboundConfirmation?: Row | null;
 }
 
 /** D1 falso: responde por forma de SQL y captura logs/finishes. */
@@ -690,7 +691,11 @@ function makeDb(cfg: FakeCfg) {
               }
             );
           }
-          if (sql.includes('FROM messages')) return cfg.inbound ?? null;
+          if (sql.includes('FROM messages')) {
+            return sql.includes("m.direction = 'outbound'")
+              ? cfg.outboundConfirmation ?? null
+              : cfg.inbound ?? null;
+          }
           if (sql.includes('FROM notification_logs')) return cfg.sentLog ?? null;
           return null;
         },
@@ -1021,6 +1026,30 @@ describe('procesador: fallback Messenger -> correo', () => {
     const summary = await processNotificationJobs(procEnv(db), NOW);
     expect(summary).toMatchObject({ sent: 1, fallbackEmail: 1 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('confirmación ya mandada en la respuesta de Inés no se duplica por job', async () => {
+    const fetchMock = mockSendFetch();
+    const job = makeJob({
+      channel: 'messenger',
+      recipient: '1234567890123456',
+      created_at: NOW.toISOString(),
+      idempotency_key: 'appt-1:confirmation:messenger:2027-01-04:gen-1',
+    });
+    const { db, logs, finishes, calls } = makeDb({
+      jobs: [job],
+      state: makeState({ patient_psid: '1234567890123456' }),
+      outboundConfirmation: { id: 'msg-confirmacion' },
+    });
+    const summary = await processNotificationJobs(procEnv(db), NOW);
+    expect(summary).toMatchObject({ processed: 1, sent: 0, duplicates: 1 });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(logs[0][9]).toBe('skipped');
+    expect(String(logs[0][10])).toContain('mismo folio');
+    expect(finishes[0][0]).toBe('sent');
+    const dedupeCall = calls.find((c) => c.sql.includes("m.direction = 'outbound'"));
+    expect(dedupeCall?.binds).toContain('%cita quedó reservada%');
+    expect(dedupeCall?.binds).toContain('%PM-ABC123%');
   });
 
   it('PSID vinculado en ficha rescata el job Messenger con teléfono de referencia', async () => {

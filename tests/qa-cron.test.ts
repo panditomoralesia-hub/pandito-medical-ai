@@ -137,7 +137,7 @@ function makeDb(cfg: FakeCfg = {}) {
               patient_name: 'Ana Ejemplo',
             };
           }
-          if (sql.includes('FROM messages')) return { at: iso(-3600_000) };
+          if (sql.includes('FROM messages')) return sql.includes("m.direction = 'outbound'") ? null : { at: iso(-3600_000) };
           if (sql.includes('FROM notification_logs')) return null;
           if (sql.includes('SELECT calendar_id')) return cfg.googleConnRow ?? null;
           return null;
