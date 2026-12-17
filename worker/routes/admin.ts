@@ -33,6 +33,7 @@ import {
 } from '../lib/patient-name';
 import type { AppEnv, AuthUser } from '../lib/types';
 import { provisionTenant } from '../tenant-provisioning';
+import { CRM_STAGES, cleanTags, crmMetrics, deriveCrmStage } from '../crm';
 
 export const adminRouter = new Hono<AppEnv>();
 adminRouter.use('*', requireAuth, tenantScope);
@@ -2661,6 +2662,236 @@ adminRouter.put('/settings/:key', adminOnly, async (c) => {
   await putSetting(c.env.DB, tenant, key, value);
   await audit(c, tenant, 'settings.update', 'settings', key);
   return c.json({ ok: true, key, value: await getSetting(c.env.DB, tenant, key) });
+});
+
+// ============================ CRM + MÉTRICAS + RESPALDOS ===========================
+// Embudo derivado de conversación/intake/citas/lista de espera; lo
+// manual (etiquetas, seguimiento, notas, etapa forzada) en crm_cases
+// (0008). Tolerante a migración no aplicada: sin tabla, embudo de
+// solo lectura derivado y PATCH responde 503 honesto.
+adminRouter.get('/crm', async (c) => {
+  const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
+  const db = c.env.DB;
+  const now = nowIso();
+  const convCols = await columns(db, 'conversations').catch(() => [] as string[]);
+  const hasDisplayName = convCols.includes('display_name');
+  const hasIntakes = (await columns(db, 'booking_intakes').catch(() => [] as string[])).length > 0;
+  const hasCrm = (await columns(db, 'crm_cases').catch(() => [] as string[])).length > 0;
+  const rows = await all(db,
+    `SELECT conv.id, conv.channel, conv.status, conv.ai_paused, conv.unread_count,
+            conv.last_message_at, conv.created_at,
+            CASE WHEN p.id IS NOT NULL THEN conv.patient_id END AS patient_id,
+            p.full_name AS patient_name, p.phone AS patient_phone, p.email AS patient_email,
+            ${hasDisplayName ? 'conv.display_name' : 'NULL'} AS display_name,
+            ${hasIntakes ? `(SELECT intake.phase FROM booking_intakes intake
+              WHERE intake.tenant_id=conv.tenant_id AND intake.conversation_id=conv.id)` : 'NULL'} AS intake_phase,
+            ${hasIntakes ? `(SELECT intake.slot_date FROM booking_intakes intake
+              WHERE intake.tenant_id=conv.tenant_id AND intake.conversation_id=conv.id)` : 'NULL'} AS intake_slot_date,
+            ${hasIntakes ? `(SELECT json_extract(intake.state_json, '$.fullName') FROM booking_intakes intake
+              WHERE intake.tenant_id=conv.tenant_id AND intake.conversation_id=conv.id)` : 'NULL'} AS intake_name,
+            (SELECT COUNT(*) FROM messages m WHERE m.tenant_id=conv.tenant_id
+              AND m.conversation_id=conv.id AND m.direction='inbound') AS inbound_count,
+            (SELECT body FROM messages m WHERE m.tenant_id=conv.tenant_id
+              AND m.conversation_id=conv.id ORDER BY m.created_at DESC LIMIT 1) AS last_message,
+            (SELECT a.status FROM appointments a WHERE a.tenant_id=conv.tenant_id
+              AND a.patient_id=conv.patient_id AND a.starts_at>=?
+              AND a.status IN ('pending','reserved','confirmed','waiting','in_consultation')
+              ORDER BY a.starts_at ASC LIMIT 1) AS future_status,
+            (SELECT a.starts_at FROM appointments a WHERE a.tenant_id=conv.tenant_id
+              AND a.patient_id=conv.patient_id AND a.starts_at>=?
+              AND a.status IN ('pending','reserved','confirmed','waiting','in_consultation')
+              ORDER BY a.starts_at ASC LIMIT 1) AS future_starts_at,
+            (SELECT a.status FROM appointments a WHERE a.tenant_id=conv.tenant_id
+              AND a.patient_id=conv.patient_id ORDER BY a.starts_at DESC LIMIT 1) AS last_status,
+            (SELECT a.starts_at FROM appointments a WHERE a.tenant_id=conv.tenant_id
+              AND a.patient_id=conv.patient_id ORDER BY a.starts_at DESC LIMIT 1) AS last_starts_at,
+            (SELECT COUNT(*) FROM appointments a WHERE a.tenant_id=conv.tenant_id
+              AND a.patient_id=conv.patient_id) AS appointments_count,
+            EXISTS (SELECT 1 FROM waitlist w WHERE w.tenant_id=conv.tenant_id
+              AND w.patient_id=conv.patient_id AND w.status='waiting') AS waitlist_waiting
+            ${hasCrm ? `, cc.stage_override, cc.tags_json, cc.assigned_user_id,
+              cc.follow_up_at, cc.notes AS crm_notes` : ''}
+     FROM conversations conv
+     LEFT JOIN patients p ON p.id=conv.patient_id AND p.tenant_id=conv.tenant_id
+     ${hasCrm ? 'LEFT JOIN crm_cases cc ON cc.tenant_id=conv.tenant_id AND cc.conversation_id=conv.id' : ''}
+     WHERE conv.tenant_id=?
+     ORDER BY COALESCE(conv.last_message_at, conv.created_at) DESC
+     LIMIT 500`, now, now, tenant).catch(() => []);
+  const cases = rows.map((r) => {
+    const name = validatePatientFullName(r.patient_name) ??
+      validatePatientFullName(r.intake_name) ?? cleanDisplayName(r.display_name);
+    const stage = deriveCrmStage({
+      appointmentStatus: str(r.future_status) || str(r.last_status) || null,
+      hasFutureAppointment: Boolean(r.future_status),
+      intakePhase: str(r.intake_phase) || null,
+      intakeHasSlot: Boolean(r.intake_slot_date),
+      intakeHasData: Boolean(r.intake_name),
+      waitlistWaiting: num(r.waitlist_waiting) === 1,
+      inboundCount: num(r.inbound_count),
+      hasPatient: Boolean(r.patient_id),
+      stageOverride: str(r.stage_override) || null,
+    });
+    let tags: string[] = [];
+    try { tags = cleanTags(JSON.parse(str(r.tags_json) || '[]')); } catch { tags = []; }
+    return {
+      conversationId: r.id, patientId: r.patient_id ?? null, name,
+      phone: r.patient_phone ?? null, email: r.patient_email ?? null,
+      channel: r.channel, stage, stageOverride: r.stage_override ?? null,
+      tags, assignedUserId: r.assigned_user_id ?? null,
+      followUpAt: str(r.follow_up_at) || null, notes: r.crm_notes ?? null,
+      inboundCount: num(r.inbound_count), unreadCount: num(r.unread_count),
+      aiPaused: num(r.ai_paused) === 1,
+      lastMessage: r.last_message ?? null, lastMessageAt: r.last_message_at ?? null,
+      createdAt: r.created_at,
+      nextAppointmentAt: r.future_starts_at ?? null,
+      lastAppointmentAt: r.last_starts_at ?? null,
+      appointmentsCount: num(r.appointments_count),
+      waitlistWaiting: num(r.waitlist_waiting) === 1,
+    };
+  });
+  return c.json({ cases, metrics: crmMetrics(cases, now), editable: hasCrm });
+});
+
+adminRouter.patch('/crm/:conversationId', async (c) => {
+  const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
+  const db = c.env.DB;
+  if (!(await columns(db, 'crm_cases').catch(() => [] as string[])).length) {
+    return fail(c, 422, 'CRM aún no migrado en esta base (0008).', 'crm_not_migrated');
+  }
+  const conversationId = c.req.param('conversationId');
+  const conv = await first(db,
+    'SELECT id FROM conversations WHERE tenant_id=? AND id=?', tenant, conversationId).catch(() => null);
+  if (!conv) return fail(c, 404, 'Conversación no encontrada.', 'not_found');
+  const b = await body(c);
+  const stageOverride = b.stageOverride === null || b.stageOverride === ''
+    ? null
+    : (CRM_STAGES as readonly string[]).includes(str(b.stageOverride)) ? str(b.stageOverride) : undefined;
+  if (stageOverride === undefined) return fail(c, 400, 'Etapa no válida.', 'bad_stage');
+  const followUpAt = b.followUpAt === null || b.followUpAt === '' ? null
+    : !Number.isNaN(Date.parse(str(b.followUpAt))) ? new Date(str(b.followUpAt)).toISOString() : undefined;
+  if (followUpAt === undefined) return fail(c, 400, 'Fecha de seguimiento no válida.', 'bad_follow_up');
+  const assignedUserId = b.assignedUserId === null || b.assignedUserId === '' ? null : str(b.assignedUserId);
+  if (assignedUserId) {
+    const u = await first(db,
+      'SELECT id FROM users WHERE id=? AND (tenant_id=? OR tenant_id IS NULL) AND is_active=1',
+      assignedUserId, tenant).catch(() => null);
+    if (!u) return fail(c, 400, 'Responsable no válido para este consultorio.', 'bad_assignee');
+  }
+  const tags = cleanTags(b.tags);
+  const notes = str(b.notes).slice(0, 2000) || null;
+  const now = nowIso();
+  await db.prepare(
+    `INSERT INTO crm_cases (tenant_id, conversation_id, stage_override, tags_json,
+       assigned_user_id, follow_up_at, notes, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(tenant_id, conversation_id) DO UPDATE SET
+       stage_override=excluded.stage_override, tags_json=excluded.tags_json,
+       assigned_user_id=excluded.assigned_user_id, follow_up_at=excluded.follow_up_at,
+       notes=excluded.notes, updated_at=excluded.updated_at`,
+  ).bind(tenant, conversationId, stageOverride, JSON.stringify(tags),
+    assignedUserId, followUpAt, notes, now, now).run();
+  await audit(c, tenant, 'crm.case.update', 'conversation', conversationId,
+    { stageOverride, tags: tags.length, followUp: Boolean(followUpAt) });
+  return c.json({ ok: true, conversationId, stageOverride, tags, assignedUserId, followUpAt, notes });
+});
+
+// Métricas reales por periodo (7/30/90 días): conversaciones, citas por
+// fuente/estado, conversión conversación→cita, demanda por hora local,
+// servicios, respuesta IA (conteo) e ingreso registrado (solo admin).
+// Nunca estimados disfrazados: lo que no se mide va null.
+adminRouter.get('/metrics', async (c) => {
+  const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
+  const db = c.env.DB;
+  const daysRaw = num(c.req.query('days'), 30);
+  const days = [7, 30, 90].includes(daysRaw) ? daysRaw : 30;
+  const to = new Date();
+  const from = new Date(to.getTime() - days * 86400000);
+  const fromIso = from.toISOString(); const toIso = to.toISOString();
+  const [conversations, inbound, outboundAi, appointments, bookedFromMessenger] = await Promise.all([
+    scalar(db, 'SELECT COUNT(*) n FROM conversations WHERE tenant_id=? AND created_at>=? AND created_at<?', tenant, fromIso, toIso),
+    scalar(db, `SELECT COUNT(*) n FROM messages WHERE tenant_id=? AND direction='inbound' AND created_at>=? AND created_at<?`, tenant, fromIso, toIso),
+    scalar(db, `SELECT COUNT(*) n FROM messages WHERE tenant_id=? AND direction='outbound' AND sender_type='ai' AND created_at>=? AND created_at<?`, tenant, fromIso, toIso),
+    scalar(db, 'SELECT COUNT(*) n FROM appointments WHERE tenant_id=? AND created_at>=? AND created_at<?', tenant, fromIso, toIso),
+    scalar(db, `SELECT COUNT(*) n FROM appointments WHERE tenant_id=? AND source='messenger' AND created_at>=? AND created_at<?`, tenant, fromIso, toIso),
+  ]);
+  const byStatusRows = await all(db,
+    `SELECT status, COUNT(*) n FROM appointments WHERE tenant_id=? AND starts_at>=? AND starts_at<? GROUP BY status`,
+    tenant, fromIso, toIso).catch(() => []);
+  const byStatus: Record<string, number> = Object.fromEntries(STATUSES.map((s) => [s, 0]));
+  for (const r of byStatusRows) byStatus[String(r.status)] = num(r.n);
+  const bySourceRows = await all(db,
+    `SELECT source, COUNT(*) n FROM appointments WHERE tenant_id=? AND created_at>=? AND created_at<? GROUP BY source`,
+    tenant, fromIso, toIso).catch(() => []);
+  const topServices = await all(db,
+    `SELECT s.name AS name, COUNT(*) n FROM appointments a
+     JOIN services s ON s.id=a.service_id AND s.tenant_id=a.tenant_id
+     WHERE a.tenant_id=? AND a.starts_at>=? AND a.starts_at<? AND a.status!='cancelled'
+     GROUP BY s.id ORDER BY n DESC LIMIT 5`, tenant, fromIso, toIso).catch(() => []);
+  // Demanda por hora local (America/Mexico_City = UTC-6 fijo desde 2022).
+  const hourRows = await all(db,
+    `SELECT CAST(strftime('%H', starts_at, '-6 hours') AS INTEGER) AS hour, COUNT(*) n
+     FROM appointments WHERE tenant_id=? AND starts_at>=? AND starts_at<? AND status!='cancelled'
+     GROUP BY hour ORDER BY hour`, tenant, fromIso, toIso).catch(() => []);
+  const income = (await columns(db, 'payments').catch(() => [] as string[])).includes('direction')
+    ? " AND direction='income'" : '';
+  const revenueCents = isAdmin(c)
+    ? await scalar(db, `SELECT COALESCE(SUM(amount_cents),0) n FROM payments WHERE tenant_id=? AND status='paid'${income} AND COALESCE(paid_at,created_at)>=? AND COALESCE(paid_at,created_at)<?`, tenant, fromIso, toIso)
+    : null;
+  return c.json({
+    days, from: fromIso, to: toIso,
+    conversations, inboundMessages: inbound, aiReplies: outboundAi,
+    appointmentsCreated: appointments, appointmentsFromMessenger: bookedFromMessenger,
+    conversionPct: conversations
+      ? Math.round((bookedFromMessenger / conversations) * 1000) / 10 : null,
+    byStatus,
+    bySource: Object.fromEntries(bySourceRows.map((r) => [String(r.source), num(r.n)])),
+    topServices: topServices.map((r) => ({ name: r.name, count: num(r.n) })),
+    demandByHour: hourRows.map((r) => ({ hour: num(r.hour), count: num(r.n) })),
+    revenueRegisteredCents: revenueCents,
+  });
+});
+
+// Estado de respaldos (solo admin): configuración sin secretos +
+// último objeto en el bucket dedicado si el binding existe.
+adminRouter.get('/backups/status', adminOnly, async (c) => {
+  const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
+  const env = c.env as unknown as Record<string, unknown>;
+  const { getBackupConfigurationStatus } = await import('../integrations/backup');
+  const status = getBackupConfigurationStatus(c.env as never, 'export');
+  let latest: { key: string; uploaded: string; size: number } | null = null;
+  let objectCount: number | null = null;
+  const bucket = env.BACKUPS as R2Bucket | undefined;
+  if (bucket) {
+    try {
+      const listed = await bucket.list({ prefix: 'pandito-medical-ai/backups/', limit: 100 });
+      objectCount = listed.objects.length;
+      const sorted = [...listed.objects].sort((a, b) => b.uploaded.getTime() - a.uploaded.getTime());
+      if (sorted[0]) latest = {
+        key: sorted[0].key, uploaded: sorted[0].uploaded.toISOString(), size: sorted[0].size,
+      };
+    } catch { /* estado honesto: configurado pero no legible */ }
+  }
+  return c.json({
+    configured: status.enabled,
+    missing: status.reasons ?? [],
+    bucketBound: Boolean(bucket),
+    objectCount, latest,
+    cronEnabled: env.BACKUP_CRON_ENABLED === 'true',
+  });
+});
+
+
+adminRouter.post('/backups/run', adminOnly, async (c) => {
+  const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
+  const { exportEncryptedBackupToR2 } = await import('../integrations/backup');
+  const result = await exportEncryptedBackupToR2(c.env as never, { reason: 'manual' });
+  await audit(c, tenant, 'backup.manual', 'backup', undefined,
+    { status: result.status, code: result.code ?? null });
+  return c.json({
+    status: result.status, code: result.code ?? null,
+    objectBytes: result.objectBytes ?? null,
+    tableCount: result.tableCount ?? null, rowCount: result.rowCount ?? null,
+  }, result.status === 'stored' || result.status === 'already_exists' ? 200 : 422);
 });
 
 // ============================ CONVERSACIONES (Messenger / correo) ============================

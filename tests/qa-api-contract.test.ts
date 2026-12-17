@@ -134,6 +134,11 @@ const EXPECTED_WORKER_ROUTES = [
   'GET /api/admin/finance/summary',
   'GET /api/admin/settings/:key',
   'PUT /api/admin/settings/:key',
+  'GET /api/admin/crm',
+  'PATCH /api/admin/crm/:conversationId',
+  'GET /api/admin/metrics',
+  'GET /api/admin/backups/status',
+  'POST /api/admin/backups/run',
   'GET /api/admin/conversations',
   'GET /api/admin/conversations/human-queue',
   'GET /api/admin/conversations/:id/messages',
@@ -234,13 +239,13 @@ function frontCalls(): { calls: string[]; raw: number; parsed: number } {
 
 describe('QA contrato front↔worker (método HTTP + ruta)', () => {
   it('el worker declara exactamente las rutas del contrato, con su método', () => {
-    // Set exacto de 98 rutas método+ruta: 54 admin (47 de admin.ts
+    // Set exacto de 103 rutas método+ruta: 59 admin (52 de admin.ts
     // —incl. alta de consultorios POST /tenants solo superadmin— + 7
     // del portal de resultados) + 7 pública + 7 google + 18 auth
     // (incl. 5 MFA TOTP e invitaciones) + 5 webhooks (Messenger,
     // Zapier, Pabbly y Zernio) + 2 health/ready + 2 resultados
     // públicos (access/download) + 3 brand/resultados HTML.
-    expect(EXPECTED_WORKER_ROUTES).toHaveLength(98);
+    expect(EXPECTED_WORKER_ROUTES).toHaveLength(103);
     const bucket = (route: string) => {
       const path = route.split(' ')[1];
       if (path === '/api/health' || path === '/api/ready') return 'health';
@@ -253,7 +258,7 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       return acc;
     }, {});
     expect(counts).toEqual({
-      admin: 54, public: 7, google: 7, auth: 18, webhooks: 5, health: 2, brand: 3, results: 2,
+      admin: 59, public: 7, google: 7, auth: 18, webhooks: 5, health: 2, brand: 3, results: 2,
     });
     expect(workerRoutes()).toEqual(EXPECTED_WORKER_ROUTES);
   });

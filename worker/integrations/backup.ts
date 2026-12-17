@@ -163,7 +163,7 @@ export const BACKUP_TABLE_SPECS: readonly BackupTableSpec[] = [
   { name: 'appointment_slots', columns: ['id', 'tenant_id', 'appointment_id', 'doctor_id', 'clinic_id', 'slot_start', 'slot_end', 'created_at'], orderBy: ['id'] },
   { name: 'appointment_status_history', columns: ['id', 'tenant_id', 'appointment_id', 'from_status', 'to_status', 'changed_by', 'reason', 'created_at'], orderBy: ['id'] },
   { name: 'waitlist', columns: ['id', 'tenant_id', 'clinic_id', 'service_id', 'doctor_id', 'patient_id', 'appointment_id', 'full_name', 'phone', 'email', 'preferred_date', 'preferred_time', 'notify_channel', 'consent_given', 'consent_at', 'status', 'notes', 'created_at', 'updated_at'], orderBy: ['id'] },
-  { name: 'conversations', columns: ['id', 'tenant_id', 'patient_id', 'channel', 'external_id', 'status', 'ai_enabled', 'ai_paused', 'assigned_user_id', 'unread_count', 'last_message_at', 'created_at', 'updated_at'], orderBy: ['id'] },
+  { name: 'conversations', columns: ['id', 'tenant_id', 'patient_id', 'channel', 'external_id', 'status', 'ai_enabled', 'ai_paused', 'assigned_user_id', 'unread_count', 'last_message_at', 'created_at', 'updated_at', 'display_name'], orderBy: ['id'] },
   { name: 'messages', columns: ['id', 'tenant_id', 'conversation_id', 'channel', 'direction', 'sender_type', 'sender_user_id', 'external_message_id', 'body', 'metadata_json', 'status', 'created_at'], orderBy: ['id'] },
   { name: 'integrations', columns: ['id', 'tenant_id', 'provider', 'status', 'config_json', 'encrypted_config', 'last_tested_at', 'last_error', 'created_at', 'updated_at'], orderBy: ['id'] },
   { name: 'notification_templates', columns: ['id', 'tenant_id', 'key', 'channel', 'name', 'subject', 'body', 'variables_json', 'locale', 'is_active', 'created_at', 'updated_at'], orderBy: ['id'] },
@@ -175,6 +175,7 @@ export const BACKUP_TABLE_SPECS: readonly BackupTableSpec[] = [
   { name: 'provider_identities', columns: ['id', 'tenant_id', 'provider', 'page_id', 'psid', 'external_account_id', 'external_conversation_id', 'external_profile_id', 'conversation_id', 'created_at', 'updated_at'], orderBy: ['id'], optional: true },
   { name: 'lab_results', columns: ['id', 'tenant_id', 'patient_id', 'title', 'original_filename', 'content_type', 'size_bytes', 'sha256', 'r2_key', 'status', 'match_status', 'candidate_ids_json', 'uploaded_by_user_id', 'approved_by_user_id', 'approved_at', 'access_token_hash', 'access_code_hash', 'token_expires_at', 'notified_at', 'reminder_sent_at', 'viewed_at', 'download_count', 'failed_code_attempts', 'locked_until', 'created_at', 'updated_at'], orderBy: ['id'], optional: true },
   { name: 'booking_intakes', columns: ['tenant_id', 'conversation_id', 'state_json', 'phase', 'pending_question', 'slot_date', 'slot_time', 'created_at', 'updated_at'], orderBy: ['tenant_id', 'conversation_id'], optional: true },
+  { name: 'crm_cases', columns: ['tenant_id', 'conversation_id', 'stage_override', 'tags_json', 'assigned_user_id', 'follow_up_at', 'notes', 'created_at', 'updated_at'], orderBy: ['tenant_id', 'conversation_id'], optional: true },
   { name: 'google_calendar_connections', columns: ['id', 'tenant_id', 'doctor_id', 'calendar_id', 'encrypted_tokens', 'scopes', 'status', 'last_sync_at', 'created_at', 'updated_at'], orderBy: ['id'], optional: true },
 ] as const;
 

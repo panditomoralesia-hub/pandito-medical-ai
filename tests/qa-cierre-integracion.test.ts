@@ -206,7 +206,7 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
     // 7 public + 5 webhooks + health/ready + access/download y
     // /resultados del portal. Una ruta nueva o borrada debe
     // actualizar este conteo a propósito, no colarse con un umbral.
-    expect(backend.size).toBe(96);
+    expect(backend.size).toBe(101);
     expect(front.length).toBeGreaterThan(40);
   });
 

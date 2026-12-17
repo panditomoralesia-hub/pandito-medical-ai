@@ -629,6 +629,12 @@ export const adminApi = {
   financeSummary: <T = unknown>() => apiGet<T>('/api/admin/finance/summary'),
   getSettings: <T = unknown>(key: string) => apiGet<T>(`/api/admin/settings/${encodeURIComponent(key)}`),
   putSettings: <T = unknown>(key: string, body: unknown) => apiPut<T>(`/api/admin/settings/${encodeURIComponent(key)}`, body),
+  crm: <T = unknown>() => apiGet<T>('/api/admin/crm'),
+  patchCrm: <T = unknown>(conversationId: string, body: unknown) =>
+    apiPatch<T>(`/api/admin/crm/${encodeURIComponent(conversationId)}`, body),
+  metrics: <T = unknown>(days = 30) => apiGet<T>(`/api/admin/metrics${qs({ days })}`),
+  backupsStatus: <T = unknown>() => apiGet<T>('/api/admin/backups/status'),
+  runBackup: <T = unknown>() => apiPost<T>('/api/admin/backups/run'),
   conversations: <T = unknown>() => apiGet<T>('/api/admin/conversations'),
   // Cola humana: solo conteo + antigüedad, sin PII (badge del panel).
   humanQueue: <T = unknown>() => apiGet<T>('/api/admin/conversations/human-queue'),
