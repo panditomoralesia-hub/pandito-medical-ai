@@ -122,6 +122,13 @@ import {
   type PlannedJob,
 } from '../booking/appointments';
 import {
+  VACATION_CLOSURE_NOTICE,
+  VACATION_RETURN_DATE,
+  isVacationClosureDate,
+  isVacationClosureTenantSlug,
+  rangeCrossesVacationClosure,
+} from '../booking/vacation-closure';
+import {
   CLINICAL_MESSAGE,
   detectHardClinical,
   EMERGENCY_MESSAGE,
@@ -1438,7 +1445,7 @@ export function parseNaturalSlotChoice(
     return null;
   }
   const strongChoice =
-    /\b(me gustaria|quisiera|quiero|prefiero|elijo|escojo|me queda|me acomoda|agendar|agendeme|aparteme|apartar|reservar|confirmo|anoteme|me anota|dejeme|pongame)\b/.test(
+    /\b(me gustaria|me interesa|quisiera|quiero|prefiero|elijo|escojo|me queda|me acomoda|agendar|agendeme|aparteme|apartar|reservar|confirmo|anoteme|me anota|dejeme|pongame)\b/.test(
       t,
     );
   const softChoice =
@@ -1611,9 +1618,36 @@ export function bookingFlowState(
   const lastAssistant = assistantTexts[assistantTexts.length - 1] ?? '';
   const normalizedLast = normalizeForGuardrail(lastAssistant);
   const normalizedAssistants = assistantTexts.map(normalizeForGuardrail).join('\n');
+  // Contexto de la pregunta: si Inés acababa de pedir el nombre, una
+  // respuesta breve en minúsculas («ana lopez») SÍ es el nombre; sin
+  // ese contexto se mantiene la barrera anti-frases («Alguna
+  // recomendación» nunca se guarda como identidad).
+  let promptedName = false;
+  let namePromptPending = false;
+  for (const turn of [
+    ...history,
+    ...(userText ? [{ role: 'user' as const, content: userText }] : []),
+  ]) {
+    if (turn.role === 'assistant') {
+      namePromptPending =
+        /nombre completo|como se llama|a nombre de quien/.test(
+          normalizeForGuardrail(turn.content),
+        );
+    } else {
+      if (
+        namePromptPending &&
+        extractFullNameFromText(turn.content, true)
+      ) {
+        promptedName = true;
+      }
+      namePromptPending = false;
+    }
+  }
   const has = {
     nombre: Boolean(
-      collected?.fullName || allUser.some((t) => extractFullNameFromText(t)),
+      collected?.fullName ||
+        promptedName ||
+        allUser.some((t) => extractFullNameFromText(t)),
     ),
     telefono: Boolean(
       collected?.phone || allUser.some((t) => extractPhoneFromText(t)),
@@ -4200,15 +4234,33 @@ function cleanFullName(raw: string): string | null {
  * apellidos se redactan antes de DeepSeek, así que el modelo no es
  * la fuente confiable para guardarlos en ficha/Google.
  */
-export function extractFullNameFromText(text: string): string | null {
+export function extractFullNameFromText(
+  text: string,
+  prompted = false,
+): string | null {
   // «¿Puedo ir reglando?» es preparación, nunca nombre de la paciente.
   if (isStudyPreparationQuestion(text)) return null;
   // Una pregunta sin disparador explícito de nombre nunca es identidad
   // («¿Alguna recomendación?» se guardó como nombre falso 2026-12-15).
+  // Pero el nombre puede venir en otro renglón/cláusula del mismo
+  // mensaje («Va, muchas gracias / ¿El mío otra vez? / Galilea …» o
+  // «Claro que sí, Galilea …, ¿le mando foto de mi identificación?»,
+  // caso Galilea 2026-12-16): se revisan los segmentos sin pregunta
+  // y el tramo anterior al «¿», nunca la pregunta misma.
   if (
     /[?¿]/.test(text) &&
-    !/\b(me llamo|mi nombre(?: completo)? es|nombre completo\s*[:\-]|nombre\s*[:\-])\b/i.test(text)
+    !/\b(me llamo|mi nombre(?: completo)? es|el m[ií]o es|nombre completo\s*[:\-]|nombre\s*[:\-])\b/i.test(text)
   ) {
+    const segments = [
+      ...text.split(/\n|;/),
+      text.split('¿')[0] ?? '',
+    ];
+    for (const segment of segments) {
+      const clean = segment.replace(/,\s*$/, '').trim();
+      if (!clean || /[?¿]/.test(clean) || clean === text.trim()) continue;
+      const found = extractFullNameFromText(clean, prompted);
+      if (found) return found;
+    }
     return null;
   }
   const withoutEmail = normalizeObfuscatedEmail(text).replace(
@@ -4250,7 +4302,7 @@ export function extractFullNameFromText(text: string): string | null {
     return null;
   }
   const triggered = withoutEmail.match(
-    /(?:me llamo|mi nombre(?: completo)? es|nombre completo\s*[:\-]?|nombre\s*[:\-]|soy)\s+([\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){1,7})/iu,
+    /(?:me llamo|mi nombre(?: completo)? es|el m[ií]o es|nombre completo\s*[:\-]?|nombre\s*[:\-]|soy)\s+([\p{L}][\p{L}'-]*(?:\s+[\p{L}][\p{L}'-]*){1,7})/iu,
   );
   if (triggered) {
     const words = triggered[1].split(/\s+/);
@@ -4279,10 +4331,17 @@ export function extractFullNameFromText(text: string): string | null {
   const trimmed = withoutEmail
     .trim()
     .replace(
-      /^(?:claro\s+que\s+s[ií]|por\s+supuesto|desde\s+luego|con\s+gusto)(?:\s*[,:\-]\s*|\s+)/i,
+      /^(?:claro\s+que\s+s[ií]|por\s+supuesto(?:\s+que\s+s[ií])?|desde\s+luego|con\s+gusto|s[ií]\s*,?\s*claro)(?:\s*[,:\-]\s*|\s+)/i,
       '',
     )
-    .replace(/^(?:s[ií]\s*,\s*claro|claro|s[ií])\s*[,:\-]\s*/i, '')
+    .replace(
+      /^(?:muchas\s+gracias|gracias|perfecto|claro|s[ií]|va|ok|sale|hola)\s*[,:\-]\s*/i,
+      '',
+    )
+    .replace(
+      /\s*,\s*(?:ese\s+es\s+mi\s+nombre|para\s+servirle|a\s+sus\s+[oó]rdenes)\s*\.?\s*$/i,
+      '',
+    )
     .trim();
   // Nombre + teléfono en cualquier orden, con etiquetas Tel/cel,
   // emojis, guiones o saltos: se quita contacto/etiquetas/símbolos y
@@ -4328,7 +4387,7 @@ export function extractFullNameFromText(text: string): string | null {
       (w) => w === w.toUpperCase() || /^\p{Lu}/u.test(w),
     );
     const lowerComplete =
-      meaningful.length >= 3 &&
+      meaningful.length >= (prompted ? 2 : 3) &&
       meaningful.every((w) => w === w.toLowerCase());
     if (!proper && !lowerComplete) return null;
     return cleanFullName(bare);
@@ -4627,14 +4686,23 @@ async function contactFromConversation(
   if (!ctx.conversationId) return empty;
   const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const { results } = await env.DB.prepare(
-    `SELECT body, created_at FROM messages
-      WHERE tenant_id = ? AND conversation_id = ? AND direction = 'inbound'
+    `SELECT body, direction, created_at FROM messages
+      WHERE tenant_id = ? AND conversation_id = ?
         AND created_at >= ?
-      ORDER BY created_at DESC LIMIT 30`,
+      ORDER BY created_at DESC LIMIT 60`,
   )
     .bind(ctx.tenantId, ctx.conversationId, since)
-    .all<{ body: string; created_at: string }>()
-    .catch(() => ({ results: [] as { body: string; created_at: string }[] }));
+    .all<{ body: string; direction: string; created_at: string }>()
+    .catch(
+      () =>
+        ({
+          results: [] as {
+            body: string;
+            direction: string;
+            created_at: string;
+          }[],
+        }),
+    );
   let email: string | null = null;
   let fullName: string | null = null;
   let phone: string | null = null;
@@ -4644,25 +4712,40 @@ async function contactFromConversation(
   let emailCorrection = false;
   let fullNameCorrection = false;
   let phoneCorrection = false;
-  for (const row of results) {
+  // Cronológico: el dato más reciente manda y el nombre se extrae
+  // con el contexto de la pregunta inmediata anterior de Inés
+  // («ana lopez» tras pedir nombre completo sí cuenta; sin contexto
+  // una frase de dos palabras en minúsculas no se guarda).
+  let namePromptPending = false;
+  for (const row of [...results].reverse()) {
     const body = String(row.body ?? '');
+    if (row.direction !== 'inbound') {
+      namePromptPending =
+        /nombre completo|como se llama|a nombre de quien/.test(
+          normalizeForGuardrail(body),
+        );
+      continue;
+    }
     const correction = isContactCorrection(body);
-    if (!email) {
-      email = extractEmailFromText(body);
-      if (email) emailCorrection = correction;
+    const foundEmail = extractEmailFromText(body);
+    if (foundEmail) {
+      email = foundEmail;
+      emailCorrection = correction;
     }
-    if (!fullName) {
-      fullName = extractFullNameFromText(body);
-      if (fullName) fullNameCorrection = correction;
+    const foundName = extractFullNameFromText(body, namePromptPending);
+    if (foundName) {
+      fullName = foundName;
+      fullNameCorrection = correction;
     }
-    if (!phone) {
-      phone = extractPhoneFromText(body);
-      if (phone) phoneCorrection = correction;
+    namePromptPending = false;
+    const foundPhone = extractPhoneFromText(body);
+    if (foundPhone) {
+      phone = foundPhone;
+      phoneCorrection = correction;
     }
-    if (!coverage) coverage = extractCoverageFromText(body);
-    if (!visitType) visitType = extractVisitTypeFromText(body);
-    if (!emailDeclined) emailDeclined = extractEmailDeclinedFromText(body);
-    if (email && fullName && phone && coverage && visitType) break;
+    coverage = extractCoverageFromText(body) ?? coverage;
+    visitType = extractVisitTypeFromText(body) ?? visitType;
+    if (extractEmailDeclinedFromText(body)) emailDeclined = true;
   }
   return {
     email,
@@ -6784,6 +6867,7 @@ async function nextRealSlotOffer(
   env: IntegrationEnv,
   ctx: ToolContext,
   userText: string,
+  opts: { suppressVacationNotice?: boolean } = {},
 ): Promise<string> {
   const todayLocal = localDateOf(new Date(), tenantTimezone(env));
   const requested = requestedPreparationDate(userText, todayLocal);
@@ -6809,10 +6893,23 @@ async function nextRealSlotOffer(
     return '📅 ¿Qué día le acomoda para su chequeo? Atendemos de lunes a viernes y le confirmo los horarios reales de ese día.';
   }
   const requestedUnavailable = requested && first.date !== requested;
+  // Si la oferta salta el cierre de vacaciones (pidió un día cerrado
+  // o el primer lugar real ya es el regreso), Inés avisa el cierre
+  // antes de ofrecer: nunca ofrece del 24 dic al 3 ene.
+  const vacationNotice =
+    !opts.suppressVacationNotice &&
+    isVacationClosureTenantSlug(ctx.tenantSlug) &&
+    ((requested && isVacationClosureDate(requested)) ||
+      rangeCrossesVacationClosure(startDate, first.date)) &&
+    first.date >= VACATION_RETURN_DATE
+      ? `${VACATION_CLOSURE_NOTICE}\n`
+      : '';
   return [
-    requestedUnavailable
-      ? `📅 El ${dateLabelEs(requested)} no tengo disponibilidad. El siguiente día con horarios reales es el ${dateLabelEs(first.date)}:`
-      : `📅 Para agendar, el ${dateLabelEs(first.date)} tengo estos horarios reales:`,
+    `${vacationNotice}${
+      requestedUnavailable
+        ? `📅 El ${dateLabelEs(requested)} no tengo disponibilidad. El siguiente día con horarios reales es el ${dateLabelEs(first.date)}:`
+        : `📅 Para agendar, el ${dateLabelEs(first.date)} tengo estos horarios reales:`
+    }`,
     first.times.map((time) => `• ${time}`).join('\n'),
     '¿Cuál le acomoda?',
   ].join('\n');
