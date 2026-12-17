@@ -96,8 +96,10 @@ import {
   isWithin24hWindow,
   metaPageId,
   sendMessengerMessage,
+  sendMessengerTypingOn,
   verifyMessengerSignature,
 } from '../integrations/messenger';
+import { humanTypingPauseMs, sleepMs } from '../integrations/human-pause';
 import { clientIp, safeErrorName, sha256hex, timingSafeEqual } from '../lib/db';
 import { checkRateLimit } from '../lib/ratelimit';
 import {
@@ -963,6 +965,21 @@ async function processEvent(
       // timestamp ligeramente futuro por reloj de Meta/Zapier no bloquea
       // la respuesta inmediata. En transporte Zapier NO se llama Graph:
       // la respuesta sale al Catch Hook del segundo Zap.
+      // Pausa humana breve (Pandito 2026-12-16): que se sienta que
+      // Inés tarda en escribir. Meta directo además manda typing_on;
+      // Zapier no tiene esa acción en el Zap, solo la pausa. Guardrail
+      // urgente (emergencia) no espera. El entrante Zapier ya respondió
+      // 202 y esto corre en waitUntil/cron, sin timeout de Zapier.
+      const typingMs = humanTypingPauseMs({
+        text: reply,
+        elapsedMs: Date.now() - new Date(inboundAt).getTime(),
+        seed: eventKey,
+        urgent: Boolean(replyGuardrail && !needsHumanQueue),
+      });
+      if (typingMs > 0 && options.transport !== 'zapier') {
+        await sendMessengerTypingOn(env, { psid, lastInboundAt: inboundAt });
+      }
+      await sleepMs(typingMs);
       const sent: SendResult =
         options.transport === 'zapier'
           ? await sendZapierMessengerMessage(env, {
@@ -972,6 +989,7 @@ async function processEvent(
               messageId: eventKey,
               idempotencyKey: eventKey,
               lastInboundAt: inboundAt,
+              typingMs,
             })
           : await sendMessengerMessage(env, {
               psid,
