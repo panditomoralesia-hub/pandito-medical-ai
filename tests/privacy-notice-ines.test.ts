@@ -27,6 +27,28 @@ describe('aviso de privacidad en flujo (Abril 2026-12-16)', () => {
     expect(isPrivacyNoticeQuestion('¿Qué dice el aviso de privacidad?')).toBe(true);
     expect(isPrivacyNoticeQuestion('Pásame el link del aviso de privacidad')).toBe(true);
     expect(isPrivacyNoticeQuestion('Sí, acepto el aviso de privacidad')).toBe(false);
+    expect(isPrivacyNoticeQuestion('Me lo comparte por favor', history)).toBe(true);
+    expect(isPrivacyNoticeQuestion('Compártamelo por favor', history)).toBe(true);
+    expect(isPrivacyNoticeQuestion('Me lo comparte por favor', [
+      { role: 'assistant', content: '¿Me deja su correo electrónico?' },
+    ])).toBe(false);
+  });
+
+  it('«Me lo comparte» explica, da link y conserva la cita (Erika)', () => {
+    const erikaHistory = [
+      { role: 'assistant' as const, content: 'Seguimos con el viernes 18 de diciembre a las 7:20 p.m. ¿Es paciente recurrente o es su primera vez?' },
+      { role: 'user' as const, content: 'Es primera vez' },
+      { role: 'assistant' as const, content: 'Perfecto 😊 Solo me falta un detalle: ¿me confirma que acepta el aviso de privacidad para dejar registrada su cita?' },
+    ];
+    const reply = bookingContinuationFallback(
+      erikaHistory,
+      'Me lo comparte por favor',
+      collected,
+      '2026-12-16',
+    );
+    expect(reply).toContain('https://recepcionmedica.com/privacidad');
+    expect(reply).toContain('viernes 18 de diciembre a las 7:20 p.m.');
+    expect(reply).toContain('¿Acepta el aviso de privacidad para apartarla?');
   });
 
   it('explica breve, da link y conserva hoy 6:40 p.m.', () => {
