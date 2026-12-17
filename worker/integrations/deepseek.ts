@@ -8155,14 +8155,14 @@ export async function deterministicWaitlistReply(
   // aviso: el aviso automático de la lista sale por Messenger (y
   // por correo solo si lo deja). Con nombre+teléfono ya se puede
   // anotar tras confirmar privacidad; no se repite el correo.
-  const whatsappNoticePreference =
+  const noticeChannelPreference =
     /\b(whats\s*app|whatsapp|whats)\b/.test(normalizedUser) &&
     /\b(avis\w*|por|mejor)\b/.test(normalizedUser);
   const missing = !data.fullName
     ? '👩 ¿Me deja su nombre completo?'
     : !data.phone
       ? '📱 ¿Me deja su teléfono de WhatsApp o móvil?'
-      : !data.email && !data.emailDeclined && !whatsappNoticePreference
+      : !data.email && !data.emailDeclined && !noticeChannelPreference
         ? '📧 ¿Me deja su correo electrónico? Es para avisarle si se libera el espacio.'
         : null;
   if (missing) {
@@ -8182,7 +8182,7 @@ export async function deterministicWaitlistReply(
     flow.privacyConfirmed ||
     (askedWaitlistConfirmation && isAffirmativeBookingAcceptance(userText));
   if (!confirmed) {
-    const channelNote = whatsappNoticePreference
+    const channelNote = noticeChannelPreference
       ? 'El aviso automático sale por aquí, en Messenger, no por WhatsApp. '
       : '';
     return {

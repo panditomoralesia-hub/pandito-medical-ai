@@ -507,7 +507,7 @@ describe('ventana Messenger 24 h', () => {
       "json_remove(payload_json, '$.messengerPsidPending')",
     );
     expect(notifications.indexOf('delete payload.messengerPsidPending;')).toBeLessThan(
-      notifications.indexOf('await sendMessengerMessage'),
+      notifications.indexOf('await sendMessengerViaTransport'),
     );
     // Si el flag sigue vivo o el recipient no es PSID válido, no se inventa
     // destino: skipped_window sin llamar al adaptador con el teléfono.
@@ -1641,12 +1641,13 @@ describe('QA enlace seguro / dedupe / demo cero envíos / plantilla cálida', ()
   });
 });
 
-describe('procesador: Zapier honesto, DLQ y plantilla demo sembrada', () => {
-  const zapierEnv = (db: D1Database) =>
+describe('procesador: Meta honesto, DLQ y plantilla demo sembrada', () => {
+  // Sin setting messenger-provider el legado es Meta directo (Zapier
+  // retirado: ya no se deriva del entorno).
+  const metaEnv = (db: D1Database) =>
     procEnv(db, {
       META_PAGE_ID: '1121622451045438',
-      ZAPIER_BRIDGE_SECRET: 'secreto-puente-zapier-de-prueba-123456',
-      ZAPIER_OUTBOUND_WEBHOOK_URL: 'https://hooks.zapier.com/hooks/catch/123456/abcdef/',
+      META_PAGE_ACCESS_TOKEN: 'token-meta-de-prueba',
     });
   const messengerJob = () =>
     makeJob({
@@ -1661,26 +1662,27 @@ describe('procesador: Zapier honesto, DLQ y plantilla demo sembrada', () => {
       patient_psid: '1234567890123456',
     });
 
-  it('aviso por Zapier: log provider zapier y nota accepted_by_zapier en el job', async () => {
-    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }));
+  it('aviso por Meta: log provider meta_messenger y job sent limpio', async () => {
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ message_id: 'mid-meta-1' }) }));
     vi.stubGlobal('fetch', fetchMock);
     const { db, logs, finishes } = makeDb({
       jobs: [messengerJob()],
       state: messengerState(),
       inbound: { at: NOW.toISOString() },
     });
-    const summary = await processNotificationJobs(zapierEnv(db), NOW);
+    const summary = await processNotificationJobs(metaEnv(db), NOW);
     expect(summary).toMatchObject({ sent: 1, failed: 0, deadLetter: 0 });
-    expect(String((fetchMock.mock.calls[0] as unknown as [string])[0])).toContain('hooks.zapier.com');
+    expect(String((fetchMock.mock.calls[0] as unknown as [string])[0])).toContain('graph.facebook.com');
     // binds log: provider en [7], status en [9]
-    expect(logs[0][7]).toBe('zapier');
+    expect(logs[0][7]).toBe('meta_messenger');
     expect(logs[0][9]).toBe('sent');
-    // binds finish: lastError en [3] conserva la nota honesta
-    expect(String(finishes[0][3])).toContain('accepted_by_zapier');
+    // binds finish: lastError en [3]; Meta confirmado = sent limpio,
+    // sin nota accepted_by_* de puente.
+    expect(finishes[0][3]).toBeNull();
   });
 
   it('plantilla sembrada con «(Mensaje demo» cae a la default con emojis, sin demo', async () => {
-    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({}) }));
+    const fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ message_id: 'mid-meta-2' }) }));
     vi.stubGlobal('fetch', fetchMock);
     const { db } = makeDb({
       jobs: [messengerJob()],
@@ -1692,14 +1694,14 @@ describe('procesador: Zapier honesto, DLQ y plantilla demo sembrada', () => {
         is_active: 1,
       },
     });
-    const summary = await processNotificationJobs(zapierEnv(db), NOW);
+    const summary = await processNotificationJobs(metaEnv(db), NOW);
     expect(summary.sent).toBe(1);
     const sent = JSON.parse(
       String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body),
-    ) as Record<string, unknown>;
-    expect(String(sent.text)).toContain('✅ ¡Listo! Su cita quedó reservada 😊');
-    expect(String(sent.text)).toContain('📅');
-    expect(String(sent.text)).not.toContain('Mensaje demo');
+    ) as { message: { text: string } };
+    expect(sent.message.text).toContain('✅ ¡Listo! Su cita quedó reservada 😊');
+    expect(sent.message.text).toContain('📅');
+    expect(sent.message.text).not.toContain('Mensaje demo');
   });
 
   it('reintentos agotados: DLQ visible (dead_letter en last_error y resumen)', async () => {

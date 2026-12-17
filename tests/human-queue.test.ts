@@ -10,7 +10,8 @@
  * - Responder como persona pausa a Inés ANTES de enviar (verificado en
  *   el fetch saliente) y limpia el pendiente solo si el canal acepta;
  *   si falla, sigue esperando persona con Inés pausada, y si el
- *   reintento Zapier luego sale, el pendiente se limpia ahí.
+ *   reintento Zernio luego sale, el pendiente se limpia ahí.
+ * Transporte del mundo: Zernio activo (Zapier retirado).
  * - «Ya atendí · devolver a Inés» (resume-ai) reactiva solo ese hilo y
  *   se frena (409) si hay entrante sin responder, salvo force explícito
  *   de atención fuera del panel.
@@ -22,6 +23,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHmac } from 'node:crypto';
 import { hashSessionToken } from '../worker/auth/session';
 import worker from '../worker/index';
 import { processZapierMessengerQueue, webhooksRouter } from '../worker/routes/webhooks';
@@ -32,7 +34,7 @@ afterEach(() => vi.unstubAllGlobals());
 type Row = Record<string, unknown>;
 const HOST = 'https://clinica.example';
 const PAGE_ID = '1121622451045438';
-const SECRET = 'secreto-puente-zapier-cola-humana-123';
+const SECRET = 'secreto-webhook-zernio-cola-humana-123456';
 const norm = (v: unknown): string | number | null =>
   v === undefined || v === null ? null
     : typeof v === 'boolean' ? (v ? 1 : 0)
@@ -63,7 +65,7 @@ class RealD1 {
   readonly raw = new DatabaseSync(':memory:');
   constructor() {
     this.raw.exec('PRAGMA foreign_keys = ON;');
-    for (const f of ['0001_init.sql', '0002_fixes.sql']) {
+    for (const f of ['0001_init.sql', '0002_fixes.sql', '0003_zernio_provider_identities.sql']) {
       this.raw.exec(readFileSync(join(process.cwd(), 'migrations', f), 'utf8'));
     }
   }
@@ -120,6 +122,11 @@ async function makeWorld() {
     JSON.stringify({ page_id: PAGE_ID }),
   );
 
+  db.insert(
+    `INSERT INTO settings (tenant_id, key, value, is_public)
+     VALUES ('tenant-a', 'messenger-provider', ?, 0)`,
+    JSON.stringify({ active: 'zernio', shadow: [] }),
+  );
   const conv = (
     id: string, tenant: string, status: string, paused: number, unread: number,
     psid: string, inboundMinAgo: number, name: string,
@@ -143,6 +150,15 @@ async function makeWorld() {
        VALUES (?, ?, ?, 'messenger', 'inbound', 'patient', ?, 'received', ?)`,
       `msg-${id}`, tenant, id, `Mensaje privado de ${name}`, ago(inboundMinAgo),
     );
+    if (tenant === 'tenant-a') {
+      db.insert(
+        `INSERT INTO provider_identities
+           (id, tenant_id, provider, page_id, psid, external_account_id,
+            external_conversation_id, conversation_id)
+         VALUES (?, ?, 'zernio', ?, ?, 'acc-zernio-cola', ?, ?)`,
+        `pi-${id}`, tenant, PAGE_ID, psid, `conv-zernio-${id}`, id,
+      );
+    }
   };
   conv('conv-wait-old', 'tenant-a', 'pending', 1, 1, PSID.waitOld, 180, 'Paciente Espera Vieja');
   conv('conv-wait-new', 'tenant-a', 'pending', 1, 0, PSID.waitNew, 10, 'Paciente Espera Nueva');
@@ -167,8 +183,8 @@ async function makeWorld() {
     ASSETS: { fetch: async () => new Response('spa', { status: 200 }) },
     APP_ENV: 'production', DEMO_MODE: 'false', TIMEZONE: 'America/Mexico_City',
     APP_BASE_URL: HOST, META_PAGE_ID: PAGE_ID,
-    ZAPIER_BRIDGE_SECRET: SECRET,
-    ZAPIER_OUTBOUND_WEBHOOK_URL: 'https://hooks.zapier.com/hooks/catch/123456/abcdef/',
+    ZERNIO_API_KEY: 'zernio-api-key-cola-humana-1234567890',
+    ZERNIO_WEBHOOK_SECRET: SECRET,
     SESSION_SECRET: 'secreto-sesion-prueba-cola-humana',
   };
   const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext;
@@ -303,7 +319,7 @@ describe('cola humana: responder como persona y devolver a Inés', () => {
     });
     expect(res.status).toBe(201);
     const body = await jsonOf(res);
-    expect(body.delivery).toBe('accepted_by_zapier');
+    expect(body.delivery).toBe('accepted_by_zernio');
     expect(body.aiPaused).toBe(true);
     expect(body.waitingHuman).toBe(false);
     expect(pausedAtSend).toBe(1); // pausada antes del envío: no contesta encima
@@ -328,7 +344,7 @@ describe('cola humana: responder como persona y devolver a Inés', () => {
     expect(convRow(db, 'conv-wait-old')).toMatchObject({ status: 'pending', ai_paused: 1 });
   });
 
-  it('reintento Zapier de respuesta humana exitosa limpia el pendiente', async () => {
+  it('reintento Zernio de respuesta humana exitosa limpia el pendiente', async () => {
     const { db, env, req } = await makeWorld();
     vi.stubGlobal('fetch', vi.fn(async () => new Response('error', { status: 500 })));
     const failed = await req('/api/admin/conversations/conv-wait-old/reply', {
@@ -337,7 +353,7 @@ describe('cola humana: responder como persona y devolver a Inés', () => {
     expect((await jsonOf(failed)).waitingHuman).toBe(true);
     expect(convRow(db, 'conv-wait-old')).toMatchObject({ status: 'pending', ai_paused: 1 });
 
-    // El cron reintenta y Zapier acepta: ya fue atendida, sale de la
+    // El cron reintenta y Zernio acepta: ya fue atendida, sale de la
     // cola con Inés pausada (la persona sigue llevando el hilo).
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
     const summary = await processZapierMessengerQueue(env as never);
@@ -420,16 +436,36 @@ describe('cola humana: entrante nuevo con Inés pausada', () => {
     vi.stubGlobal('fetch', fetchMock);
     expect(convRow(db, 'conv-attended')).toMatchObject({ status: 'open', ai_paused: 1, unread_count: 0 });
 
-    const res = await webhooksRouter.request('/zapier/messenger', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Pandito-Zapier-Secret': SECRET },
-      body: JSON.stringify({
+    const raw = JSON.stringify({
+      id: 'evt_cola_humana_1',
+      event: 'message.received',
+      timestamp: new Date().toISOString(),
+      account: {
+        accountId: 'acc-zernio-cola', profileId: 'prof_1',
+        platform: 'facebook', pageId: PAGE_ID,
+      },
+      conversation: {
+        id: 'conv-zernio-conv-attended',
+        platformConversationId: PSID.attended,
+        participantId: PSID.attended,
+      },
+      message: {
+        id: 'msg_cola_humana_1',
+        conversationId: 'conv-zernio-conv-attended',
+        platformMessageId: 'mid.cola-humana-1',
         text: 'Hola, ¿sigue ahí?',
-        page_id: PAGE_ID,
-        psid: PSID.attended,
-        message_id: 'mid.cola-humana-1',
-        timestamp: Date.now(),
-      }),
+        attachments: [],
+        sender: { id: PSID.attended },
+        createdAt: new Date().toISOString(),
+      },
+    });
+    const res = await webhooksRouter.request('/zernio/messenger', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Zernio-Signature': createHmac('sha256', SECRET).update(raw).digest('hex'),
+      },
+      body: raw,
     }, { ...env, MESSENGER_TEST_PSID: PSID.attended } as never);
     expect(res.status).toBe(202);
     expect(convRow(db, 'conv-attended')).toMatchObject({

@@ -98,7 +98,7 @@ class SqliteD1 {
   constructor() {
     this.raw = new DatabaseSync(':memory:');
     this.raw.exec('PRAGMA foreign_keys = ON;');
-    for (const file of ['migrations/0001_init.sql', 'migrations/0002_fixes.sql']) {
+    for (const file of ['migrations/0001_init.sql', 'migrations/0002_fixes.sql', 'migrations/0003_zernio_provider_identities.sql']) {
       this.raw.exec(readFileSync(join(process.cwd(), file), 'utf8'));
     }
   }
@@ -1621,27 +1621,41 @@ describe('conversaciones: reply honesto y closed no se reabre', () => {
     }
   });
 
-  it('reply manual por Zapier: accepted_by_zapier y metadata completa para reintento', async () => {
+  it('reply manual por Zernio: accepted_by_zernio y metadata completa para reintento', async () => {
     const w = await makeWorld({
       APP_ENV: 'production',
       DEMO_MODE: 'false',
       META_PAGE_ID: '1121622451045438',
-      ZAPIER_BRIDGE_SECRET: 'secreto-puente-zapier-de-prueba-123456',
-      ZAPIER_OUTBOUND_WEBHOOK_URL: 'https://hooks.zapier.com/hooks/catch/123456/abcdef/',
+      ZERNIO_API_KEY: 'zernio-api-key-de-prueba-1234567890',
+      ZERNIO_WEBHOOK_SECRET: 'secreto-webhook-zernio-de-prueba-123456',
     });
+    // Transporte activo Zernio + mapeo de la conversación (Zapier
+    // retirado: el reply manual sale por el transporte del tenant).
+    w.db.insert(
+      `INSERT INTO settings (tenant_id, key, value, is_public)
+       VALUES ('tenant-a', 'messenger-provider', ?, 0)`,
+      JSON.stringify({ active: 'zernio', shadow: [] }),
+    );
+    w.db.insert(
+      `INSERT INTO provider_identities
+         (id, tenant_id, provider, page_id, psid, external_account_id,
+          external_conversation_id)
+       VALUES ('pi-1', 'tenant-a', 'zernio', '1121622451045438',
+               '1234567890123456', 'acc_zernio_1', 'conv_zernio_1')`,
+    );
     const convId = seedConversation(w);
     const originalFetch = globalThis.fetch;
-    let failHook = false;
+    let failSend = false;
     globalThis.fetch = (async () =>
-      new Response('{}', { status: failHook ? 500 : 200 })) as typeof fetch;
+      new Response('{}', { status: failSend ? 500 : 200 })) as typeof fetch;
     try {
       const res = await w.req(`/api/admin/conversations/${convId}/reply`, {
         user: 'user-admin-a', method: 'POST', body: { body: 'Respuesta manual' },
       });
       expect(res.status).toBe(201);
       const data = await jsonOf(res);
-      expect(data.delivery).toBe('accepted_by_zapier');
-      expect(String(data.detail)).toContain('accepted_by_zapier');
+      expect(data.delivery).toBe('accepted_by_zernio');
+      expect(String(data.detail)).toContain('accepted_by_zernio');
       let row = w.db.one(
         `SELECT status, metadata_json FROM messages
           WHERE conversation_id = ? AND direction = 'outbound' ORDER BY created_at DESC LIMIT 1`,
@@ -1649,16 +1663,16 @@ describe('conversaciones: reply honesto y closed no se reabre', () => {
       )!;
       expect(row.status).toBe('sent');
       let metadata = JSON.parse(String(row.metadata_json)) as Record<string, unknown>;
-      expect(metadata.delivery).toBe('accepted_by_zapier');
-      expect(metadata.transport).toBe('zapier');
+      expect(metadata.delivery).toBe('accepted_by_zernio');
+      expect(metadata.transport).toBe('zernio');
       expect(metadata.send_status).toBe('sent');
       expect(metadata.zapier_attempts).toBe(1);
       expect(metadata.page_id).toBe('1121622451045438');
       expect(typeof metadata.inbound_at).toBe('string');
 
-      // Si el Catch Hook falla, la fila queda recogible por el cron:
-      // transport zapier + send_status failed + attempts/inbound_at.
-      failHook = true;
+      // Si Zernio falla, la fila queda recogible por el cron:
+      // transport zernio + send_status failed + attempts/inbound_at.
+      failSend = true;
       const res2 = await w.req(`/api/admin/conversations/${convId}/reply`, {
         user: 'user-admin-a', method: 'POST', body: { body: 'Otra respuesta' },
       });
@@ -1673,7 +1687,7 @@ describe('conversaciones: reply honesto y closed no se reabre', () => {
       )!;
       expect(row.status).toBe('failed');
       metadata = JSON.parse(String(row.metadata_json)) as Record<string, unknown>;
-      expect(metadata.transport).toBe('zapier');
+      expect(metadata.transport).toBe('zernio');
       expect(metadata.send_status).toBe('failed');
       expect(metadata.zapier_attempts).toBe(1);
       expect(typeof metadata.inbound_at).toBe('string');

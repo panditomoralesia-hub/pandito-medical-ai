@@ -2385,7 +2385,7 @@ describe('QA pública: banner DEMO condicionado a tenant.isDemo (is_demo)', () =
 
   it('privacidad fallback: encargados, Inés, retención y ARCO, sin URLs crudas', () => {
     const site = normalizeSite(FALLBACK_SITE);
-    for (const encargado of ['Cloudflare', 'Meta', 'Zapier', 'Resend', 'DeepSeek', 'Google']) {
+    for (const encargado of ['Cloudflare', 'Meta', 'Zernio', 'Resend', 'DeepSeek', 'Google']) {
       expect(site.privacyBody).toContain(encargado);
     }
     expect(site.privacyBody).toContain('«Inés»');

@@ -96,7 +96,7 @@ describe('Punto 2: tenant real sin textos demo ni negación de correo', () => {
     expect(visible).not.toMatch(/\bdemo\b|demostraci[oó]n|no se promete|a[uú]n no env[ií]a/i);
     expect(site.faq.find(f => /confirmación o recordatorios/i.test(f.question))?.answer)
       .toBe(CONFIRMACION_REAL);
-    expect(site.privacyBody).toContain('Zapier');
+    expect(site.privacyBody).toContain('Zernio');
     expect(site.privacyBody).toContain('24 meses');
   });
 

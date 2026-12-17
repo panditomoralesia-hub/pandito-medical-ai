@@ -18,7 +18,7 @@ import {
   hasInformalTu,
 } from '../worker/integrations/templates';
 import type { IntegrationEnv } from '../worker/integrations/types';
-import { sendZapierMessengerMessage } from '../worker/integrations/zapier-messenger';
+import { sendMessengerViaTransport } from '../worker/integrations/messenger-transport';
 
 const NOW = new Date('2027-01-04T15:00:00.000Z');
 const PSID = '1234567890123456';
@@ -36,41 +36,30 @@ const timeoutError = (): Error =>
   });
 
 describe('transporte: timeout ambiguo = unknown_maybe_sent, rechazo HTTP = failed', () => {
-  const zapierEnv = {
-    DB: {} as D1Database,
-    APP_ENV: 'production',
-    DEMO_MODE: 'false',
-    ZAPIER_BRIDGE_SECRET: 'secreto-puente-zapier-de-prueba-123456',
-    ZAPIER_OUTBOUND_WEBHOOK_URL:
-      'https://hooks.zapier.com/hooks/catch/123456/abcdef/',
-  } as IntegrationEnv;
-  const zapierInput = {
-    psid: PSID,
-    text: 'Recordatorio sintético',
-    lastInboundAt: new Date(NOW.getTime() - HOUR).toISOString(),
-    now: NOW,
-  };
-
-  it('Zapier sin respuesta (timeout): unknown_maybe_sent, no failed reintentable', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => {
-        throw timeoutError();
-      }),
+  it('Zapier retirado: envío por ese transporte = not_configured, cero fetch', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await sendMessengerViaTransport(
+      {
+        DB: {} as D1Database,
+        APP_ENV: 'production',
+        DEMO_MODE: 'false',
+        ZAPIER_BRIDGE_SECRET: 'secreto-puente-zapier-de-prueba-123456',
+        ZAPIER_OUTBOUND_WEBHOOK_URL:
+          'https://hooks.zapier.com/hooks/catch/123456/abcdef/',
+      } as IntegrationEnv,
+      {
+        tenantId: 'tenant-sint',
+        transport: 'zapier',
+        psid: PSID,
+        text: 'Recordatorio sintético',
+        lastInboundAt: new Date(NOW.getTime() - HOUR).toISOString(),
+        now: NOW,
+      },
     );
-    const result = await sendZapierMessengerMessage(zapierEnv, zapierInput);
-    expect(result.status).toBe('unknown_maybe_sent');
-    expect(result.detail).toContain('unknown_maybe_sent');
-    expect(result.detail).toContain('NO se reintenta a ciegas');
-  });
-
-  it('Zapier HTTP 500: rechazo definitivo, failed (reintentable como antes)', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response('error', { status: 500 })),
-    );
-    const result = await sendZapierMessengerMessage(zapierEnv, zapierInput);
-    expect(result.status).toBe('failed');
+    expect(result.status).toBe('not_configured');
+    expect(result.provider).toBe('zapier');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   const graphEnv = {
@@ -339,9 +328,8 @@ function makeEnv(db: D1Database): IntegrationEnv {
     APP_ENV: 'production',
     DEMO_MODE: 'false',
     APP_BASE_URL: 'https://clinica.example',
-    ZAPIER_BRIDGE_SECRET: 'secreto-puente-zapier-de-prueba-123456',
-    ZAPIER_OUTBOUND_WEBHOOK_URL:
-      'https://hooks.zapier.com/hooks/catch/123456/abcdef/',
+    // Legado sin setting = Meta directo (Zapier retirado).
+    META_PAGE_ACCESS_TOKEN: 'token-meta-de-prueba',
     RESEND_API_KEY: 'clave-resend-prueba-local',
     RESEND_FROM_EMAIL: 'Consultorio Ejemplo <citas@clinica.example>',
   };
@@ -405,7 +393,7 @@ describe('procesador: métricas y terminales de ventana/timeout/frescura', () =>
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('timeout Zapier sin correo de rescate: unknown terminal, sin reintento', async () => {
+  it('timeout Meta sin correo de rescate: unknown terminal, sin reintento', async () => {
     const fetchMock = vi.fn(async () => {
       throw timeoutError();
     });
@@ -431,11 +419,11 @@ describe('procesador: métricas y terminales de ventana/timeout/frescura', () =>
     expect(String(finishes[0]?.[3])).toContain('unknown_maybe_sent');
   });
 
-  it('timeout Zapier con rescate a correo: sent por correo, unknown contado, sin reenviar Messenger', async () => {
+  it('timeout Meta con rescate a correo: sent por correo, unknown contado, sin reenviar Messenger', async () => {
     const urls: string[] = [];
     const fetchMock = vi.fn(async (url: string) => {
       urls.push(url);
-      if (url.includes('hooks.zapier.com')) throw timeoutError();
+      if (url.includes('graph.facebook.com')) throw timeoutError();
       return resendOk();
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -455,7 +443,7 @@ describe('procesador: métricas y terminales de ventana/timeout/frescura', () =>
       unknownMaybeSent: 1,
       fallbackEmail: 1,
     });
-    expect(urls.filter((u) => u.includes('hooks.zapier.com'))).toHaveLength(1);
+    expect(urls.filter((u) => u.includes('graph.facebook.com'))).toHaveLength(1);
     expect(urls.filter((u) => u.includes('api.resend.com'))).toHaveLength(1);
     expect(finishes[0]?.[0]).toBe('sent');
     expect(String(finishes[0]?.[3])).toContain('unknown_maybe_sent');

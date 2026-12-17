@@ -207,7 +207,15 @@ describe('QA servicios prohibidos', () => {
       // Validador anti-entrega de resultados: nombra WhatsApp solo para
       // BLOQUEAR que el modelo prometa entregar resultados por ahí.
       || (file === 'worker/integrations/deepseek.ts'
-        && line.includes('(por correo|por whatsapp|por email|a su correo|a tu correo)'));
+        && line.includes('(por correo|por whatsapp|por email|a su correo|a tu correo)'))
+      // Lista de espera Jacqueline 2026-12-17: detector de preferencia
+      // y aclaración negativa exacta. Reconoce que pidió aviso por
+      // WhatsApp solo para decir que el aviso sale por Messenger; no
+      // crea canal, envío ni automatización por WhatsApp.
+      || (file === 'worker/integrations/deepseek.ts'
+        && line.includes('/\\b(whats\\s*app|whatsapp|whats)\\b/.test(normalizedUser)'))
+      || (file === 'worker/integrations/deepseek.ts'
+        && line.includes('El aviso automático sale por aquí, en Messenger, no por WhatsApp.'));
     for (const f of codeFiles) {
       readFileSync(f, 'utf8').split('\n').forEach((line, i) => {
         // Comentarios de exclusión no son uso funcional: p. ej.

@@ -8,7 +8,7 @@
  *      mismo horario (409) → manage → reagendar → cancelar → el
  *      horario vuelve a estar libre.
  *   2. Admin cola humana: human-queue sin PII → abrir hilo (marca
- *      leído) → responder como persona (Zapier mock) → cola en 0 →
+ *      leído) → responder como persona (Meta mock) → cola en 0 →
  *      «Ya atendí · devolver a Inés» → anónimo 401.
  *   3. Messenger (tools con mocks): get_available_slots →
  *      request_appointment → un PSID ajeno NO puede cancelar →
@@ -22,9 +22,9 @@
  *     el tenant, clínica, doctora, servicio, paciente, PSID, correo y
  *     teléfono de aquí son inventados (@example.com / 462 000 01xx).
  *   - fetch global SIEMPRE mockeado con allowlist cerrada
- *     (api.resend.com, hooks.zapier.com): cualquier otro host truena el
- *     test. Cero mensajes a pacientes, cero DeepSeek, cero Google,
- *     cero Meta. Las claves del env son cadenas sintéticas obvias.
+ *     (api.resend.com, graph.facebook.com): cualquier otro host truena
+ *     el test. Cero mensajes a pacientes, cero DeepSeek, cero Google.
+ *     Las claves del env son cadenas sintéticas obvias.
  *   - No despliega, no toca .wrangler/state, no usa el navegador.
  *
  * Cómo correr SOLO esto (no arrastra la suite completa):
@@ -212,15 +212,16 @@ async function makeWorld() {
     META_PAGE_ID: PAGE_ID,
     // Claves sintéticas obvias: solo sirven para que los adaptadores
     // crean estar configurados y llamen al fetch mockeado.
-    ZAPIER_BRIDGE_SECRET: 'secreto-sintetico-zapier-e2e-123456',
-    ZAPIER_OUTBOUND_WEBHOOK_URL: 'https://hooks.zapier.com/hooks/catch/000000/sintetico/',
+    // Legado sin setting messenger-provider = Meta directo (Zapier
+    // retirado); el token sintético solo llama al fetch mockeado.
+    META_PAGE_ACCESS_TOKEN: 'token-falso-meta-e2e',
     RESEND_API_KEY: ['re','clave','sintetica','no','real'].join('_'),
     RESEND_FROM_EMAIL: 'Clínica Sintética <avisos@citas.example.com>',
     SESSION_SECRET: ['secreto','sesion','sintetico','no','real'].join('-'),
   };
   // Booking web corre en demo explícito (sin Turnstile, avisos
   // test_logged); admin/Messenger en producción simulada para que el
-  // puente Zapier/Resend sí intente salir… al mock.
+  // transporte Meta/Resend sí intente salir… al mock.
   const demoEnv = { ...baseEnv, APP_ENV: 'demo', DEMO_MODE: 'true' } as unknown as Env;
   const prodEnv = { ...baseEnv, APP_ENV: 'production', DEMO_MODE: 'false' } as unknown as Env;
   const ctx = {
@@ -249,7 +250,7 @@ async function makeWorld() {
 
 /**
  * fetch mock con allowlist cerrada: registra cada URL y truena si algo
- * intenta salir a un host no previsto (Meta/DeepSeek/Google incluidos).
+ * intenta salir a un host no previsto (DeepSeek/Google incluidos).
  */
 function installFetchMock() {
   const calls: string[] = [];
@@ -264,8 +265,8 @@ function installFetchMock() {
     if (host === 'api.resend.com') {
       return new Response(JSON.stringify({ id: 'email-sintetico-e2e' }), { status: 200 });
     }
-    if (host === 'hooks.zapier.com') {
-      return new Response(JSON.stringify({ status: 'success' }), { status: 200 });
+    if (host === 'graph.facebook.com') {
+      return new Response(JSON.stringify({ message_id: 'mid-sintetico-e2e' }), { status: 200 });
     }
     throw new Error(`E2E sintético: fetch a host no permitido (${host}); todo debe ser mock`);
   });
@@ -439,17 +440,17 @@ describe('E2E sintético · admin cola humana', () => {
     expect(db.one('SELECT unread_count FROM conversations WHERE id = ?', 'conv-e2e')
       ?.unread_count).toBe(0);
 
-    // Responder como persona: sale solo al Catch Hook mockeado.
+    // Responder como persona: sale solo a Graph mockeado.
     const replyRes = await req(
       prodEnv, `${HOST}/api/admin/conversations/conv-e2e/reply`,
       { method: 'POST', auth: true, body: { body: 'Hola, le atiende una persona (sintético).' } },
     );
     expect(replyRes.status).toBe(201);
     const reply = await jsonOf(replyRes);
-    expect(reply.delivery).toBe('accepted_by_zapier');
+    expect(reply.delivery).toBe('sent');
     expect(reply.waitingHuman).toBe(false);
     expect(calls.length).toBeGreaterThan(0);
-    expect(calls.every((u) => new URL(u).hostname === 'hooks.zapier.com')).toBe(true);
+    expect(calls.every((u) => new URL(u).hostname === 'graph.facebook.com')).toBe(true);
 
     const queueAfter = await jsonOf(await req(
       prodEnv, `${HOST}/api/admin/conversations/human-queue`, { auth: true },
@@ -568,9 +569,9 @@ describe('E2E sintético · Messenger booking/cancel/reschedule (tools, mocks)',
     }) as Row;
     expect((slotsAfter.slots as Row[]).map((s) => String(s.startAt))).toContain(slotB);
 
-    // Todo lo que "salió" fue a los mocks de Resend/Zapier; nada más.
+    // Todo lo que "salió" fue a los mocks de Resend/Meta; nada más.
     for (const url of calls) {
-      expect(['api.resend.com', 'hooks.zapier.com']).toContain(new URL(url).hostname);
+      expect(['api.resend.com', 'graph.facebook.com']).toContain(new URL(url).hostname);
     }
   });
 });
