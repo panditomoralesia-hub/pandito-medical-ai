@@ -38,6 +38,19 @@ normativo. Código: `worker/integrations/retention.ts`, hook en
 | Contadores antibots | Al vencer su ventana | Borrar `rate_limits` expirados |
 | Sesiones admin | Al expirar | Borrar sesiones expiradas |
 
+## Tablas nuevas: solo conteo, sin purga
+
+`provider_identities`, `user_invitations`, `lab_results`,
+`lab_result_access_logs`, `booking_intakes`, `crm_cases`, `ai_turns`,
+`ai_model_calls` y `ops_incidents` (migraciones 0003-0009) aparecen en
+el dry-run como `dryRunOnlyCounts` (+ `dryRunOnlyTotal`), con el corte
+análogo más conservador (conversaciones/auditoría 12 meses, resultados
+24 meses y solo terminales, incidentes solo resueltos) y el mismo lote
+de 500. **Nunca se purgan en este job, ni con la purga activada**:
+falta definir su plazo legal; el conteo es visibilidad para definirlo.
+Si una migración no está aplicada, su conteo va en 0 y la tabla se
+nombra en `dryRunOnlyUnavailable`. Estos conteos no entran en `total`.
+
 ## Guardas (nunca se toca)
 
 - **Citas futuras/activas**: toda categoría ligada a una paciente se

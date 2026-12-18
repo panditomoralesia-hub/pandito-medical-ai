@@ -42,7 +42,7 @@ Admin (sesión + CSRF same-origin, tenant de la sesión; recepción no entra):
 
 | Ruta | Quién | Qué hace |
 |---|---|---|
-| `GET /api/admin/results` | doctor, clinic_admin | Lista del tenant (sin hashes, sin clave R2, correos de candidatas enmascarados) |
+| `GET /api/admin/results` | doctor, clinic_admin | Los 100 más recientes del tenant + `truncated`/`limit` (LIMIT 101: `truncated` solo si hay más de 100; la búsqueda/filtro del panel solo revisa lo cargado). Sin hashes, sin clave R2, correos de candidatas enmascarados; candidatas también con `patientId` ya asignado mientras está pendiente, para corregir antes de aprobar |
 | `POST /api/admin/results` | doctor, clinic_admin | Subida multipart `file`, `title?`, `patientName?`, `patientId?` |
 | `POST /api/admin/results/:id/match` | doctor, clinic_admin | `{patientId}` confirma paciente (mismo tenant) |
 | `GET /api/admin/results/:id/file` | **solo doctor** | Vista previa antes de aprobar (solo `pending_match`/`pending_approval`); nombre genérico, no-store, auditada |
@@ -103,6 +103,11 @@ viaja al servidor ni queda en logs, y el código va en el cuerpo POST.
 - **Aprobación humana**: sin aprobación de la doctora no hay token, ni
   código, ni aviso. Un resultado ambiguo o sin paciente no se puede
   aprobar (409) hasta confirmarlo a mano.
+- **`notified` manda**: aprobar/reenviar responde `notified` y el panel
+  lo refleja en el toast (si el aviso no salió, aviso ámbar con el
+  siguiente paso, nunca «reenviado» a secas). Al emitir liga nueva se
+  limpia `notified_at`: solo vuelve si ese aviso sale, así la tarjeta
+  no dice «avisado» con la fecha de una liga anterior ya invalidada.
 - **Match conservador**: nombre normalizado (sin acentos, sin palabras
   como «resultado/papanicolaou», sin extensión ni dígitos). Exacto y
   único = `exact`; duplicado o parcial fuerte (≥2 tokens y ≥66% del

@@ -494,7 +494,11 @@ y tests **no** afirma suite/build finales verdes sobre el árbol congelado
 
 El front llama a todo el set salvo `GET /api/ready` (monitor ops), el
 callback OAuth de Google, los webhooks, el setup único `setup-admin`,
-las invitaciones y el portal público de resultados (páginas del
+la página de aceptar invitación (`GET /api/auth/invite` +
+`POST /api/auth/invite/accept`, del Worker; el alta
+`POST /api/auth/invitations` sí la llama la vista Equipo del panel,
+solo clinic_admin/superadmin, y muestra `email.status` y el
+vencimiento) y el portal público de resultados (páginas del
 Worker), la landing de marca, `GET /api/auth/mfa` (el estado MFA viaja
 en el payload de `GET /api/auth/sessions`), el alta de consultorios
 `POST /api/admin/tenants` (solo superadmin, sin UI todavía), la vista
