@@ -7,6 +7,7 @@ import { authRouter } from '../worker/routes/auth';
 type Row = Record<string, unknown>;
 class FakeD1 {
   users: Row[] = [{ id:'owner', tenant_id:null, email:'owner@example.com', password_hash:'x', full_name:'Owner', role:'superadmin', is_active:1, mfa_enabled:0 }];
+  doctors: Row[] = [{ id:'doctor-1', tenant_id:'ginecologia', user_id:null, full_name:'Dra. Prueba', email:null, is_active:1 }];
   invites: Row[] = [];
   sessions = new Map<string, Row>();
   auditLog: Row[] = [];
@@ -45,15 +46,32 @@ class FakeD1 {
               return {success:true,meta:{changes:1}};
             }
             if (sql.includes('UPDATE user_invitations SET accepted_at')) {
-              const inv=db.invites.find(x=>x.id===args[3]);
-              if(!inv||inv.accepted_at||inv.revoked_at||String(inv.expires_at)<=String(args[4])||db.users.some(u=>String(u.email).toLowerCase()===String(args[5]).toLowerCase())) return {success:true,meta:{changes:0}};
-              inv.accepted_at=args[0]; inv.accepted_user_id=args[1]; inv.updated_at=args[2];
+              const inv=db.invites.find(x=>x.id===args[2]);
+              if(!inv||inv.accepted_at||inv.revoked_at||String(inv.expires_at)<=String(args[3])||db.users.some(u=>String(u.email).toLowerCase()===String(args[4]).toLowerCase())) return {success:true,meta:{changes:0}};
+              inv.accepted_at=args[0]; inv.updated_at=args[1];
               return {success:true,meta:{changes:1}};
             }
             if (sql.includes('INSERT INTO users')) {
-              const inv=db.invites.find(x=>x.id===args[4]&&x.accepted_user_id===args[5]);
+              const inv=db.invites.find(x=>x.id===args[4]&&x.accepted_at===args[5]&&!x.accepted_user_id);
               if(!inv) return {success:true,meta:{changes:0}};
               db.users.push({id:args[0],tenant_id:inv.tenant_id,email:inv.email,password_hash:args[1],full_name:inv.full_name,role:inv.role,is_active:1,mfa_enabled:0});
+              return {success:true,meta:{changes:1}};
+            }
+            if (sql.includes('UPDATE user_invitations SET accepted_user_id')) {
+              // FK real: accepted_user_id solo puede apuntar a un usuario ya insertado.
+              if(!db.users.some(u=>u.id===args[0])) throw new Error('FOREIGN KEY constraint failed');
+              const inv=db.invites.find(x=>x.id===args[2]&&x.accepted_at===args[3]&&!x.accepted_user_id);
+              if(!inv) return {success:true,meta:{changes:0}};
+              inv.accepted_user_id=args[0]; inv.updated_at=args[1];
+              return {success:true,meta:{changes:1}};
+            }
+            if (sql.includes('UPDATE doctors SET user_id')) {
+              const user=db.users.find(u=>u.id===args[8]&&u.tenant_id===args[9]&&u.role==='doctor'&&u.is_active===1);
+              const candidates=db.doctors.filter(d=>d.tenant_id===args[2]&&!d.user_id&&d.is_active===1
+                && (String(d.full_name).trim().toLowerCase()===String(args[3]).trim().toLowerCase()
+                  || (d.email && String(d.email).toLowerCase()===String(args[4]).toLowerCase())));
+              if(!user||candidates.length!==1) return {success:true,meta:{changes:0}};
+              candidates[0].user_id=args[0]; candidates[0].updated_at=args[1];
               return {success:true,meta:{changes:1}};
             }
             if (sql.includes('INSERT INTO audit_logs')) { db.auditLog.push({args}); return {success:true,meta:{changes:1}}; }
@@ -89,6 +107,8 @@ describe('invitación segura al panel', () => {
     const accept = () => app.request('/api/auth/invite/accept',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:match![1],password:'contrasena-segura-123',passwordConfirmation:'contrasena-segura-123'})},env);
     expect((await accept()).status).toBe(201);
     expect(db.users.find(u=>u.email==='doctor@example.com')?.role).toBe('doctor');
+    expect(db.invites[0].accepted_user_id).toBe(db.users.find(u=>u.email==='doctor@example.com')?.id);
+    expect(db.doctors[0].user_id).toBe(db.users.find(u=>u.email==='doctor@example.com')?.id);
     expect((await accept()).status).toBe(410);
     vi.unstubAllGlobals();
   });
