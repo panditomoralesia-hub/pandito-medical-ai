@@ -211,19 +211,18 @@ export function buildAppointmentConfirmation(
   if (masked) lines.push(`📧 Correo: ${masked}`);
   lines.push('', STUDY_REQUIREMENTS_BLOCK, '');
   if (input.emailNote && masked) {
-    // Texto honesto de canales: correo garantizado; Messenger solo si
-    // la ventana de 24 h sigue abierta cuando toque recordar. En un
-    // recordatorio por Messenger no se dice «su confirmación».
+    // Solo el canal de correo, sin explicación interna de la ventana
+    // de Messenger (Pandito 2026-12-17: eso no va a la paciente). En
+    // un recordatorio por Messenger no se dice «su confirmación».
     lines.push(
       input.reminder
         ? '📩 Este recordatorio también le llega a su correo.'
         : '📩 Su confirmación y sus recordatorios le llegan a su correo.',
-      '💬 Por Messenger solo podemos recordarle si nos escribió en las últimas 24 horas.',
       '',
     );
   } else if (input.remindersNote && !input.reminder) {
     lines.push(
-      '📩 Sus recordatorios le llegarán por este correo; por Messenger solo si nos escribió en las últimas 24 horas.',
+      '📩 Sus recordatorios le llegarán por este correo.',
       '',
     );
   }

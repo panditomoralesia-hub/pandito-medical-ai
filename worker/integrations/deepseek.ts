@@ -8607,6 +8607,49 @@ export function isPoliteGreetingOnly(text: string): boolean {
   return /^(buen dia|buenos dias|buena tarde|buenas tardes|buena noche|buenas noches|hola|hola buen dia|hola buenos dias|buenas|hola buenas|buen dia gracias)$/.test(t);
 }
 
+function greetingLabelFor(text: string): string {
+  const t = normalizeForGuardrail(text);
+  if (/buenas tardes|buena tarde/.test(t)) return 'Buenas tardes';
+  if (/buenas noches|buena noche/.test(t)) return 'Buenas noches';
+  if (/buenos dias|buen dia/.test(t)) return 'Buenos días';
+  return 'Hola';
+}
+
+/**
+ * Saludo suelto tras confirmación/recordatorio (captura 2026-12-17):
+ * la paciente escribió «Buenas tardes» y cayó en «¿Me repite su
+ * pregunta?». Si el último mensaje de Inés fue la confirmación o el
+ * recordatorio de su cita, se responde con ese contexto (fecha/hora
+ * reales de ese mensaje), sin pedir que repita nada y sin reiniciar
+ * presentación/precio. Solo manda el ÚLTIMO mensaje de la asistente:
+ * si después ya se pidió un dato, el flujo normal sigue.
+ */
+export function appointmentContextGreetingReply(
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+): string | null {
+  if (!isPoliteGreetingOnly(userText)) return null;
+  const lastAssistant = [...history].reverse().find((h) => h.role === 'assistant');
+  if (!lastAssistant) return null;
+  const normalized = normalizeForGuardrail(lastAssistant.content);
+  const isAppointmentNotice =
+    /le recordamos su cita|su cita quedo reservada|su cita quedo reagendada/.test(normalized) ||
+    (/folio:/.test(normalized) && /fecha:/.test(normalized) && /hora:/.test(normalized));
+  if (!isAppointmentNotice) return null;
+  const field = (label: string): string => {
+    const match = lastAssistant.content.match(
+      new RegExp(`^[^\n]*${label}:\s*([^\n]+)$`, 'im'),
+    );
+    return (match?.[1] ?? '').replace(/\s+/g, ' ').trim();
+  };
+  const date = field('Fecha');
+  const time = field('Hora');
+  const when = [date ? `del ${date}` : '', time ? `a las ${time}` : '']
+    .filter(Boolean)
+    .join(' ');
+  return `${greetingLabelFor(userText)} 😊 ¿Todo correcto con su cita${when ? ` ${when}` : ''} o necesita algún cambio?`;
+}
+
 /**
  * Lista de espera por Messenger (Jacqueline 2026-12-17): pidió que la
  * consideraran si se desocupaba un espacio e Inés contestó que no se
@@ -9584,6 +9627,25 @@ export async function runAssistant(
       transferredToHuman: false,
     };
   }
+  // Saludo tras confirmación/recordatorio: contexto de su cita,
+  // nunca «repita su pregunta» (captura 2026-12-17). Si el aviso no
+  // quedó en el historial, se busca su cita próxima real por PSID.
+  if (isPoliteGreetingOnly(userText) && !wantsCancel && !wantsReschedule) {
+    const greetingReply = appointmentContextGreetingReply(userText, history);
+    if (greetingReply) {
+      return { reply: greetingReply, status: 'ok', toolsUsed: [], transferredToHuman: false };
+    }
+    if (history.some((h) => h.role === 'assistant') && !flowState.active) {
+      const upcoming = await findOwnUpcomingAppointments(env, ctx).catch(() => []);
+      const next = upcoming[0];
+      if (next) {
+        return {
+          reply: `${greetingLabelFor(userText)} 😊 ¿Todo correcto con su cita del ${formatAppointmentLocal(env, next.starts_at)} o necesita algún cambio?`,
+          status: 'ok', toolsUsed: [], transferredToHuman: false,
+        };
+      }
+    }
+  }
   // Gracias/saludo en pleno flujo (caso Ana 2026-12-17): no se
   // cierra la plática con la cita a medias; se sigue con el dato
   // faltante o la confirmación final, sin repetir datos.
@@ -9625,6 +9687,9 @@ export async function runAssistant(
     if (continuation) return continuation;
     if (isThanksOrFarewellOnly(userText)) {
       return 'Con gusto 😊 Que tenga un excelente día.';
+    }
+    if (isPoliteGreetingOnly(userText) && history.some((h) => h.role === 'assistant')) {
+      return `${greetingLabelFor(userText)} 😊 ¿En qué le puedo ayudar con su cita o con información del chequeo?`;
     }
     const info = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
     if (info) return info;

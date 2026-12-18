@@ -243,6 +243,10 @@ describe('QA precio: chequeo $1,200 / 40 min en seed', () => {
           if (/m[áa]ximo|tope/i.test(before)) continue;
           // $1,000 solo como consulta sola distinguida en la misma línea.
           if (m[0] === '$1,000' && /consulta sola/i.test(line)) continue;
+          // $2,500 en brand.ts es la suscripción de Recepcion Medica
+          // (secretaria virtual por consultorio), no el chequeo; la
+          // línea SEO minificada también menciona «chequeo».
+          if (m[0] === '$2,500' && f.rel === 'worker/routes/brand.ts') continue;
           if (m[0] !== '$1,200' && m[0] !== '$0') malos.push(`${f.rel}:${i + 1} ${m[0]} ${line.trim().slice(0, 120)}`);
         }
         for (const m of line.matchAll(/amountPesos:\s*'(\d+)'/g)) {

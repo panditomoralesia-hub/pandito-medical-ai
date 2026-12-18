@@ -46,7 +46,7 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/", "/index.html", "/manifest.webmanifest", "/offline.html", "/offline", "/manage", "/manage/*", "/admin", "/admin/*", "/privacidad", "/privacidad/*", "/terminos", "/terminos/*", "/eliminar-datos", "/eliminar-datos/*", "/robots.txt", "/sitemap.xml", "/resultados"]
+    "run_worker_first": ["/api/*", "/", "/index.html", "/manifest.webmanifest", "/offline.html", "/offline", "/manage", "/manage/*", "/admin", "/admin/*", "/privacidad", "/privacidad/*", "/terminos", "/terminos/*", "/eliminar-datos", "/eliminar-datos/*", "/secretaria-virtual-ginecologia", "/recepcionista-virtual-consultorio", "/agendar-citas-messenger", "/robots.txt", "/sitemap.xml", "/resultados"]
   },
   "triggers": {
     "crons": [
