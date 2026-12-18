@@ -394,15 +394,145 @@ export function isExplicitHumanRequest(userText: string): boolean {
   return paymentProblem;
 }
 
+export type ClinicArrivalSignal = 'arrived' | 'en_route';
+
+/**
+ * Llegada física al consultorio (caso 2026-12-17: «Ya estoy por aquí»
+ * en pleno flujo de lista de espera e Inés siguió pidiendo el correo
+ * en vez de avisar al equipo). Determinista, sin modelo:
+ *
+ * - 'arrived': ya está aquí («ya llegué», «estoy en la sala de
+ *   espera», «ya vine»…): deriva a humano con pausa, igual que
+ *   humano/queja/pago explícito, y nunca sigue pidiendo datos.
+ * - 'en_route': viene en camino («voy para allá», «estoy por
+ *   llegar»): NO pausa (todavía no llega y puede seguir necesitando
+ *   a Inés); solo marca cola humana sin pausar para que el equipo
+ *   sepa y se le pide avisar al llegar, cuando sí se deriva.
+ *
+ * Falsos positivos cuidados por cláusula: futuro/condicional
+ * («cuando esté por ahí le aviso», «si llego tarde…», «voy mañana»),
+ * otro lugar («ya llegué a mi casa»), negación («todavía no llego»),
+ * relato pasado («ayer llegué tarde»), la doctora como sujeto
+ * («¿ya llegó la doctora?») y esperar respuesta/cita en casa
+ * («estoy esperando que me confirmen») NO cuentan como llegada.
+ */
+export function clinicArrivalSignal(
+  userText: string,
+): ClinicArrivalSignal | null {
+  const text = normalizeForGuardrail(userText)
+    .replace(/\bestoi\b/g, 'estoy')
+    .replace(/\baki\b/g, 'aqui');
+  if (!text.trim()) return null;
+  const clauses = text
+    .split(/[.!?\n;,]+|\bpero\b/)
+    .map((c) => c.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  let enRoute = false;
+  for (const clause of clauses) {
+    const signal = clinicArrivalInClause(clause);
+    if (signal === 'arrived') return 'arrived';
+    if (signal === 'en_route') enRoute = true;
+  }
+  return enRoute ? 'en_route' : null;
+}
+
+function clinicArrivalInClause(c: string): ClinicArrivalSignal | null {
+  const clinicPlace =
+    /\b(consultorio|consultoro|consutorio|clinica|sala de espera|sala espera|recepcion|resepcion)\b/.test(c);
+  // La doctora/otra persona como sujeto no es la llegada de la paciente.
+  if (
+    /\b(la doctora|el doctor|la doctor)\b[^.!?]{0,25}\b(llego|esta aqui|esta por aqui|vino|ya esta)\b/.test(c) ||
+    /\b(ya )?(llego|vino|esta aqui)\b[^.!?]{0,20}\b(la doctora|el doctor)\b/.test(c)
+  ) {
+    return null;
+  }
+  // Relato de una llegada pasada, no de ahorita.
+  if (/\b(ayer|antier|anteayer|la semana pasada|la vez pasada|el otro dia)\b/.test(c)) {
+    return null;
+  }
+  // Futuro/condicional: todavía no llega ni viene en camino ahorita.
+  if (
+    /\b(cuando|en cuanto|una vez que|para cuando|si)\b[^.!?]{0,35}\b(llegue|llego|este|venga|salga|este por ahi|este por aqui)\b/.test(c) ||
+    /\bal (llegar|venir|salir)\b/.test(c) ||
+    /\bapenas (llegue|este)\b[^.!?]{0,30}\b(aviso|aviseme|le aviso|te aviso)\b/.test(c) ||
+    /\b(llegare|estare|vendre|ire|voy a (llegar|ir|venir)|pienso (llegar|ir|venir)|planeo (llegar|ir|venir))\b/.test(c) ||
+    /\b(manana|pasado manana|proxima semana|la semana que viene)\b/.test(c) ||
+    (/\b(lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b/.test(c) &&
+      /\b(voy|vengo|llego|estoy)\b/.test(c) &&
+      !/\b(ya|hoy|ahorita|ahora)\b/.test(c))
+  ) {
+    return null;
+  }
+  // Llegada/camino a otro lugar que no es el consultorio.
+  const otherPlace =
+    /\b(llegue|yegue|llege|estoy|ando|voy|vengo|vine|en camino)\b[^.!?]{0,30}\b(a|al|en|para)\b[^.!?]{0,15}\b(mi casa|la casa|mi trabajo|el trabajo|mi oficina|la oficina|la escuela|el colegio|la universidad|el aeropuerto|la terminal|el hotel|el restaurante|la farmacia|el laboratorio|mi colonia|la ciudad)\b/.test(c);
+  if (otherPlace && !clinicPlace) return null;
+  // Esperar respuesta/confirmación en casa no es estar en sala.
+  if (
+    /\besperando\b[^.!?]{0,30}\b(respuesta|mensaje|correo|que me confirmen|confirmacion|que me agenden|que me contesten)\b/.test(c)
+  ) {
+    return null;
+  }
+
+  const enRoute =
+    /\b(voy|vengo|ando|estoy|sigo|seguimos|vamos|venimos) en camino\b/.test(c) ||
+    /\ben camino (al|a la|a|para)\b[^.!?]{0,20}\b(consultorio|consultoro|clinica|alla|ahi|aqui|cita)\b/.test(c) ||
+    /\b(ya )?(voy|vengo|vamos|venimos) (para alla|para ahi|para aqui|al consultorio|a la clinica|llegando)\b/.test(c) ||
+    /\bya voy\b\s*$/.test(c) ||
+    /\bestoy por (llegar|salir para alla|salir para ahi)\b/.test(c) ||
+    /\b(ya )?casi (llego|estoy ahi|estoy aqui|llegamos)\b/.test(c) ||
+    /\b(llego|llegamos) en \d+\s*(minutos|min)\b/.test(c) ||
+    /\ben \d+\s*(minutos|min) (llego|llegamos)\b/.test(c) ||
+    /\bestoy a \d+\s*(minutos|min)\b/.test(c) ||
+    /\b(salgo|voy saliendo|saliendo) para (alla|ahi|el consultorio|la clinica)\b/.test(c) ||
+    /\bme dirijo (al|a la|para)\b[^.!?]{0,20}\b(consultorio|clinica|alla|ahi)\b/.test(c);
+  // Negación de llegada/camino: «todavía no llego» sin venir en
+  // camino no deriva; con «voy en camino» en la misma cláusula sí
+  // cuenta como en camino.
+  if (
+    /\b(no he llegado|no hemos llegado|todavia no|aun no|no estoy (aqui|ahi)|no voy para alla|no vengo)\b/.test(c) &&
+    !/\b(en camino|por llegar|casi llego)\b/.test(c)
+  ) {
+    return null;
+  }
+  if (enRoute) return 'en_route';
+
+  const bare = c
+    .replace(/^(hola|buenas|buenos dias|buenas tardes|buenas noches|buen dia)\b\s*/, '')
+    .trim();
+  const arrived =
+    // En un lugar del consultorio, o esperando ahí.
+    (clinicPlace &&
+      /\b(estoy|ando|me encuentro|llegue|yegue|llege|yege|llegamos|vine|bine|venimos|esperando|en espera|ya entre|adentro|afuera)\b/.test(c)) ||
+    /\b(ya )?(llegue|yegue|llege|yege|llegamos|yegamos|vine|bine|venimos)\b[^.!?]{0,25}\b(a|al|en)\b[^.!?]{0,15}\b(mi cita|la cita|su cita)\b/.test(c) ||
+    // Ya está aquí / por aquí (el caso exacto 2026-12-17).
+    /\b(ya )?(estoy|ando|me encuentro)\b[^.!?]{0,20}\b(por aqui|aqui|por ahi|ahi|ai|adentro|en la entrada)\b/.test(c) ||
+    /\baqui estoy\b/.test(c) ||
+    // Verbo de llegada en pasado con «ya»/«acabo de»/«recién».
+    /\bya (llegue|yegue|llege|yege|llegamos|yegamos|vine|bine|venimos|entre|estoy adentro)\b/.test(c) ||
+    /\b(acabo de|recien|apenas) (llegar|llegue|yegue|vine|bine)\b/.test(c) ||
+    // Esperando físicamente: con lugar, con rato o con duración.
+    /\b(estoy esperando|en espera)\b[^.!?]{0,25}\b(aqui|ahi|consultorio|sala|recepcion)\b/.test(c) ||
+    /\b(llevo|tengo) (rato|\d+\s*(minutos|min|horas?)) esperando\b/.test(c) ||
+    /\bllevo esperando\b/.test(c) ||
+    // Mensaje pelón de llegada: «Llegué», «Ya estoy», «Aquí estoy».
+    /^(ya )?(llegue|yegue|llege|vine|bine|ya estoy|estoy aqui|aqui estoy|ya estoy por aqui|estoy por aqui)$/.test(bare);
+  return arrived ? 'arrived' : null;
+}
+
 /**
  * Freno determinista a derivaciones innecesarias: transfer_to_human
  * pausa la IA y la conversación queda esperando humano, así que solo
- * procede con humano/queja/pago explícito (isExplicitHumanRequest).
+ * procede con humano/queja/pago explícito (isExplicitHumanRequest) o
+ * con la paciente ya en el consultorio (clinicArrivalSignal).
  * Agendar (aunque mencione resultados), dudas administrativas y
  * «no sé» NO pausan: Inés sigue ayudando.
  */
 export function transferToHumanAllowed(userText: string): boolean {
-  return isExplicitHumanRequest(userText);
+  return (
+    isExplicitHumanRequest(userText) ||
+    clinicArrivalSignal(userText) === 'arrived'
+  );
 }
 
 /** Key utilizable: vacía o con espacios = no configurada (honesto). */
@@ -1001,6 +1131,7 @@ export interface ToolContext {
   aiSettings?: AiSettings | null;
   /** El entrante traía adjunto (foto/estudio); nunca se analiza. */
   hasAttachment?: boolean;
+  onModelCall?: (call: import('./ai-observability').AiModelCallRecord) => void;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1027,6 +1158,7 @@ export interface AiMainOffer {
 }
 
 export interface AiSettings {
+  tenantSlug?: string;
   enabled?: boolean;
   assistantName?: string;
   rules?: string;
@@ -1083,6 +1215,7 @@ const PUBLIC_HUMAN_PHONE_RE =
 
 /** ¿El tenant usa el respaldo etapa 1 (sin mainOffer ni rules propios)? */
 function usesDefaultOffer(settings?: AiSettings | null): boolean {
+  if (settings?.tenantSlug && settings.tenantSlug !== 'ginecologia') return false;
   return !settings?.mainOffer && !settings?.rules;
 }
 
@@ -1196,6 +1329,7 @@ export function parseAiSettings(value: unknown): AiSettings | null {
   const obj = raw as Record<string, unknown>;
   const settings: AiSettings = {};
   if (typeof obj.enabled === 'boolean') settings.enabled = obj.enabled;
+  const tenantSlug = cleanStr(obj.tenantSlug, 80); if (tenantSlug) settings.tenantSlug = tenantSlug;
   const assistantName = cleanStr(obj.assistantName, 80);
   if (assistantName) settings.assistantName = assistantName;
   const rules = cleanStr(obj.rules, 4000);
@@ -1238,11 +1372,12 @@ export async function loadAiSettings(
 ): Promise<AiSettings | null> {
   try {
     const row = await env.DB.prepare(
-      "SELECT value FROM settings WHERE tenant_id = ? AND key = 'ai-settings'",
+      "SELECT s.value, t.slug AS tenant_slug FROM settings s JOIN tenants t ON t.id=s.tenant_id WHERE s.tenant_id = ? AND s.key = 'ai-settings'",
     )
       .bind(tenantId)
-      .first<{ value: string }>();
-    return row ? parseAiSettings(row.value) : null;
+      .first<{ value: string; tenant_slug?: string }>();
+    if (!row) return null;
+    const parsed = parseAiSettings(row.value); if (parsed && row.tenant_slug) parsed.tenantSlug = row.tenant_slug; return parsed;
   } catch {
     return null;
   }
@@ -1258,7 +1393,7 @@ function effectiveMainOffer(
 ): AiMainOffer | undefined {
   if (settings?.mainOffer) return settings.mainOffer;
   if (settings?.rules) return undefined;
-  return DEFAULT_MAIN_OFFER;
+  return usesDefaultOffer(settings) ? DEFAULT_MAIN_OFFER : undefined;
 }
 
 function offerPriceLabel(offer: AiMainOffer): string | undefined {
@@ -1653,7 +1788,7 @@ export function isAffirmativeSlotAcceptance(text: string): boolean {
   if (!t || /\b(no|nunca|todavia no|aun no|mejor no|espera|espere)\b/.test(t)) {
     return false;
   }
-  return /^(si esta bien|esta bien|si me queda|me queda bien|si me queda bien|si me acomoda|me acomoda|si ese|ese esta bien|si a esa hora|a esa hora esta bien|perfecto|va|sale)$/.test(t);
+  return /^(si|si porfa|si por favor|claro|claro que si|esta bien|si esta bien|si me queda|me queda bien|si me queda bien|si me acomoda|me acomoda|si ese|ese|ese mero|ese esta bien|apartemelo|aparteme ese|si apartemelo|si a esa hora|a esa hora esta bien|perfecto|va|sale|de acuerdo|ok|ok gracias)$/.test(t);
 }
 
 /**
@@ -1710,7 +1845,7 @@ export function parseAssistantOfferedSlots(
 ): ParsedBookingSlot[] {
   const t = normalizeForGuardrail(text);
   if (
-    !/\b(horarios reales|horarios disponibles|tengo estos horarios|tengo disponibilidad|siguiente dia con horarios|estos horarios|unico lugar disponible|lugar disponible es)\b/.test(
+    !/\b(horarios reales|horarios disponibles|tengo estos horarios|tengo disponibilidad|tengo libre|le puedo ofrecer|puedo ofrecerle|le ofrezco|siguiente dia con horarios|estos horarios|unico lugar disponible|lugar disponible es|le queda bien|le acomoda)\b/.test(
       t,
     )
   ) {
@@ -1752,6 +1887,9 @@ export function parseAssistantOfferedSlots(
     ) {
       const single = lastValidBookingTime(segment);
       if (single) bulletTimes.push(single);
+    }
+    if (!bulletTimes.length && /\b(tengo libre|le puedo ofrecer|puedo ofrecerle|le ofrezco)\b/.test(t)) {
+      for (const m of segment.matchAll(/\b(16:40|17:20|18:00|18:40|19:20|20:00|4:40|5:20|6:00|6:40|7:20|8:00)\s*(?:p\.?\s?m\.?|pm)?\b/g)) bulletTimes.push(m[1]);
     }
     if (!bulletTimes.length) return;
     const month =
@@ -1797,20 +1935,35 @@ export function offeredSlotChoiceFromUser(
   }
   if (
     /\?/.test(text) &&
-    /\b(hay|tienen|disponible|puedo|se puede)\b/.test(t)
+    (/\b(hay|tienen|disponible|puedo|se puede)\b/.test(t) ||
+      (/^\s*¿?\s*y\b/.test(t) && !/\b(si|esta bien|perfecto|apartemelo|porfa|por favor)\b/.test(t)))
   ) {
     return null;
+  }
+  const ordinal = /\b(primera|primer|segunda|segundo|tercera|tercer|cuarta|cuarto|quinta|quinto|sexta|sexto|ultima|ultimo)\b/.exec(t)?.[1];
+  if (ordinal) {
+    const idx = ordinal.startsWith('ultim') ? offered.length - 1
+      : ordinal.startsWith('primer') ? 0 : ordinal.startsWith('segund') ? 1
+      : ordinal.startsWith('tercer') ? 2 : ordinal.startsWith('cuart') ? 3
+      : ordinal.startsWith('quint') ? 4 : 5;
+    return offered[idx] ?? null;
   }
   const bareTime = /^\s*(6|8)(?::00)?[.!]?\s*$/.exec(t);
   const timeRaw = lastValidBookingTime(t) ?? bareTime?.[1] ?? null;
   if (timeRaw) {
     const start = VALID_BOOKING_STARTS.get(timeRaw);
-    const match = start
-      ? offered.find((slot) => slot.time === start.time)
-      : undefined;
+    let candidates = start ? offered.filter((slot) => slot.time === start.time) : [];
+    const weekday = /\b(lunes|martes|miercoles|jueves|viernes)\b/.exec(t)?.[1];
+    if (weekday) {
+      const wd = ['domingo','lunes','martes','miercoles','jueves','viernes','sabado'].indexOf(weekday);
+      candidates = candidates.filter((slot) => new Date(`${slot.date}T12:00:00Z`).getUTCDay() === wd);
+    }
+    const dayNum = /\bel\s+(\d{1,2})\b(?!\s*:)/.exec(t)?.[1];
+    if (dayNum && !weekday) candidates = candidates.filter((slot) => Number(slot.date.slice(8,10)) === Number(dayNum));
+    const match = candidates.length === 1 ? candidates[0] : undefined;
     if (!match) return null;
     const choiceCue =
-      /\b(esta bien|si|perfecto|va|sale|claro|me queda|me acomoda|quiero|prefiero|elijo|escojo|la de|el de|esa|ese|a las|las)\b/.test(
+      /\b(esta bien|si|perfecto|va|sale|claro|me queda|me acomoda|quiero|prefiero|elijo|escojo|la de|el de|esa|ese|ese mero|apartemelo|porfa|por favor|a las|las)\b/.test(
         t,
       ) || /^\s*\d{1,2}(:\d{2})?\s*(p\.?\s?m\.?|pm)?[.!]?\s*$/.test(t);
     return choiceCue ? match : null;
@@ -1819,6 +1972,13 @@ export function offeredSlotChoiceFromUser(
     return offered[0];
   }
   return null;
+}
+
+/** Rechazo claro de la oferta pendiente: limpia el slot muerto. */
+export function isSlotOfferRejection(text: string): boolean {
+  const t = normalizeForGuardrail(text).replace(/[^a-z\s]/g,' ').replace(/\s+/g,' ').trim();
+  return /^(no|no gracias|ninguno|ninguna|no me queda|no me queda ese|no me acomoda|ese no|otro dia|mejor otro dia|no puedo|no puedo ese dia)$/.test(t)
+    || /\b(ninguno me queda|no me queda ninguno|ese horario no|otro dia porfa|otro dia por favor)\b/.test(t);
 }
 
 /** Confusión visible: «???!», sticker de encogerse, «no entiendo». */
@@ -1943,12 +2103,13 @@ export function bookingFlowState(
   let bookedIndex = -1;
   let pendingHumanOffer: ParsedBookingSlot | null = null;
   let pendingOfferedSlots: ParsedBookingSlot[] = [];
+  let slotRejected = false;
   turns.forEach((turn, index) => {
     if (turn.role === 'user') {
       const choice = parseNaturalSlotChoice(turn.content, todayLocal);
       if (choice) {
         slotHolder.current = choice;
-        lastChoiceIndex = index;
+        lastChoiceIndex = index; slotRejected = false;
         pendingHumanOffer = null;
         pendingOfferedSlots = [];
       } else if (
@@ -1960,9 +2121,12 @@ export function bookingFlowState(
           turn.content,
           pendingOfferedSlots,
         );
-        lastChoiceIndex = index;
+        lastChoiceIndex = index; slotRejected = false;
         pendingHumanOffer = null;
         pendingOfferedSlots = [];
+      } else if ((pendingOfferedSlots.length || pendingHumanOffer) && isSlotOfferRejection(turn.content)) {
+        slotHolder.current = null; slotRejected = true;
+        pendingHumanOffer = null; pendingOfferedSlots = [];
       } else if (
         pendingHumanOffer &&
         isAffirmativeSlotAcceptance(turn.content)
@@ -1971,7 +2135,7 @@ export function bookingFlowState(
         // (caso 2026-12-17: 7:20 no disponible, humana ofreció
         // 8:00, paciente aceptó e Inés volvió al 7:20).
         slotHolder.current = pendingHumanOffer;
-        lastChoiceIndex = index;
+        lastChoiceIndex = index; slotRejected = false;
         pendingHumanOffer = null;
       }
       return;
@@ -1998,7 +2162,7 @@ export function bookingFlowState(
   });
   const choiceAfterBooking = lastChoiceIndex > bookedIndex;
   const durableSlot = Boolean(
-    collected?.slotDate && collected?.slotTime && bookedIndex === -1,
+    !slotRejected && collected?.slotDate && collected?.slotTime && bookedIndex === -1,
   );
   const active =
     choiceAfterBooking ||
@@ -2013,7 +2177,7 @@ export function bookingFlowState(
   // Intake durable manda si el historial recortado ya no trae la
   // elección: el horario guardado en D1 no se pierde ni se re-pregunta.
   // Una elección nueva en el historial (arriba) sí lo sustituye.
-  if (!slotDate && collected?.slotDate && collected?.slotTime && bookedIndex === -1) {
+  if (!slotRejected && !slotDate && collected?.slotDate && collected?.slotTime && bookedIndex === -1) {
     slotDate = collected.slotDate;
     slotTime = collected.slotTime;
     slotLabel = collected.slotLabel ?? slotLabel;
@@ -2430,6 +2594,15 @@ export async function contextualFallbackMessage(
   userText: string,
   history: { role: 'user' | 'assistant'; content: string }[] = [],
 ): Promise<string> {
+  // Llegada al consultorio también en fallback (IA apagada/sin
+  // clave): nunca pedir correo a quien ya está esperando ahí. El
+  // webhook la enruta como determinista para que el acuse de
+  // derivación sí salga (transferredToHuman).
+  const arrivalSignal = clinicArrivalSignal(userText);
+  if (arrivalSignal) {
+    return (await deterministicClinicArrivalReply(env, ctx, arrivalSignal))
+      .reply;
+  }
   const collected = await collectedWithKnownPatient(env, ctx, userText, history).catch(
     () => null,
   );
@@ -4162,6 +4335,7 @@ const AUTOMATION_ALIASES: Record<string, string[]> = {
   confirmation: ['confirmation', 'appointment_confirmation'],
   reminder_24h: ['reminder24h', 'reminder_24h', 'reminder-24h'],
   reminder_2h: ['reminder2h', 'reminder_2h', 'reminder-2h'],
+  waitlist_available: ['waitlist_notify','waitlist_available','waitlist'],
 };
 
 function parseAutomationsSetting(saved: unknown): unknown {
@@ -4634,6 +4808,17 @@ export function validatePatientEmail(value: unknown): string | null {
   if (!/\.[a-z]{2,}$/.test(email)) return null;
   if (email === PUBLIC_CONTACT_EMAIL) return null;
   if (email.endsWith('@citas.recepcionmedica.com')) return null;
+  // Errores de dedo frecuentes (.col, .con, gmial.com…): ese correo nunca
+  // recibiría confirmación ni resultados. Se rechaza para que Inés pida
+  // corregirlo en vez de guardar un correo inalcanzable.
+  const domain = email.slice(email.indexOf('@') + 1);
+  const tld = domain.slice(domain.lastIndexOf('.') + 1);
+  if (['col', 'con', 'cmo', 'ocm', 'comm', 'nett', 'ogr'].includes(tld)) return null;
+  if (
+    /^(gmial|gamil|gnail|hotmial|hotmal|yaho|outlok|outllok|iclod)\./.test(domain)
+  ) {
+    return null;
+  }
   return email;
 }
 
@@ -7069,7 +7254,7 @@ export function systemPrompt(
     '- REQUISITOS DEL ESTUDIO: «reglando» significa menstruando, nunca registro previo. Si pregunta si ir reglando/con regla/con periodo, por lavado vaginal, relaciones, crema/óvulos o cómo prepararse, conteste en usted que debe venir sin menstruar y liste los 4 requisitos; luego siga agendando con día/horario real sin reiniciar.',
     '- FLUJO ACTIVO DE AGENDAR: si ya está agendando (horario elegido o datos en curso), continúe con el siguiente dato faltante o la confirmación. Nunca reinicie con saludo, presentación, precio, liga de reserva ni aviso 911, salvo que la paciente lo pida o sea una emergencia real. Sin liga de reserva si ya agenda por Messenger, salvo que la pida.',
     '- LISTA DE ESPERA: sí se maneja. Si no hay espacio o la paciente pide que la consideren/avisen si se libera o desocupa un lugar (aunque diga «no tengo cita»), anótela en lista de espera en servidor; nunca diga que no hay lista ni que no se avisa por cancelaciones. Pida solo el dato faltante (nombre, teléfono, correo para el aviso), sin repetir datos ya dados, y confirme que quedó anotada sin garantizar el espacio.',
-    '- transfer_to_human SOLO si la persona pide explícitamente hablar con una persona, hay una queja, o es pago/reembolso/facturación. Nunca derives por agendar, aunque mencione resultados o diagnóstico en consulta: ayuda a agendar. Si no sabes un dato administrativo, usa get_faq o pregunta; no derives ni pauses la conversación.',
+    '- transfer_to_human SOLO si la persona pide explícitamente hablar con una persona, hay una queja, es pago/reembolso/facturación, o ya llegó al consultorio («ya estoy por aquí», «ya llegué», «estoy en la sala de espera»): en ese caso no pida correo ni datos ni siga agendando o con la lista de espera; acuse breve de que avisa al equipo para que la atiendan, sin prometer hora exacta. Si viene en camino («voy para allá», «estoy por llegar»), no pause: dígale que al llegar avise por aquí. Nunca derives por agendar, aunque mencione resultados o diagnóstico en consulta: ayuda a agendar. Si no sabes un dato administrativo, usa get_faq o pregunta; no derives ni pauses la conversación.',
     '- El teléfono/WhatsApp publicado es SOLO contacto para atención humana; la automatización es solo por Messenger. Nunca prometas confirmaciones, recordatorios, avisos ni respuestas automáticas por WhatsApp, ni compartas otro número.',
     '- Respuestas cortas, sin listas enormes. Ofrece máximo 4 horarios por mensaje.',
   ];
@@ -8101,6 +8286,7 @@ async function deterministicHardClinicalReply(
 async function deterministicHumanTransferReply(
   env: IntegrationEnv,
   ctx: ToolContext,
+  messages?: { success: string; failure: string },
 ): Promise<AssistantReply> {
   let transferred = false;
   if (ctx.conversationId) {
@@ -8122,6 +8308,7 @@ async function deterministicHumanTransferReply(
   return transferred
     ? {
         reply:
+          messages?.success ??
           'Claro 🙏 Le paso con una persona del equipo; en cuanto puedan le continúan por aquí. Gracias por su paciencia.',
         status: 'ok',
         toolsUsed: ['transfer_to_human'],
@@ -8129,11 +8316,45 @@ async function deterministicHumanTransferReply(
       }
     : {
         reply:
+          messages?.failure ??
           'Disculpe 🙏 No pude pasarla con una persona ahorita. ¿Me deja su mensaje por aquí y lo revisamos en cuanto se restablezca?',
         status: 'fallback',
         toolsUsed: [],
         transferredToHuman: false,
       };
+}
+
+/**
+ * Llegada al consultorio (2026-12-17): ya aquí = misma derivación a
+ * humano con pausa que humano/queja/pago, con acuse de llegada y
+ * sin pedir correo/datos ni prometer hora exacta. En camino = cola
+ * humana SIN pausar (markHumanQueueWithoutPausing, como resultados)
+ * y pedir aviso al llegar; si la cola no se pudo marcar, no se
+ * afirma que se avisó.
+ */
+async function deterministicClinicArrivalReply(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  signal: ClinicArrivalSignal,
+): Promise<AssistantReply> {
+  if (signal === 'arrived') {
+    return deterministicHumanTransferReply(env, ctx, {
+      success:
+        'Perfecto 🙏 Aviso al equipo que usted ya llegó para que la atiendan en cuanto puedan. Gracias por su paciencia.',
+      failure:
+        'Disculpe 🙏 No pude avisar al equipo por aquí ahorita; por favor acérquese a recepción para que la registren. Gracias por su paciencia.',
+    });
+  }
+  const queued = await markHumanQueueWithoutPausing(env, ctx);
+  return {
+    reply: queued
+      ? 'Perfecto 🙏 Aviso al equipo que viene en camino. Cuando llegue, ¿me avisa por aquí para que la atiendan?'
+      : 'Perfecto 🙏 Cuando llegue, ¿me avisa por aquí para avisar al equipo y que la atiendan?',
+    status: 'ok',
+    toolsUsed: [],
+    needsHumanQueue: true,
+    transferredToHuman: false,
+  };
 }
 
 /**
@@ -8999,6 +9220,15 @@ export async function runAssistant(
   // sin pausar, cero DeepSeek. Va antes del clínico genérico para
   // que interpretación/entrega no caiga en un mensaje sin cola, y
   // antes de clave/demo/IA apagada porque no necesita modelo.
+  // Llegada al consultorio (2026-12-17): «Ya estoy por aquí» en
+  // pleno flujo de lista de espera no debe seguir pidiendo correo.
+  // Ya aquí deriva a humano con pausa; en camino marca cola sin
+  // pausar. Antes que humano explícito/resultados/lista/agendar:
+  // solo emergencia manda más.
+  const arrivalSignal = clinicArrivalSignal(userText);
+  if (arrivalSignal) {
+    return deterministicClinicArrivalReply(env, ctx, arrivalSignal);
+  }
   // Humano/queja/pago explícito: determinista con pausa, antes que
   // resultados/adjunto/clínico (solo emergencia manda más).
   if (isExplicitHumanRequest(userText)) {
@@ -9145,6 +9375,9 @@ export async function runAssistant(
         transferredToHuman: false,
       };
     }
+  }
+  if (!wantsCancel && !wantsReschedule && isSlotOfferRejection(userText) && flowState.active && !flowState.slotDate) {
+    return { reply: 'Entendido 😊 No le aparto ese horario. ¿Qué otro día le acomoda de lunes a viernes?', status:'ok', toolsUsed:[], transferredToHuman:false };
   }
   // Hold temporal ANTES de pedir privacidad/confirmación: con horario
   // elegido + datos completos el lugar queda apartado en servidor, así
@@ -9725,6 +9958,7 @@ export async function runAssistant(
   ]);
   const reasoning = resolveDeepSeekReasoning(userText, history);
 
+  let obsRound = 0; let obsStartedAt = new Date().toISOString(); let obsStartMs = Date.now();
   try {
     for (let round = 0; round < 4; round++) {
       // Tope diario por tenant: se reserva antes de CADA llamada
@@ -9744,6 +9978,7 @@ export async function runAssistant(
           detail: `Tope diario de llamadas a DeepSeek alcanzado para este consultorio (DEEPSEEK_DAILY_CALL_CAP=${reservation.cap}): fallback seguro, NO se llamó a la API.`,
         };
       }
+      obsRound = round; obsStartedAt = new Date().toISOString(); obsStartMs = Date.now();
       const res = await fetch('https://api.deepseek.com/chat/completions', {
         method: 'POST',
         headers: {
@@ -9764,12 +9999,15 @@ export async function runAssistant(
         signal: AbortSignal.timeout(reasoning.timeout_ms),
       });
       if (!res.ok) {
+        ctx.onModelCall?.({ round, startedAt: obsStartedAt, durationMs: Date.now()-obsStartMs, modelRequested: resolveDeepSeekModel(env), reasoningEffort: reasoning.reasoning_effort ?? null, httpStatus: res.status, outcome: 'http_error', errorCode: `http_${res.status}` });
         console.error(`[deepseek] API respondió ${res.status}`);
         return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed, transferredToHuman };
       }
       const data = (await res.json()) as {
-        choices?: { message?: ChatMessage }[];
+        choices?: { message?: ChatMessage; finish_reason?: string }[];
+        model?: string; usage?: import('./ai-observability').AiModelCallRecord['usage'];
       };
+      ctx.onModelCall?.({ round, startedAt: obsStartedAt, durationMs: Date.now()-obsStartMs, modelRequested: resolveDeepSeekModel(env), modelReported: data.model ?? null, reasoningEffort: reasoning.reasoning_effort ?? null, httpStatus: res.status, finishReason: data.choices?.[0]?.finish_reason ?? null, outcome: data.choices?.[0]?.message?.tool_calls?.length ? 'ok_tool_calls' : 'ok_final', usage: data.usage ?? null });
       const message = data.choices?.[0]?.message;
       if (!message) {
         return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed, transferredToHuman };
@@ -9862,6 +10100,11 @@ export async function runAssistant(
               'No derives ni pauses: la persona no pidió una persona ni es queja/pago. Sigue ayudándola tú: si quiere cita, ayúdala a agendar paso a paso; si es duda administrativa, usa get_faq o pregunta el dato que falta.',
             transferred: false,
           };
+        } else if (
+          call.function.name === 'reschedule_appointment' &&
+          !/\b(si|sí|confirmo|confirmada|de acuerdo|esta bien|está bien|perfecto|va|sale|claro)\b/i.test(userText)
+        ) {
+          result = { error: 'Reagendado NO ejecutado todavía: primero confirma con la paciente el cambio exacto (cita actual y nuevo horario) y espera su sí explícito en el siguiente mensaje.', needsConfirmation: true, rescheduled: false };
         } else if (
           call.function.name === 'reschedule_appointment' &&
           isRescheduleNegation(userText)
@@ -9968,6 +10211,7 @@ export async function runAssistant(
     }
     return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed, transferredToHuman };
   } catch (err) {
+    ctx.onModelCall?.({ round: obsRound, startedAt: obsStartedAt, durationMs: Date.now()-obsStartMs, modelRequested: resolveDeepSeekModel(env), reasoningEffort: reasoning.reasoning_effort ?? null, outcome: 'network_or_timeout', errorCode: errorName(err) });
     console.error(`[deepseek] error de red (${errorName(err)}).`);
     return { reply: fallbackWithConfirmation(), status: 'fallback', toolsUsed, transferredToHuman };
   }

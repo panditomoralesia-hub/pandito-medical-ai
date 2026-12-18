@@ -641,6 +641,7 @@ const AUTOMATION_ALIASES: Record<string, string[]> = {
   confirmation: ['confirmation', 'appointment_confirmation'],
   reminder_24h: ['reminder24h', 'reminder_24h', 'reminder-24h'],
   reminder_2h: ['reminder2h', 'reminder_2h', 'reminder-2h'],
+  waitlist_available: ['waitlist_notify','waitlist_available','waitlist'],
 };
 function automationRule(saved: unknown, kind: string): AutomationRule {
   const aliases = AUTOMATION_ALIASES[kind];
@@ -2749,7 +2750,8 @@ adminRouter.get('/crm', async (c) => {
       waitlistWaiting: num(r.waitlist_waiting) === 1,
     };
   });
-  return c.json({ cases, metrics: crmMetrics(cases, now), editable: hasCrm });
+  const totalRow = await first(db,'SELECT COUNT(*) n FROM conversations WHERE tenant_id=?',tenant).catch(()=>null);
+  return c.json({ cases, metrics: crmMetrics(cases, now), editable: hasCrm, totalCount: num(totalRow?.n), truncated: num(totalRow?.n) > cases.length });
 });
 
 adminRouter.patch('/crm/:conversationId', async (c) => {
@@ -2842,7 +2844,7 @@ adminRouter.get('/metrics', async (c) => {
     conversations, inboundMessages: inbound, aiReplies: outboundAi,
     appointmentsCreated: appointments, appointmentsFromMessenger: bookedFromMessenger,
     conversionPct: conversations
-      ? Math.round((bookedFromMessenger / conversations) * 1000) / 10 : null,
+      ? Math.min(100, Math.round((bookedFromMessenger / conversations) * 1000) / 10) : null,
     byStatus,
     bySource: Object.fromEntries(bySourceRows.map((r) => [String(r.source), num(r.n)])),
     topServices: topServices.map((r) => ({ name: r.name, count: num(r.n) })),
@@ -2851,9 +2853,22 @@ adminRouter.get('/metrics', async (c) => {
   });
 });
 
+adminRouter.get('/ai-observability', adminOnly, async (c) => {
+  const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
+  const daysRaw = num(c.req.query('days'), 30); const days=[7,30,90].includes(daysRaw)?daysRaw:30;
+  const from = new Date(Date.now()-days*86400000).toISOString();
+  const turns = await first(c.env.DB,`SELECT COUNT(*) n, SUM(model_calls) calls, SUM(total_ms) total_ms FROM ai_turns WHERE tenant_id=? AND started_at>=?`,tenant,from).catch(()=>null);
+  const calls = await first(c.env.DB,`SELECT COUNT(*) n, SUM(prompt_tokens) prompt_tokens, SUM(cache_hit_tokens) cache_hit, SUM(cache_miss_tokens) cache_miss, SUM(completion_tokens) completion_tokens, SUM(cost_microusd) cost_microusd, AVG(duration_ms) avg_ms FROM ai_model_calls WHERE tenant_id=? AND started_at>=?`,tenant,from).catch(()=>null);
+  const fallbacks = await first(c.env.DB,`SELECT COUNT(*) n FROM ai_turns WHERE tenant_id=? AND started_at>=? AND assistant_status='fallback'`,tenant,from).catch(()=>null);
+  return c.json({ days, telemetryAvailable: Boolean(turns), turns: num(turns?.n), modelCalls: num(calls?.n),
+    promptTokens: num(calls?.prompt_tokens), cacheHitTokens: num(calls?.cache_hit), cacheMissTokens: num(calls?.cache_miss),
+    completionTokens: num(calls?.completion_tokens), estimatedCostUsd: num(calls?.cost_microusd)/1e6,
+    avgModelMs: calls?.avg_ms==null?null:Math.round(num(calls.avg_ms)), fallbacks: num(fallbacks?.n) });
+});
+
 // Estado de respaldos (solo admin): configuración sin secretos +
 // último objeto en el bucket dedicado si el binding existe.
-adminRouter.get('/backups/status', adminOnly, async (c) => {
+adminRouter.get('/backups/status', requireRole('superadmin'), async (c) => {
   const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
   const env = c.env as unknown as Record<string, unknown>;
   const { getBackupConfigurationStatus } = await import('../integrations/backup');
@@ -2881,7 +2896,7 @@ adminRouter.get('/backups/status', adminOnly, async (c) => {
 });
 
 
-adminRouter.post('/backups/run', adminOnly, async (c) => {
+adminRouter.post('/backups/run', requireRole('superadmin'), async (c) => {
   const tenant = requireTenant(c); if (typeof tenant !== 'string') return tenant;
   const { exportEncryptedBackupToR2 } = await import('../integrations/backup');
   const result = await exportEncryptedBackupToR2(c.env as never, { reason: 'manual' });
@@ -3061,8 +3076,14 @@ adminRouter.get('/conversations/human-queue', async (c) => {
     `SELECT COUNT(*) AS waiting_count, MIN(${WAITING_SINCE_SQL}) AS oldest_waiting_since
        FROM conversations conv
       WHERE conv.tenant_id = ? AND ${WAITING_HUMAN_SQL}`, tenant);
+  const resultsRow = await first(c.env.DB,
+    `SELECT COUNT(*) n FROM lab_results WHERE tenant_id=? AND status IN ('pending_match','pending_approval')`, tenant).catch(()=>null);
+  const incidentsRow = await first(c.env.DB,
+    `SELECT COUNT(*) n FROM ops_incidents WHERE tenant_id=? AND status='open'`, tenant).catch(()=>null);
+  const resultsPending = num(resultsRow?.n); const openIncidents = num(incidentsRow?.n);
   return c.json({
-    waitingCount: num(row?.waiting_count),
+    waitingCount: num(row?.waiting_count) + resultsPending + openIncidents,
+    conversationsWaiting: num(row?.waiting_count), resultsPending, openIncidents,
     oldestWaitingSince: (row?.oldest_waiting_since as string | null) ?? null,
   });
 });
@@ -3900,7 +3921,8 @@ adminRouter.put('/ai-settings', adminOnly, async (c) => {
     enabled: input.enabled === true, provider: 'deepseek',
     model: panelAiModel(input.model), tone: str(input.tone) || DEFAULT_AI.tone,
     greeting: str(input.greeting), fallbackMessage: str(input.fallbackMessage ?? input.fallback_message),
-    canBook: input.canBook !== false, canReschedule: input.canReschedule !== false,
+    canBook: 'canBook' in input ? input.canBook === true : saved.canBook === true, canReschedule: 'canReschedule' in input ? input.canReschedule === true : saved.canReschedule === true,
+    ...(str(input.assistantName) || str(saved.assistantName) ? { assistantName: str(input.assistantName) || str(saved.assistantName) } : {}),
     escalateOnMedical: input.escalateOnMedical !== false, rules,
     ...(mainOffer ? { mainOffer } : {}),
   };

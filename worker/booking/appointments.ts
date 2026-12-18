@@ -2737,7 +2737,14 @@ export async function releaseExpiredAppointmentHolds(
           { startsAt: row.starts_at, via: 'messenger' }, {}, nowIso, guard,
         ),
       ]);
-      if ((batch[0]?.meta?.changes ?? 0) > 0) released += 1;
+      if ((batch[0]?.meta?.changes ?? 0) > 0) {
+        released += 1;
+        if (row.starts_at > nowIso) await enqueueWaitlistAvailable(db, {
+          tenantId: row.tenant_id, appointmentId: row.id, clinicId: row.clinic_id,
+          doctorId: row.doctor_id, serviceId: row.service_id, patientId: row.patient_id,
+          startsAt: row.starts_at, endsAt: row.ends_at, eventId: `hold-expired:${row.id}:${stamp}`,
+        }, { now }).catch(() => null);
+      }
     } catch {
       // Un hold que truena no frena la liberación de los demás; el
       // próximo cron / intento perezoso lo retoma.
