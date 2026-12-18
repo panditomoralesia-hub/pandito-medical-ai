@@ -137,6 +137,7 @@ const EXPECTED_WORKER_ROUTES = [
   'GET /api/admin/crm',
   'PATCH /api/admin/crm/:conversationId',
   'GET /api/admin/metrics',
+  'GET /api/admin/ai-observability',
   'GET /api/admin/backups/status',
   'POST /api/admin/backups/run',
   'GET /api/admin/conversations',
@@ -245,7 +246,7 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
     // (incl. 5 MFA TOTP e invitaciones) + 5 webhooks (Messenger,
     // Zapier, Pabbly y Zernio) + 2 health/ready + 2 resultados
     // públicos (access/download) + 3 brand/resultados HTML.
-    expect(EXPECTED_WORKER_ROUTES).toHaveLength(103);
+    expect(EXPECTED_WORKER_ROUTES).toHaveLength(104);
     const bucket = (route: string) => {
       const path = route.split(' ')[1];
       if (path === '/api/health' || path === '/api/ready') return 'health';
@@ -258,7 +259,7 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       return acc;
     }, {});
     expect(counts).toEqual({
-      admin: 59, public: 7, google: 7, auth: 18, webhooks: 5, health: 2, brand: 3, results: 2,
+      admin: 60, public: 7, google: 7, auth: 18, webhooks: 5, health: 2, brand: 3, results: 2,
     });
     expect(workerRoutes()).toEqual(EXPECTED_WORKER_ROUTES);
   });

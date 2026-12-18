@@ -120,6 +120,7 @@ import {
 } from './notifications';
 import { processZapierMessengerQueue } from '../routes/webhooks';
 import { processIncompleteFollowups } from './incomplete-followup';
+import { processConversationWatchdog } from './ai-observability';
 import { cleanupExpiredLabResults, processResultReminders } from '../routes/results';
 import { releaseExpiredAppointmentHolds } from '../booking/appointments';
 import {
@@ -432,6 +433,7 @@ export async function processNotificationJobs(
     .catch((err) =>
       console.error('[cron] cola Zapier falló:', safeErrorName(err)),
     );
+  await processConversationWatchdog(env).then((w)=>{if(w.incidents)console.log('[cron] watchdog Inés incidentes:',w.incidents);}).catch(()=>undefined);
   await processIncompleteFollowups(env)
     .then((f) => { if (f.sent || f.failed) console.log('[cron] seguimiento incompleto:', JSON.stringify(f)); })
     .catch((err) => console.error('[cron] seguimiento incompleto falló:', safeErrorName(err)));

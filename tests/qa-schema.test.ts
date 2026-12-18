@@ -115,12 +115,13 @@ const HANDLE_DESCARTADO = 'gineco' + 'integraldelamujer';
 const PAGE_ID_CORRECTO = '1121622451045438';
 
 describe('QA esquema D1 (cierre)', () => {
-  it('migraciones exactas: 0001-0008 + seed-demo', () => {
+  it('migraciones exactas: 0001-0009 + seed-demo', () => {
     expect(sqlFiles()).toEqual([
       '0001_init.sql', '0002_fixes.sql',
       '0003_zernio_provider_identities.sql', '0004_user_invitations.sql',
       '0005_lab_results.sql', '0006_booking_intakes.sql',
-      '0007_conversation_display_name.sql', '0008_crm_cases.sql', 'seed-demo.sql',
+      '0007_conversation_display_name.sql', '0008_crm_cases.sql',
+      '0009_ines_segunda_oleada.sql', 'seed-demo.sql',
     ]);
   });
 
