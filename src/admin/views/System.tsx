@@ -161,6 +161,12 @@ export default function System({ toast }: { toast: Toast }) {
   );
 }
 
+function AiObservabilityCard() {
+  const { data } = useLoad(() => apiGet<{turns:number;modelCalls:number;estimatedCostUsd:number;avgModelMs:number|null;fallbacks:number}>('/api/admin/ai-observability?days=30'));
+  if (!data) return null;
+  return <section className="a-surface mb-5 rounded-3xl p-6"><h2 className="font-serif text-xl">Inés: costo y fallas (30 días)</h2>
+    <p className="a-muted mt-2 text-sm">Turnos: {data.turns} · Llamadas DeepSeek: {data.modelCalls} · Costo estimado: US${data.estimatedCostUsd.toFixed(4)} · Latencia media modelo: {data.avgModelMs ?? '—'} ms · Fallbacks: {data.fallbacks}. Sin texto de pacientes.</p></section>;
+}
 function AiTab({ toast }: { toast: Toast }) {
   const { data, error, loading, reload } = useLoad(async () => {
     const [ai, kb, integrations] = await Promise.all([
@@ -253,6 +259,7 @@ function AiTab({ toast }: { toast: Toast }) {
           {data?.ai.mode && <span className="opacity-80"> Modo reportado por el servidor: {data.ai.mode}.</span>}
         </Alert>
       </div>
+      <AiObservabilityCard />
       <div className="grid items-start gap-4 lg:grid-cols-2">
         <section className="a-surface rounded-3xl p-6">
           <h2 className="font-serif text-xl">Asistente de Messenger</h2>

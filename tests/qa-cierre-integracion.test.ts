@@ -206,7 +206,7 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
     // 7 public + 5 webhooks + health/ready + access/download y
     // /resultados del portal. Una ruta nueva o borrada debe
     // actualizar este conteo a propósito, no colarse con un umbral.
-    expect(backend.size).toBe(101);
+    expect(backend.size).toBe(102);
     expect(front.length).toBeGreaterThan(40);
   });
 
@@ -702,7 +702,7 @@ describe('QA cierre: DeepSeek/Resend/Google/correo/mark-read/teléfono/foto', ()
     const keys = [...vars.matchAll(/"([A-Z_]+)":/g)].map((m) => m[1]).sort();
     // Ninguna clave de DeepSeek/Resend/Google/Meta/Turnstile en el repo:
     // van como Worker Secrets por flujo seguro, nunca en vars.
-    expect(keys).toEqual(['APP_BASE_URL', 'APP_ENV', 'DEEPSEEK_MODEL', 'DEMO_MODE', 'META_PAGE_ID', 'RETENTION_PURGE_ENABLED', 'TIMEZONE']);
+    expect(keys).toEqual(['APP_BASE_URL', 'APP_ENV', 'DEEPSEEK_MODEL', 'DEMO_MODE', 'INES_DEBOUNCE_MS', 'META_PAGE_ID', 'RETENTION_PURGE_ENABLED', 'TIMEZONE']);
     // Producción privada con candado (2026-12-15): vars de producción,
     // no demo. El candado MESSENGER_TEST_PSID es secreto del Worker y
     // jamás va en vars/repo (keys exactas de arriba lo fijan).

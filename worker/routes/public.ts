@@ -196,6 +196,7 @@ const AUTOMATION_ALIASES: Record<string, string[]> = {
   confirmation: ['confirmation', 'appointment_confirmation'],
   reminder_24h: ['reminder24h', 'reminder_24h', 'reminder-24h'],
   reminder_2h: ['reminder2h', 'reminder_2h', 'reminder-2h'],
+  waitlist_available: ['waitlist_notify','waitlist_available','waitlist'],
 };
 
 function parseAutomationsSetting(saved: unknown): unknown {
