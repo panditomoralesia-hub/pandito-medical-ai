@@ -4,7 +4,7 @@
  * - Timeout ambiguo = unknown_maybe_sent terminal, sin reintento ciego
  *   (con rescate a correo si procede y sin hermano que duplique).
  * - Frescura: 24 h atrasado pegado al de 2 h y 2 h tardío se suprimen.
- * - Texto honesto: correo garantizado, Messenger solo con ventana.
+ * - Texto a paciente: correo, sin explicación interna de ventana.
  * Datos 100% sintéticos; fetch y D1 son stubs, cero red real.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -165,7 +165,7 @@ describe('reminderStaleReason: ventanas de frescura', () => {
   });
 });
 
-describe('texto honesto de canales', () => {
+describe('texto de canales sin explicación interna', () => {
   const base = {
     patientName: 'Paciente Sintética Ejemplo',
     serviceName: 'Chequeo sintético',
@@ -177,14 +177,13 @@ describe('texto honesto de canales', () => {
     email: EMAIL,
   };
 
-  it('confirmación por Messenger: correo garantizado, Messenger condicionado a 24 h', () => {
+  it('confirmación por Messenger: correo, sin ventana 24 h a la paciente', () => {
     const text = buildAppointmentConfirmation({ ...base, emailNote: true });
     expect(text).toContain(
       'Su confirmación y sus recordatorios le llegan a su correo.',
     );
-    expect(text).toContain(
-      'Por Messenger solo podemos recordarle si nos escribió en las últimas 24 horas.',
-    );
+    expect(text).not.toContain('últimas 24 horas');
+    expect(text).not.toContain('Por Messenger solo podemos recordarle');
     expect(hasInformalTu(text)).toBe(false);
   });
 
@@ -195,18 +194,18 @@ describe('texto honesto de canales', () => {
       reminder: true,
     });
     expect(text).toContain('Este recordatorio también le llega a su correo.');
+    expect(text).not.toContain('últimas 24 horas');
     expect(text).not.toContain('Su confirmación también');
     expect(hasInformalTu(text)).toBe(false);
   });
 
-  it('confirmación por correo: recordatorios por correo, Messenger condicionado', () => {
+  it('confirmación por correo: recordatorios por correo, sin ventana interna', () => {
     const text = buildAppointmentConfirmation({
       ...base,
       remindersNote: true,
     });
-    expect(text).toContain(
-      'Sus recordatorios le llegarán por este correo; por Messenger solo si nos escribió en las últimas 24 horas.',
-    );
+    expect(text).toContain('Sus recordatorios le llegarán por este correo.');
+    expect(text).not.toContain('últimas 24 horas');
     expect(hasInformalTu(text)).toBe(false);
   });
 });
