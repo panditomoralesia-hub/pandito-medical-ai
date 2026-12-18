@@ -231,13 +231,16 @@ Semántica exacta ya implementada (orquestador + `production.ts`):
    suites focalizadas en verde, incluido el harness de 500
    conversaciones sintéticas (10 categorías × 50 variantes
    deterministas, multiturno, invariantes duros de consentimiento/
-   no insistencia/derivación/no repetición/catálogo; métricas suaves
-   de cambio de servicio/horario reportadas sin tumbar la suite).
+   no insistencia/derivación/no repetición/catálogo). Resultado
+   2026-12-18: 500 conversaciones, 1,977 turnos, 0 fallas, 0 red,
+   cambio de día/servicio/horario 10/10 cada uno, duplicados exactos
+   0; quedan 107 repeticiones semánticas suaves del detector (misma
+   acción/campo/intención con redacción distinta, repreguntas
+   legítimas). Además, 120 conversaciones multiturno por el webhook
+   Zernio real firmado con D1 SQLite 0001–0010 y salida mock.
    Ojo con su alcance honesto: el intérprete es un doble guionado,
-   así que prueba orquestador + máquina + redactor + revisor con
-   puertos falsos y store en memoria; **no** prueba la
-   interpretación NLP de DeepSeek, ni el hook de `production.ts`/
-   `deepseek.ts`, ni el store D1 real. Probar además como paciente
+   así que prueba orquestador + máquina + redactor + revisor y el
+   cableado Messenger; **no** prueba la calidad NLP de DeepSeek real. Probar además como paciente
    real: mensajes fragmentados, fuera de orden, saludo tras
    recordatorio, «sí, pero no», «checo y le aviso», frustración
    repetida.
