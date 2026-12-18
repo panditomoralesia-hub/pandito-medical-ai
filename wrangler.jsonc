@@ -34,11 +34,11 @@
     "RETENTION_PURGE_ENABLED": "false",
     "DEEPSEEK_MODEL": "deepseek-flash",
     "INES_DEBOUNCE_MS": "6000",
-    // Inés 2.0 cognitivo apagado: solo "shadow"/"on" exactos lo
+    // Inés 2.0 cognitivo en shadow autorizado 2026-12-18: solo "shadow"/"on" exactos lo
     // activan (worker/cognitive/production.ts); cualquier otro valor
     // o su ausencia = legacy. No encender sin migración 0010 aplicada
     // y autorización expresa (docs/INES-2-COGNITIVE-ENGINE.md).
-    "INES_COGNITIVE_MODE": "off"
+    "INES_COGNITIVE_MODE": "shadow"
   },
   // run_worker_first: la API siempre pasa por el Worker (nunca la
   // sirve un asset estático) y también la cáscara (/, index, manifest,

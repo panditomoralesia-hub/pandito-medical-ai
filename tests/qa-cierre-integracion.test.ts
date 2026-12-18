@@ -702,9 +702,9 @@ describe('QA cierre: DeepSeek/Resend/Google/correo/mark-read/teléfono/foto', ()
     // Ninguna clave de DeepSeek/Resend/Google/Meta/Turnstile en el repo:
     // van como Worker Secrets por flujo seguro, nunca en vars.
     expect(keys).toEqual(['APP_BASE_URL', 'APP_ENV', 'DEEPSEEK_MODEL', 'DEMO_MODE', 'INES_COGNITIVE_MODE', 'INES_DEBOUNCE_MS', 'META_PAGE_ID', 'RETENTION_PURGE_ENABLED', 'TIMEZONE']);
-    // Inés 2.0 nace apagada: encender shadow/on exige migración 0010
-    // aplicada y autorización expresa de Pandito.
-    expect(vars).toContain('"INES_COGNITIVE_MODE": "off"');
+    // Inés 2.0 en shadow autorizado por Pandito 2026-12-18, con
+    // migración 0010 aplicada; legacy sigue respondiendo.
+    expect(vars).toContain('"INES_COGNITIVE_MODE": "shadow"');
     // Producción privada con candado (2026-12-15): vars de producción,
     // no demo. El candado MESSENGER_TEST_PSID es secreto del Worker y
     // jamás va en vars/repo (keys exactas de arriba lo fijan).
