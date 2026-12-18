@@ -3,6 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { sha256hex } from '../worker/lib/db';
 import type { AppEnv } from '../worker/lib/types';
 import { authRouter } from '../worker/routes/auth';
+import {
+  INVITE_CREATE_EMAIL_LIMIT,
+  INVITE_CREATE_LIMIT,
+} from '../worker/routes/user-invite';
 
 type Row = Record<string, unknown>;
 class FakeD1 {
@@ -11,6 +15,7 @@ class FakeD1 {
   invites: Row[] = [];
   sessions = new Map<string, Row>();
   auditLog: Row[] = [];
+  rateLimits = new Map<string, { count: number; window_start: string }>();
   prepare(sql: string) {
     const db = this;
     const statement = {
@@ -31,7 +36,15 @@ class FakeD1 {
               const u=db.users.find(x=>x.id===s.user_id); if(!u) return null;
               return {...u,__session_expires_at:s.expires_at,__session_revoked_at:null,__session_last_seen_at:s.last_seen_at} as T;
             }
-            if (sql.includes('INSERT INTO rate_limits')) return {count:1,window_start:new Date().toISOString()} as T;
+            if (sql.includes('INSERT INTO rate_limits')) {
+              // Contador real por cubeta (clave ya hasheada): sin esto
+              // el rate-limit de crear invitación no se puede probar.
+              const key=String(args[0]);
+              const prev=db.rateLimits.get(key);
+              const next={count:(prev?.count ?? 0)+1,window_start:prev?.window_start ?? String(args[1])};
+              db.rateLimits.set(key,next);
+              return {...next} as T;
+            }
             throw new Error(sql);
           },
           async all<T>() { return {results:[] as T[]}; },
@@ -87,16 +100,26 @@ class FakeD1 {
   async batch(stmts: Array<{run():Promise<unknown>}>) { const out=[]; for(const s of stmts) out.push(await s.run()); return out; }
 }
 
+async function setupInvite() {
+  const db = new FakeD1();
+  const tokenHash = await sha256hex('session-token-12345678901234567890');
+  db.sessions.set(tokenHash,{id:'s1',user_id:'owner',token_hash:tokenHash,expires_at:new Date(Date.now()+86400000).toISOString(),last_seen_at:new Date().toISOString(),created_at:new Date().toISOString()});
+  const fetchMock = vi.fn(async (_url:string, _init?:RequestInit) => new Response(JSON.stringify({id:'email-1'}),{status:200,headers:{'Content-Type':'application/json'}}));
+  vi.stubGlobal('fetch', fetchMock);
+  const app = new Hono<AppEnv>(); app.route('/api/auth',authRouter);
+  const env = {DB:db as unknown as D1Database,APP_ENV:'production',DEMO_MODE:'false',TIMEZONE:'America/Mexico_City',APP_BASE_URL:'https://app.recepcionmedica.com',RESEND_API_KEY:'test-key',RESEND_FROM_EMAIL:'Recepcion Medica <avisos@citas.recepcionmedica.com>'} as AppEnv['Bindings'];
+  const create = (email: string, fullName = 'Dra. Prueba') => app.request('/api/auth/invitations',{
+    method:'POST',
+    headers:{'Content-Type':'application/json',Cookie:'__Host-pm_session=session-token-12345678901234567890'},
+    body:JSON.stringify({email,fullName,role:'doctor',tenantId:'ginecologia'}),
+  },env);
+  return { db, app, env, fetchMock, create };
+}
+
 describe('invitación segura al panel', () => {
   it('crea doctor, manda enlace fragmento y acepta una sola vez', async () => {
-    const db = new FakeD1();
-    const tokenHash = await sha256hex('session-token-12345678901234567890');
-    db.sessions.set(tokenHash,{id:'s1',user_id:'owner',token_hash:tokenHash,expires_at:new Date(Date.now()+86400000).toISOString(),last_seen_at:new Date().toISOString(),created_at:new Date().toISOString()});
-    const fetchMock = vi.fn(async (_url:string, _init?:RequestInit) => new Response(JSON.stringify({id:'email-1'}),{status:200,headers:{'Content-Type':'application/json'}}));
-    vi.stubGlobal('fetch', fetchMock);
-    const app = new Hono<AppEnv>(); app.route('/api/auth',authRouter);
-    const env = {DB:db as unknown as D1Database,APP_ENV:'production',DEMO_MODE:'false',TIMEZONE:'America/Mexico_City',APP_BASE_URL:'https://app.recepcionmedica.com',RESEND_API_KEY:'test-key',RESEND_FROM_EMAIL:'Recepcion Medica <avisos@citas.recepcionmedica.com>'} as AppEnv['Bindings'];
-    const created = await app.request('/api/auth/invitations',{method:'POST',headers:{'Content-Type':'application/json',Cookie:'__Host-pm_session=session-token-12345678901234567890'},body:JSON.stringify({email:'doctor@example.com',fullName:'Dra. Prueba',role:'doctor',tenantId:'ginecologia'})},env);
+    const { db, app, env, fetchMock, create } = await setupInvite();
+    const created = await create('doctor@example.com');
     expect(created.status).toBe(201);
     expect(db.invites).toHaveLength(1);
     expect(db.invites[0].role).toBe('doctor');
@@ -110,6 +133,69 @@ describe('invitación segura al panel', () => {
     expect(db.invites[0].accepted_user_id).toBe(db.users.find(u=>u.email==='doctor@example.com')?.id);
     expect(db.doctors[0].user_id).toBe(db.users.find(u=>u.email==='doctor@example.com')?.id);
     expect((await accept()).status).toBe(410);
+    vi.unstubAllGlobals();
+  });
+
+  it('rate-limit crear: bombardear el mismo correo se frena sin mandar más correos ni revocar la vigente', async () => {
+    const { db, fetchMock, create } = await setupInvite();
+    for (let i = 0; i < INVITE_CREATE_EMAIL_LIMIT; i++) {
+      expect((await create('doctor@example.com')).status).toBe(201);
+    }
+    const blocked = await create('doctor@example.com');
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toMatchObject({ code: 'rate_limited' });
+    expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThan(0);
+    // El intento bloqueado no crea invitación, no manda correo y no
+    // revoca la última invitación válida (sigue viva una sola).
+    expect(db.invites).toHaveLength(INVITE_CREATE_EMAIL_LIMIT);
+    expect(fetchMock).toHaveBeenCalledTimes(INVITE_CREATE_EMAIL_LIMIT);
+    expect(db.invites.filter((inv) => !inv.revoked_at && !inv.accepted_at)).toHaveLength(1);
+    vi.unstubAllGlobals();
+  });
+
+  it('rate-limit crear: rotar correos también se frena por actor+consultorio', async () => {
+    const { db, fetchMock, create } = await setupInvite();
+    for (let i = 0; i < INVITE_CREATE_LIMIT; i++) {
+      expect((await create(`persona-${i}@example.com`, `Persona ${i}`)).status).toBe(201);
+    }
+    const blocked = await create('persona-extra@example.com', 'Persona Extra');
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toMatchObject({ code: 'rate_limited' });
+    expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(db.invites).toHaveLength(INVITE_CREATE_LIMIT);
+    expect(db.invites.some((inv) => inv.email === 'persona-extra@example.com')).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(INVITE_CREATE_LIMIT);
+    vi.unstubAllGlobals();
+  });
+
+  it('página pública de invitación: botón deshabilitado contra doble-submit', async () => {
+    const { app, env } = await setupInvite();
+    const res = await app.request('/api/auth/invite', {}, env);
+    expect(res.status).toBe(200);
+    const html = await res.text();
+    expect(html).toContain('<button id="b" type="submit">Crear mi acceso</button>');
+    expect(html).toContain('button:disabled');
+    expect(html).toContain('if(b.disabled)return');
+    // Las validaciones locales van ANTES de deshabilitar (si no
+    // coinciden las contraseñas debe poder corregir y reintentar);
+    // se deshabilita justo antes del fetch y se rehabilita si falla.
+    expect(html.indexOf('Las contraseñas no coinciden')).toBeLessThan(html.indexOf('b.disabled=true'));
+    expect(html.indexOf('b.disabled=true')).toBeLessThan(html.indexOf("fetch('/api/auth/invite/accept'"));
+    expect(html).toContain('catch(err){b.disabled=false;');
+    vi.unstubAllGlobals();
+  });
+
+  it('rate-limit crear: datos inválidos no consumen cupo', async () => {
+    const { app, env, create } = await setupInvite();
+    for (let i = 0; i < INVITE_CREATE_EMAIL_LIMIT + 2; i++) {
+      const bad = await app.request('/api/auth/invitations',{
+        method:'POST',
+        headers:{'Content-Type':'application/json',Cookie:'__Host-pm_session=session-token-12345678901234567890'},
+        body:JSON.stringify({email:'no-es-correo',fullName:'Dra. Prueba',role:'doctor',tenantId:'ginecologia'}),
+      },env);
+      expect(bad.status).toBe(400);
+    }
+    expect((await create('doctor@example.com')).status).toBe(201);
     vi.unstubAllGlobals();
   });
 });

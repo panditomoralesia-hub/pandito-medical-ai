@@ -521,6 +521,68 @@ function clinicArrivalInClause(c: string): ClinicArrivalSignal | null {
 }
 
 /**
+ * «Checo mis horarios y te aviso» (2026-12-17): la paciente difiere
+ * la decisión; NO eligió horario aunque Inés acababa de ofrecer
+ * varios. Determinista, sin modelo: cierre amable sin presionar,
+ * sin pedir datos y sin dar por elegido el primer horario ofrecido.
+ * Una elección explícita en el mismo mensaje («apárteme el lunes
+ * 5:20»), resultados/clínico y «le aviso cuando llegue» NO cuentan.
+ */
+export const BOOKING_DEFERRAL_REPLY =
+  'Claro, con gusto 😊 Cuando revise me avisa y le confirmo el horario que le acomode.';
+
+export function isBookingDeferralSignal(userText: string): boolean {
+  const t = normalizeForGuardrail(userText)
+    .replace(/\b(cheko|checo|chequeo mis|chequeo mi)\b/g, 'checo')
+    .replace(/\b(rebiso|revizo)\b/g, 'reviso')
+    .replace(/\b(rebisar|revizar)\b/g, 'revisar')
+    .replace(/\b(chekar|chequiar)\b/g, 'checar')
+    .replace(/\b(abiso|avizo)\b/g, 'aviso')
+    .replace(/\b(dejame|dejeme)\b/g, 'dejeme')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!t) return false;
+  // Elección/aceptación explícita en el mismo mensaje manda: no es
+  // diferir, es agendar («checo, pero apárteme el lunes 5:20»).
+  if (
+    /\b(aparteme|apartemelo|apartame|anoteme|agendeme|reserveme|quiero ese|ese mero|me queda bien|me acomoda ese|confirmo mi cita|confirmo la cita)\b/.test(t) ||
+    /\b(lunes|martes|miercoles|jueves|viernes|hoy|manana)\b[^.!?\n]{0,30}\b(4:40|5:20|6:00|6:40|7:20|8:00|16:40|17:20|18:00|18:40|19:20|20:00)\b/.test(t) ||
+    /^(si|claro|perfecto|va|sale|ok|esta bien)\b[^.!?\n]{0,20}\b(ese|esa|a las|las)\b/.test(t)
+  ) {
+    return false;
+  }
+  // Resultados/clínico/llegada tienen su ruta; «le aviso cuando
+  // llegue» es aviso de llegada, no diferir la cita.
+  if (
+    /\b(resultados?|biopsia|vph|estudios?|analisis|laboratorio)\b/.test(t) ||
+    /\bcuando (llegue|este|salga|venga)\b/.test(t) ||
+    /\bsi se (libera|desocupa)\b/.test(t)
+  ) {
+    return false;
+  }
+  const checkVerb =
+    '(checo|reviso|consulto|pregunto|pienso|verifico|confirmo con|hablo con)';
+  const checkInfinitive =
+    '(checar|revisar|consultar|preguntar|pensar|pensarlo|verificar)';
+  const notify = '(le|te|les)?\\s*(aviso|confirmo|escribo|digo)';
+  return (
+    // «Checo mis horarios y te aviso», «lo consulto y le confirmo».
+    new RegExp(`\\b${checkVerb}\\b[^.!?\\n]{0,60}\\b(y|luego|despues|y luego)\\b[^.!?\\n]{0,20}\\b${notify}\\b`).test(t) ||
+    // «Déjeme checar», «permítame revisar mi agenda».
+    new RegExp(`\\b(dejeme|permitame|dejeme por favor)\\b[^.!?\\n]{0,30}\\b${checkInfinitive}\\b`).test(t) ||
+    // «Necesito / voy a / tengo que checar…».
+    new RegExp(`\\b(necesito|voy a|tengo que|quiero primero|primero)\\b[^.!?\\n]{0,30}\\b${checkInfinitive}\\b`).test(t) ||
+    // «Lo pienso / lo consulto» a secas.
+    /\blo (pienso|consulto|reviso|checo)\b/.test(t) ||
+    // «Luego / más tarde / al rato le aviso».
+    new RegExp(`\\b(luego|mas tarde|al rato|despues|manana)\\b[^.!?\\n]{0,25}\\b${notify}\\b`).test(t) ||
+    new RegExp(`\\b${notify}\\b[^.!?\\n]{0,20}\\b(luego|mas tarde|al rato|despues)\\b`).test(t) ||
+    // «Todavía no sé, le aviso».
+    new RegExp(`\\b(todavia no se|aun no se|no se todavia|no estoy segura|no estoy seguro)\\b[^.!?\\n]{0,40}\\b${notify}\\b`).test(t)
+  );
+}
+
+/**
  * Freno determinista a derivaciones innecesarias: transfer_to_human
  * pausa la IA y la conversación queda esperando humano, así que solo
  * procede con humano/queja/pago explícito (isExplicitHumanRequest) o
@@ -1732,8 +1794,21 @@ function parseAssistantAnnotatedSlot(
     ),
   ];
   if (matches.length !== 1) return null;
+  // Varias horas válidas en el mensaje = lista de opciones (o info
+  // general de horario), no un horario anotado: quedarse con la
+  // primera hacía que «tengo: 5:20, 6:00…» se volviera elección
+  // 5:20 sin que la paciente eligiera (2026-12-17). Solo una
+  // anotación fuerte explícita («seguimos con…», «le anoto…»)
+  // convive con otras horas mencionadas.
+  const distinctTimes = new Set(
+    [...t.matchAll(/\b(16:40|17:20|18:00|18:40|19:20|20:00|4:40|5:20|6:00|6:40|7:20|8:00)\b/g)]
+      .map((m) => VALID_BOOKING_STARTS.get(m[1])?.time ?? m[1]),
+  );
+  const strongAnnotatedCue =
+    /\b(le anoto|seguimos con|su cita|queda reservada|le confirmo el|confirmo el)\b/.test(t);
+  if (distinctTimes.size > 1 && !strongAnnotatedCue) return null;
   const offerCue =
-    /\b(cual horario|que horario|horarios disponibles|tengo estos|otras opciones|le comparto|le confirmo alguno|alguno de los horarios)\b/.test(
+    /\b(cual horario|que horario|cual le acomoda|que horario le acomoda|horarios disponibles|tengo estos|tengo:|otras opciones|le comparto|le confirmo alguno|alguno de los horarios)\b/.test(
       t,
     );
   const annotatedCue =
@@ -1845,7 +1920,7 @@ export function parseAssistantOfferedSlots(
 ): ParsedBookingSlot[] {
   const t = normalizeForGuardrail(text);
   if (
-    !/\b(horarios reales|horarios disponibles|tengo estos horarios|tengo disponibilidad|tengo libre|le puedo ofrecer|puedo ofrecerle|le ofrezco|siguiente dia con horarios|estos horarios|unico lugar disponible|lugar disponible es|le queda bien|le acomoda)\b/.test(
+    !/\b(horarios reales|horarios disponibles|tengo estos horarios|tengo disponibilidad|tengo libre|tengo|le puedo ofrecer|puedo ofrecerle|le ofrezco|siguiente dia con horarios|estos horarios|unico lugar disponible|lugar disponible es|le queda bien|le acomoda|cual le acomoda)\b/.test(
       t,
     )
   ) {
@@ -1890,6 +1965,13 @@ export function parseAssistantOfferedSlots(
     }
     if (!bulletTimes.length && /\b(tengo libre|le puedo ofrecer|puedo ofrecerle|le ofrezco)\b/.test(t)) {
       for (const m of segment.matchAll(/\b(16:40|17:20|18:00|18:40|19:20|20:00|4:40|5:20|6:00|6:40|7:20|8:00)\s*(?:p\.?\s?m\.?|pm)?\b/g)) bulletTimes.push(m[1]);
+    }
+    // Lista en línea tras «tengo:» («lunes 4 de enero tengo: 5:20,
+    // 6:00, 6:40 y 7:20 p.m. ¿Cuál le acomoda?», 2026-12-17): son
+    // opciones ofrecidas, nunca el primer horario ya elegido.
+    if (!bulletTimes.length && /\btengo\s*:/.test(t)) {
+      const inline = [...segment.matchAll(/\b(16:40|17:20|18:00|18:40|19:20|20:00|4:40|5:20|6:00|6:40|7:20|8:00)\s*(?:p\.?\s?m\.?|pm)?\b/g)].map((m) => m[1]);
+      if (inline.length >= 2) bulletTimes.push(...inline);
     }
     if (!bulletTimes.length) return;
     const month =
@@ -2275,6 +2357,9 @@ export function bookingContinuationFallback(
   collected?: BookingCollectedState | null,
   todayLocal?: string,
 ): string | null {
+  // «Checo y te aviso»: no hay continuación que pedir; cualquier
+  // fallback que pida el dato faltante presiona (2026-12-17).
+  if (isBookingDeferralSignal(userText)) return null;
   const state = bookingFlowState(history, userText, collected, todayLocal);
   if (isPrivacyNoticeQuestion(userText, history)) {
     return privacyNoticeExplanationReply(state.slotLabel);
@@ -2603,6 +2688,9 @@ export async function contextualFallbackMessage(
     return (await deterministicClinicArrivalReply(env, ctx, arrivalSignal))
       .reply;
   }
+  // «Checo y te aviso» también en fallback: cierre amable sin
+  // pedir datos ni asumir el primer horario ofrecido.
+  if (isBookingDeferralSignal(userText)) return BOOKING_DEFERRAL_REPLY;
   const collected = await collectedWithKnownPatient(env, ctx, userText, history).catch(
     () => null,
   );
@@ -7254,6 +7342,7 @@ export function systemPrompt(
     '- REQUISITOS DEL ESTUDIO: «reglando» significa menstruando, nunca registro previo. Si pregunta si ir reglando/con regla/con periodo, por lavado vaginal, relaciones, crema/óvulos o cómo prepararse, conteste en usted que debe venir sin menstruar y liste los 4 requisitos; luego siga agendando con día/horario real sin reiniciar.',
     '- FLUJO ACTIVO DE AGENDAR: si ya está agendando (horario elegido o datos en curso), continúe con el siguiente dato faltante o la confirmación. Nunca reinicie con saludo, presentación, precio, liga de reserva ni aviso 911, salvo que la paciente lo pida o sea una emergencia real. Sin liga de reserva si ya agenda por Messenger, salvo que la pida.',
     '- LISTA DE ESPERA: sí se maneja. Si no hay espacio o la paciente pide que la consideren/avisen si se libera o desocupa un lugar (aunque diga «no tengo cita»), anótela en lista de espera en servidor; nunca diga que no hay lista ni que no se avisa por cancelaciones. Pida solo el dato faltante (nombre, teléfono, correo para el aviso), sin repetir datos ya dados, y confirme que quedó anotada sin garantizar el espacio.',
+    '- Si la paciente dice que checa/revisa/consulta/piensa y avisa («checo mis horarios y te aviso», «déjeme checar», «lo pienso y le aviso»), NO presione: no pida nombre, teléfono ni correo, no dé por elegido ningún horario ofrecido y cierre amable: «Claro, con gusto 😊 Cuando revise me avisa y le confirmo el horario que le acomode.»',
     '- transfer_to_human SOLO si la persona pide explícitamente hablar con una persona, hay una queja, es pago/reembolso/facturación, o ya llegó al consultorio («ya estoy por aquí», «ya llegué», «estoy en la sala de espera»): en ese caso no pida correo ni datos ni siga agendando o con la lista de espera; acuse breve de que avisa al equipo para que la atiendan, sin prometer hora exacta. Si viene en camino («voy para allá», «estoy por llegar»), no pause: dígale que al llegar avise por aquí. Nunca derives por agendar, aunque mencione resultados o diagnóstico en consulta: ayuda a agendar. Si no sabes un dato administrativo, usa get_faq o pregunta; no derives ni pauses la conversación.',
     '- El teléfono/WhatsApp publicado es SOLO contacto para atención humana; la automatización es solo por Messenger. Nunca prometas confirmaciones, recordatorios, avisos ni respuestas automáticas por WhatsApp, ni compartas otro número.',
     '- Respuestas cortas, sin listas enormes. Ofrece máximo 4 horarios por mensaje.',
@@ -9233,6 +9322,19 @@ export async function runAssistant(
   // resultados/adjunto/clínico (solo emergencia manda más).
   if (isExplicitHumanRequest(userText)) {
     return deterministicHumanTransferReply(env, ctx);
+  }
+  // «Checo mis horarios y te aviso» (2026-12-17): difiere, no
+  // eligió. Cierre amable sin presionar, sin pedir datos y sin
+  // asumir el primer horario ofrecido; antes que lista de espera,
+  // hold, multi-info («mis horarios» no es pregunta de horario) y
+  // modelo. Resultados/clínico ya quedaron fuera de la señal.
+  if (isBookingDeferralSignal(userText)) {
+    return {
+      reply: BOOKING_DEFERRAL_REPLY,
+      status: 'ok',
+      toolsUsed: [],
+      transferredToHuman: false,
+    };
   }
   const resultsKind = classifyResultsRequest(userText);
   // Adjunto: solo es archivo clínico si el texto/contexto habla de

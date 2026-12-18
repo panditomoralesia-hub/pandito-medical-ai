@@ -433,7 +433,21 @@ export async function processNotificationJobs(
     .catch((err) =>
       console.error('[cron] cola Zapier falló:', safeErrorName(err)),
     );
-  await processConversationWatchdog(env).then((w)=>{if(w.incidents)console.log('[cron] watchdog Inés incidentes:',w.incidents);}).catch(()=>undefined);
+  // Watchdog: rama independiente; un fallo no se traga en silencio
+  // ni se loguea crudo (message/stack puede traer PII/secretos):
+  // solo el nombre de error saneado, igual que las demás ramas.
+  // El conteo también se sanea a entero finito antes del log.
+  await processConversationWatchdog(env)
+    .then((w) => {
+      const incidents =
+        typeof w?.incidents === 'number' && Number.isFinite(w.incidents) && w.incidents > 0
+          ? Math.floor(w.incidents)
+          : 0;
+      if (incidents) console.log('[cron] watchdog Inés incidentes:', incidents);
+    })
+    .catch((err) =>
+      console.error('[cron] watchdog Inés falló:', safeErrorName(err)),
+    );
   await processIncompleteFollowups(env)
     .then((f) => { if (f.sent || f.failed) console.log('[cron] seguimiento incompleto:', JSON.stringify(f)); })
     .catch((err) => console.error('[cron] seguimiento incompleto falló:', safeErrorName(err)));
