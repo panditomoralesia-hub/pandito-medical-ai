@@ -81,6 +81,7 @@ import {
   isStudyPreparationQuestion,
   isWeekendScheduleQuestion,
   isRedMedicaDefinitionQuestion,
+  isBookingDeferralSignal,
   isThanksOrFarewellOnly,
   loadAiSettings,
   mentionsConsultaSola,
@@ -817,6 +818,7 @@ async function processEvent(
             isHardClinicalQueueRequest(text) ||
             mentionsConsultaSola(text) ||
             isPackageAvailabilityQuestion(text) ||
+            isBookingDeferralSignal(text) ||
             isThanksOrFarewellOnly(text) ||
             isWeekendScheduleQuestion(text) ||
             isRedMedicaDefinitionQuestion(text) ||

@@ -9,6 +9,19 @@ import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, readJsonBody } from '../lib/v
 
 type Ctx = Context<AppEnv>;
 const INVITE_TTL_MS = 72 * 60 * 60 * 1000;
+/**
+ * Crear invitación manda correo a una dirección arbitraria y revoca la
+ * invitación previa de ese correo: sin freno, una sesión admin robada
+ * (o un dedo pesado) puede bombardear correos y tumbar invitaciones
+ * válidas en bucle. Dos cubetas por hora: por actor+consultorio (frena
+ * el spam a muchos correos; superadmin no se bloquea entre
+ * consultorios) y por consultorio+correo destino (frena el bombardeo
+ * a una sola persona aunque roten los actores). Aceptar ya tenía el
+ * suyo por IP (`invite-accept:`).
+ */
+export const INVITE_CREATE_LIMIT = 20;
+export const INVITE_CREATE_EMAIL_LIMIT = 5;
+export const INVITE_CREATE_WINDOW_SECONDS = 60 * 60;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const INVITABLE = new Set<Role>(['clinic_admin', 'doctor', 'receptionist']);
 
@@ -59,6 +72,27 @@ export const createUserInvitation = [
     }
     if (role === 'clinic_admin' && actor.role !== 'superadmin') {
       return c.json({ error: 'Sin permiso para ese rol', code: 'forbidden' }, 403);
+    }
+    // El freno cuenta intentos ya validados (forma y permiso): un
+    // formulario con errores no consume cupo, pero sondear correos
+    // existentes o consultorios sí, y el correo de invitación solo
+    // sale si ambas cubetas dejan pasar. La clave va hasheada en
+    // checkRateLimit: ni el correo ni el actor quedan en claro en D1.
+    const byActor = await checkRateLimit(
+      c.env.DB, `invite-create:${actor.id}:${tenantId}`,
+      INVITE_CREATE_LIMIT, INVITE_CREATE_WINDOW_SECONDS,
+    );
+    if (!byActor.allowed) {
+      c.header('Retry-After', String(byActor.retryAfterSeconds));
+      return c.json({ error: 'Demasiadas invitaciones en poco tiempo. Espere y vuelva a intentarlo.', code: 'rate_limited' }, 429);
+    }
+    const byEmail = await checkRateLimit(
+      c.env.DB, `invite-create-email:${tenantId}:${email}`,
+      INVITE_CREATE_EMAIL_LIMIT, INVITE_CREATE_WINDOW_SECONDS,
+    );
+    if (!byEmail.allowed) {
+      c.header('Retry-After', String(byEmail.retryAfterSeconds));
+      return c.json({ error: 'Ya se mandaron varias invitaciones a ese correo en poco tiempo. Espere y vuelva a intentarlo.', code: 'rate_limited' }, 429);
     }
     const tenant = await c.env.DB.prepare('SELECT id FROM tenants WHERE id=? AND is_demo=0').bind(tenantId).first();
     if (!tenant) return c.json({ error: 'Consultorio no encontrado', code: 'tenant_not_found' }, 404);
@@ -111,23 +145,24 @@ body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;color:#2b2320;bac
 main{max-width:480px;margin:0 auto;padding:2.5rem 1.25rem}label{display:block;margin:1rem 0 .35rem;font-weight:600}
 input{display:block;width:100%;box-sizing:border-box;margin-top:.35rem;padding:.7rem .8rem;border:1px solid #d8c8c2;border-radius:10px;font-size:1rem}
 button{margin-top:1.4rem;width:100%;padding:.85rem;border:0;border-radius:10px;background:#8a4b58;color:#fff;font-size:1rem;font-weight:700}
+button:disabled{opacity:.6;cursor:wait}
 .note{color:#6b5d58}.error{color:#9b2c2c;font-weight:600}.ok{color:#276738;font-weight:600}a{color:#8a4b58}</style></head>
 <body><main><h1>Crear su contraseña</h1><p>Esta invitación es personal y de un solo uso. Elija una contraseña de al menos ${MIN_PASSWORD_LENGTH} caracteres. Nadie debe pedírsela por chat.</p>
 <form id="f"><label>Contraseña nueva<input id="p" type="password" required minlength="${MIN_PASSWORD_LENGTH}" maxlength="${MAX_PASSWORD_LENGTH}" autocomplete="new-password"></label>
 <label>Repita la contraseña<input id="p2" type="password" required minlength="${MIN_PASSWORD_LENGTH}" maxlength="${MAX_PASSWORD_LENGTH}" autocomplete="new-password"></label>
-<button>Crear mi acceso</button></form><p id="m" role="status"></p></main>
+<button id="b" type="submit">Crear mi acceso</button></form><p id="m" role="status"></p></main>
 <script nonce="${nonce}">
 const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';
 history.replaceState(null,'',location.pathname);
-const f=document.getElementById('f'),m=document.getElementById('m');
-f.addEventListener('submit',async e=>{e.preventDefault();const p=document.getElementById('p').value,p2=document.getElementById('p2').value;
+const f=document.getElementById('f'),m=document.getElementById('m'),b=document.getElementById('b');
+f.addEventListener('submit',async e=>{e.preventDefault();if(b.disabled)return;const p=document.getElementById('p').value,p2=document.getElementById('p2').value;
 if(!token){m.className='error';m.textContent='El enlace no es válido. Pida una invitación nueva.';return}
 if(p!==p2){m.className='error';m.textContent='Las contraseñas no coinciden.';return}
-m.className='note';m.textContent='Creando su acceso…';
+b.disabled=true;m.className='note';m.textContent='Creando su acceso…';
 try{const r=await fetch('/api/auth/invite/accept',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,password:p,passwordConfirmation:p2})});
 const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||'No se pudo crear el acceso.');
 f.remove();m.className='ok';m.innerHTML='Acceso creado. <a href="/admin">Ir al panel e iniciar sesión</a>';
-}catch(err){m.className='error';m.textContent=err.message||'No se pudo crear el acceso.'}});
+}catch(err){b.disabled=false;m.className='error';m.textContent=err.message||'No se pudo crear el acceso.'}});
 </script></body></html>`);
 }
 

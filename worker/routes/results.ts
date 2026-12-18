@@ -201,22 +201,41 @@ export const resultsAdminRouter = new Hono<AppEnv>();
 resultsAdminRouter.use('*', requireAuth, tenantScope, requireRole('clinic_admin', 'doctor'));
 resultsAdminRouter.use('*', async (c, next) => { headers(c); await next(); headers(c); });
 
+/** Tope de la lista del panel; se piden 101 para saber si hay más. */
+export const RESULTS_LIST_LIMIT = 100;
+
 resultsAdminRouter.get('/', async (c) => {
   const tenantId = await tenantOf(c); if (!tenantId) return c.json({ error: 'Falta consultorio', code: 'tenant_required' }, 400);
-  const { results } = await c.env.DB.prepare(
+  // LIMIT 101 + recorte a 100: `truncated` dice la verdad (exactamente
+  // 100 no es recorte) y el panel avisa que la búsqueda/filtro del
+  // cliente solo revisan estos 100 más recientes, no todo el historial.
+  const { results: fetched } = await c.env.DB.prepare(
     `SELECT r.*, p.full_name AS patient_name FROM lab_results r
      LEFT JOIN patients p ON p.id=r.patient_id AND p.tenant_id=r.tenant_id
-     WHERE r.tenant_id=? ORDER BY r.created_at DESC LIMIT 100`).bind(tenantId).all<Row>();
+     WHERE r.tenant_id=? ORDER BY r.created_at DESC, r.id DESC LIMIT ${RESULTS_LIST_LIMIT + 1}`).bind(tenantId).all<Row>();
+  const truncated = fetched.length > RESULTS_LIST_LIMIT;
+  const results = truncated ? fetched.slice(0, RESULTS_LIST_LIMIT) : fetched;
   const out = [];
   for (const r of results) {
     let candidates: unknown[] = [];
     try {
-      const ids = JSON.parse(String(r.candidate_ids_json || '[]')) as string[];
-      if (ids.length && !r.patient_id) {
+      const parsed = JSON.parse(String(r.candidate_ids_json || '[]')) as unknown;
+      const ids = Array.isArray(parsed)
+        ? [...new Set(parsed.filter((x): x is string => typeof x === 'string' && x.length > 0))]
+        : [];
+      // Candidatas también cuando ya hay patient_id (match exacto o
+      // manual): antes de aprobar hay que poder corregir a otra
+      // candidata sin re-subir el archivo. Ya aprobado/revocado no se
+      // exponen: ahí ya no se puede re-emparejar.
+      if (ids.length && (r.status === 'pending_match' || r.status === 'pending_approval')) {
         const ph = ids.map(() => '?').join(',');
         const rows = await c.env.DB.prepare(`SELECT id,full_name,email FROM patients WHERE tenant_id=? AND id IN (${ph})`)
           .bind(tenantId, ...ids).all<Row>();
-        candidates = rows.results.map((p) => ({ id: p.id, fullName: patientNameForDisplay(p.full_name), emailMasked: maskEmail(p.email) }));
+        const byId = new Map(rows.results.map((p) => [String(p.id), p]));
+        candidates = ids.flatMap((patientId) => {
+          const p = byId.get(patientId);
+          return p ? [{ id: p.id, fullName: patientNameForDisplay(p.full_name), emailMasked: maskEmail(p.email) }] : [];
+        });
       }
     } catch { candidates = []; }
     out.push({
@@ -236,7 +255,7 @@ resultsAdminRouter.get('/', async (c) => {
         ? Math.max(0, RESULT_DOWNLOAD_LIMIT - Number(r.download_count ?? 0)) : null,
     });
   }
-  return c.json({ results: out });
+  return c.json({ results: out, truncated, limit: RESULTS_LIST_LIMIT });
 });
 
 resultsAdminRouter.post('/', async (c) => {
@@ -270,6 +289,7 @@ resultsAdminRouter.post('/', async (c) => {
     patient = m.patient; matchStatus = m.matchStatus; candidates = m.candidates;
   }
   const resultId = id(); const key = `results/${tenantId}/${resultId}.${valid.ext}`;
+  const fileSha256 = await sha256hex(stored);
   // Metadatos R2 mínimos y sin paciente: solo ids internos, tipo,
   // nombre genérico y no-store por si el bucket se expusiera por error.
   await c.env.MEDIA.put(key, stored, {
@@ -285,11 +305,34 @@ resultsAdminRouter.post('/', async (c) => {
       (id,tenant_id,patient_id,title,original_filename,content_type,size_bytes,sha256,r2_key,status,match_status,candidate_ids_json,uploaded_by_user_id)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .bind(resultId, tenantId, patient?.id ?? null, title, file.name.slice(0, 255), valid.contentType,
-        stored.length, await sha256hex(stored), key, patient ? 'pending_approval' : 'pending_match',
+        stored.length, fileSha256, key, patient ? 'pending_approval' : 'pending_match',
         matchStatus, JSON.stringify(candidates.map((p) => p.id)), c.get('user').id).run();
   } catch (e) { await c.env.MEDIA.delete(key).catch(() => {}); throw e; }
-  await audit(c.env.DB, { tenantId, userId: c.get('user').id, action: 'result.uploaded', entityType: 'lab_result', entityId: resultId, metadata: { match_status: matchStatus, file_type: valid.contentType, metadata_stripped: stored.length !== bytes.length }, ip: clientIp(c.req.raw) });
-  return c.json({ result: { id: resultId, status: patient ? 'pending_approval' : 'pending_match', matchStatus, patientId: patient?.id ?? null, candidates: candidates.map((p) => ({ id: p.id, fullName: patientNameForDisplay(p.full_name), emailMasked: maskEmail(p.email) })) } }, 201);
+  // Aviso de duplicado por huella: mismo SHA-256 ya vivo en ESTE
+  // consultorio (pendiente o aprobado). No bloquea la subida — puede
+  // ser un reenvío legítimo — pero el panel debe avisar antes de que
+  // se apruebe dos veces el mismo archivo. Revocado/vencido no cuenta:
+  // ahí el archivo se borró y volver a subirlo es el flujo esperado.
+  // Se consulta DESPUÉS de insertar (excluyendo esta fila) para que dos
+  // subidas simultáneas del mismo archivo también se vean entre sí.
+  // Solo conteo/estado/fecha del más reciente: ni paciente ni título
+  // del anterior viajan en la respuesta.
+  const dupRows = await c.env.DB.prepare(
+    `SELECT status, created_at FROM lab_results
+     WHERE tenant_id=? AND sha256=? AND id<>? AND status<>'revoked'
+       AND r2_key NOT LIKE 'deleted:%'
+     ORDER BY created_at DESC, id DESC`,
+  ).bind(tenantId, fileSha256, resultId).all<Row>();
+  const duplicateSha256 = dupRows.results.length
+    ? {
+        count: dupRows.results.length,
+        existingStatus: String(dupRows.results[0].status ?? ''),
+        existingCreatedAt: typeof dupRows.results[0].created_at === 'string'
+          ? dupRows.results[0].created_at : null,
+      }
+    : null;
+  await audit(c.env.DB, { tenantId, userId: c.get('user').id, action: 'result.uploaded', entityType: 'lab_result', entityId: resultId, metadata: { match_status: matchStatus, file_type: valid.contentType, metadata_stripped: stored.length !== bytes.length, duplicate_sha256_count: duplicateSha256?.count ?? 0 }, ip: clientIp(c.req.raw) });
+  return c.json({ result: { id: resultId, status: patient ? 'pending_approval' : 'pending_match', matchStatus, patientId: patient?.id ?? null, duplicateSha256, candidates: candidates.map((p) => ({ id: p.id, fullName: patientNameForDisplay(p.full_name), emailMasked: maskEmail(p.email) })) } }, 201);
 });
 
 /**
@@ -351,11 +394,15 @@ async function issueAndNotify(c: Ctx, tenantId: string, resultId: string, approv
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
   const tokenHash = await sha256hex(token);
   const now = nowIso(); const expires = new Date(Date.now() + TOKEN_TTL_MS).toISOString();
+  // notified_at se limpia al emitir la liga nueva: solo vuelve si ESTE
+  // aviso sale (abajo). Si no, la tarjeta/toast no deben decir
+  // «avisado» con la fecha de una liga anterior ya invalidada, y el
+  // recordatorio de 3 días no corre sobre un aviso nunca entregado.
   const upd = await c.env.DB.prepare(`UPDATE lab_results SET status='approved',
       approved_by_user_id=CASE WHEN ? THEN ? ELSE approved_by_user_id END,
       approved_at=CASE WHEN ? THEN ? ELSE approved_at END,
       access_token_hash=?,access_code_hash=?,token_expires_at=?,failed_code_attempts=0,locked_until=NULL,
-      download_count=0,reminder_sent_at=NULL,updated_at=?
+      download_count=0,reminder_sent_at=NULL,notified_at=NULL,updated_at=?
     WHERE id=? AND tenant_id=? AND status=?`)
     .bind(approve ? 1 : 0, c.get('user').id, approve ? 1 : 0, now, tokenHash,
       await sha256hex(`${resultId}:${code}:${tokenHash}`), expires, now, resultId, tenantId, row.status).run();
@@ -450,7 +497,7 @@ export async function resultsPage(c: Ctx): Promise<Response> {
   const nonceBytes = new Uint8Array(18); crypto.getRandomValues(nonceBytes);
   const nonce = bytesToBase64Url(nonceBytes); headers(c, nonce);
   c.header('Content-Type', 'text/html; charset=utf-8');
-  return c.body(`<!doctype html><html lang="es-MX"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Su resultado · Recepcion Medica</title><style>body{font-family:system-ui,sans-serif;color:#2b2320;background:#fdfaf7;margin:0;line-height:1.55}main{max-width:520px;margin:0 auto;padding:2.5rem 1.25rem}input{display:block;width:100%;box-sizing:border-box;margin-top:.35rem;padding:.8rem;border:1px solid #d8c8c2;border-radius:10px;font-size:1.2rem;letter-spacing:.2em}button{margin-top:1.2rem;width:100%;padding:.9rem;border:0;border-radius:10px;background:#8a4b58;color:#fff;font-weight:700}.note{color:#6b5d58}.error{color:#9b2c2c;font-weight:600}</style></head><body><main><h1>Su resultado privado</h1><p>Escriba el código de 6 dígitos que le llegó por correo o Messenger (puede venir en un mensaje aparte de la liga). La liga permite hasta ${RESULT_DOWNLOAD_LIMIT} descargas. Inés no interpreta resultados; si necesita explicación, la doctora puede ayudarle en consulta.</p><form id="f"><label>Código<input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button>Ver mi resultado</button></form><p id="m" role="status"></p></main><script nonce="${nonce}">const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';history.replaceState(null,'',location.pathname);const f=document.getElementById('f'),m=document.getElementById('m');f.addEventListener('submit',async e=>{e.preventDefault();const code=document.getElementById('code').value.trim();m.className='note';m.textContent='Verificando…';try{const r=await fetch('/api/results/download',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,code})});if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.error||'No se pudo abrir.')}const blob=await r.blob();const url=URL.createObjectURL(blob);m.className='note';m.innerHTML='Resultado verificado. <a href="'+url+'" target="_blank" rel="noopener">Abrir archivo</a>';window.open(url,'_blank','noopener')}catch(err){m.className='error';m.textContent=err.message}})</script></body></html>`);
+  return c.body(`<!doctype html><html lang="es-MX"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>Su resultado · Recepcion Medica</title><style>body{font-family:system-ui,sans-serif;color:#2b2320;background:#fdfaf7;margin:0;line-height:1.55}main{max-width:520px;margin:0 auto;padding:2.5rem 1.25rem}input{display:block;width:100%;box-sizing:border-box;margin-top:.35rem;padding:.8rem;border:1px solid #d8c8c2;border-radius:10px;font-size:1.2rem;letter-spacing:.2em}button{margin-top:1.2rem;width:100%;padding:.9rem;border:0;border-radius:10px;background:#8a4b58;color:#fff;font-weight:700}button:disabled{opacity:.6;cursor:wait}.note{color:#6b5d58}.error{color:#9b2c2c;font-weight:600}</style></head><body><main><h1>Su resultado privado</h1><p>Escriba el código de 6 dígitos que le llegó por correo o Messenger (puede venir en un mensaje aparte de la liga). La liga permite hasta ${RESULT_DOWNLOAD_LIMIT} descargas. Inés no interpreta resultados; si necesita explicación, la doctora puede ayudarle en consulta.</p><form id="f"><label>Código<input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label><button id="b" type="submit">Ver mi resultado</button></form><p id="m" role="status"></p></main><script nonce="${nonce}">const token=new URLSearchParams(location.hash.slice(1)).get('token')||'';history.replaceState(null,'',location.pathname);const f=document.getElementById('f'),m=document.getElementById('m'),b=document.getElementById('b');f.addEventListener('submit',async e=>{e.preventDefault();if(b.disabled)return;const code=document.getElementById('code').value.trim();b.disabled=true;m.className='note';m.textContent='Verificando…';try{const r=await fetch('/api/results/download',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token,code})});if(!r.ok){const d=await r.json().catch(()=>({}));throw new Error(d.error||'No se pudo abrir.')}const blob=await r.blob();const url=URL.createObjectURL(blob);m.className='note';m.innerHTML='Resultado verificado. <a href="'+url+'" target="_blank" rel="noopener">Abrir archivo</a>';window.open(url,'_blank','noopener')}catch(err){b.disabled=false;m.className='error';m.textContent=err.message}})</script></body></html>`);
 }
 
 async function verifyAccess(c: Ctx): Promise<{ error: Response } | { row: Row; ip: string }> {

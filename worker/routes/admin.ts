@@ -3062,7 +3062,19 @@ adminRouter.get('/conversations', async (c) => {
     const { intake_name: _in, intakeName: _iN, external_id: _ex, externalId: _eI, ...rest } = item;
     return { ...rest, patient_name: name, patientName: name };
   });
-  return c.json({ conversations: items, items });
+  // Total real del tenant + recorte honesto: la lista trae hasta 200
+  // (esperando persona primero) y la UI ya no infiere «puede haber
+  // más» del tamaño cargado. Exactamente 200 con total 200 NO está
+  // recortada. Si el conteo falla, total=null y truncated solo se
+  // afirma como posible al llenar el tope (la UI lo nombra así).
+  const totalRow = await first(
+    db,
+    'SELECT COUNT(*) n FROM conversations WHERE tenant_id=?',
+    tenant,
+  ).catch(() => null);
+  const total = totalRow ? num(totalRow.n) : null;
+  const truncated = total !== null ? total > items.length : items.length >= 200;
+  return c.json({ conversations: items, items, total, truncated });
 });
 // Contador de la cola humana para el badge fuera de Conversaciones:
 // solo conteo y antigüedad de la más vieja, SIN nombres ni mensajes

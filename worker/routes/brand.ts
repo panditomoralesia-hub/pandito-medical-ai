@@ -18,7 +18,8 @@ export const BRAND_HTML = `<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="Recepcion Medica es la secretaria con inteligencia artificial para consultorios: atiende por Messenger, agenda citas, envía confirmaciones y recordatorios por correo y sincroniza la agenda con Google Calendar.">
+<meta name="description" content="Secretaria IA para consultorios y ginecólogas en México: atiende pacientes por Messenger, agenda citas sin empalmes, envía confirmaciones y recordatorios. $2,500 MXN/mes, instalación incluida.">
+<meta name="robots" content="index,follow,max-image-preview:large">
 <meta name="referrer" content="no-referrer">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Recepcion Medica">
@@ -26,7 +27,10 @@ export const BRAND_HTML = `<!doctype html>
 <meta property="og:description" content="Atiende por Messenger, agenda citas sin empalmes y manda confirmación y recordatorios. $2,500 MXN/mes con instalación y soporte incluidos.">
 <meta property="og:url" content="https://recepcionmedica.com/">
 <link rel="canonical" href="https://recepcionmedica.com/">
-<title>Recepcion Medica · Secretaria IA para consultorios</title>
+<title>Secretaria IA para consultorios y ginecólogas | Recepcion Medica</title>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Recepcion Medica","applicationCategory":"BusinessApplication","operatingSystem":"Web","url":"https://recepcionmedica.com/","description":"Secretaria con inteligencia artificial para consultorios: atiende por Facebook Messenger, agenda citas sin empalmes y envía confirmaciones y recordatorios por correo y Messenger.","offers":{"@type":"Offer","price":"2500","priceCurrency":"MXN","description":"Precio mensual por consultorio con instalación y soporte incluidos."},"audience":{"@type":"Audience","audienceType":"Consultorios médicos y de ginecología en México"}}
+</script>
 <style>
 *{box-sizing:border-box}
 body{font-family:Georgia,'Times New Roman',serif;color:#2b2320;background:#fdfaf7;margin:0;line-height:1.6}
@@ -159,6 +163,17 @@ Recepcion Medica no es un servicio médico ni un expediente clínico: es la
 recepción que atiende, agenda y recuerda.</p>
 <p><a class="btn" href="mailto:${CONTACT_EMAIL}?subject=Quiero%20Recepcion%20Medica%20para%20mi%20consultorio">Hablar con Recepcion Medica</a></p>
 </section>
+<section class="wide" id="preguntas">
+<h2>Preguntas frecuentes sobre la secretaria IA para consultorios</h2>
+<h3>¿Cómo agenda citas una secretaria IA por Messenger?</h3>
+<p>La paciente escribe a la página de Facebook del consultorio. Recepcion Medica responde precios y horarios definidos por la doctora, ofrece solo espacios libres, pide nombre, teléfono y correo, y reserva sin empalmes.</p>
+<h3>¿Sirve para un consultorio de ginecología?</h3>
+<p>Sí. Ya trabaja en un consultorio de ginecología en Guanajuato agendando citas reales. Los resultados, urgencias y temas clínicos siempre se derivan a una persona; la IA no diagnostica.</p>
+<h3>¿La doctora tiene que instalar algo?</h3>
+<p>No. Nosotros conectamos la página de Facebook, Messenger, la agenda y los avisos. La doctora solo autoriza el acceso a su página y recibe sus citas en un panel simple.</p>
+<h3>¿Cuánto cuesta Recepcion Medica?</h3>
+<p>Cuesta $2,500 MXN al mes por consultorio, con instalación y soporte incluidos. Por ahora atiende Messenger y correo; no incluye WhatsApp ni llamadas.</p>
+</section>
 </main>
 <footer>
 <p><strong>Recepcion Medica</strong> · Secretaria IA para consultorios ·
@@ -200,3 +215,40 @@ async function serveBrand(
 
 brandRouter.get('/', serveBrand);
 brandRouter.get('/index.html', serveBrand);
+
+export const ROBOTS_TXT = `User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /api/
+Disallow: /resultados
+Disallow: /manage/
+
+Sitemap: https://recepcionmedica.com/sitemap.xml
+`;
+
+export const SITEMAP_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://recepcionmedica.com/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>
+  <url><loc>https://recepcionmedica.com/privacidad</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>
+  <url><loc>https://recepcionmedica.com/terminos</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>
+  <url><loc>https://recepcionmedica.com/eliminar-datos</loc><changefreq>monthly</changefreq><priority>0.4</priority></url>
+</urlset>
+`;
+
+async function serveBrandText(
+  c: Context<{ Bindings: Env }>,
+  next: () => Promise<void>,
+  body: string,
+  contentType: string,
+): Promise<Response | void> {
+  let hostname = '';
+  try { hostname = new URL(c.req.url).hostname; } catch { hostname = ''; }
+  if (resolveTenantHost(hostname).kind !== 'brand') return next();
+  c.header('Content-Type', contentType);
+  c.header('Cache-Control', 'public, max-age=3600');
+  c.header('X-Content-Type-Options', 'nosniff');
+  return c.body(body);
+}
+
+brandRouter.get('/robots.txt', (c, next) => serveBrandText(c, next, ROBOTS_TXT, 'text/plain; charset=utf-8'));
+brandRouter.get('/sitemap.xml', (c, next) => serveBrandText(c, next, SITEMAP_XML, 'application/xml; charset=utf-8'));

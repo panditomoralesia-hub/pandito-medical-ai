@@ -137,6 +137,31 @@ export interface AppointmentConfirmationInput {
   remindersNote?: boolean;
   rescheduled?: boolean;
   reminder?: boolean;
+  /**
+   * Etiqueta del recordatorio: «de hoy» (mañana del mismo día),
+   * «en 2 horas» (2 h antes), «de mañana» o «próxima». La deriva el
+   * servidor (notifications.reminderLabel); aquí solo se acepta la
+   * lista cerrada, cualquier otro texto cae al saludo genérico para
+   * que un valor envenenado no entre al aviso.
+   */
+  reminderLabel?: string | null;
+}
+
+export const REMINDER_LABELS = [
+  'de hoy',
+  'en 2 horas',
+  'de mañana',
+  'próxima',
+] as const;
+export type ReminderLabel = (typeof REMINDER_LABELS)[number];
+
+export function cleanReminderLabel(
+  value: unknown,
+): ReminderLabel | null {
+  return typeof value === 'string' &&
+    (REMINDER_LABELS as readonly string[]).includes(value.trim())
+    ? (value.trim() as ReminderLabel)
+    : null;
 }
 
 const cleanLine = (v: string | null | undefined): string =>
@@ -163,9 +188,14 @@ export function buildAppointmentConfirmation(
   const code = cleanLine(input.code);
   const address = cleanLine(input.address) || cleanLine(input.clinicName);
   const masked = cleanLine(input.emailMasked) || maskEmail(input.email);
+  const reminderLabel = input.reminder
+    ? cleanReminderLabel(input.reminderLabel)
+    : null;
   const lines: string[] = [
     input.reminder
-      ? '⏰ ¡Hola! Le recordamos su cita 😊'
+      ? reminderLabel
+        ? `⏰ ¡Hola! Le recordamos su cita ${reminderLabel} 😊`
+        : '⏰ ¡Hola! Le recordamos su cita 😊'
       : input.rescheduled
         ? '🔄 ¡Listo! Su cita quedó reagendada 😊'
         : '✅ ¡Listo! Su cita quedó reservada 😊',
@@ -323,10 +353,13 @@ export const DEFAULT_TEMPLATES: Record<string, DefaultTemplate> = {
     ].join('\n'),
   },
   appointment_reminder: {
-    subject: '⏰ Recordatorio de su cita · {{code}}',
+    // {{reminder_label}} lo garantiza el procesador (de hoy / en 2
+    // horas / de mañana / próxima, derivado en servidor del kind y
+    // la fecha real; nunca del payload).
+    subject: '⏰ Recordatorio de su cita {{reminder_label}} · {{code}}',
     body: [
       '⏰ ¡Hola, {{patient_name}}!',
-      'Le recordamos su cita 😊',
+      'Le recordamos su cita {{reminder_label}} 😊',
       '',
       '👩 Paciente: {{patient_name}}',
       '🩺 Servicio: {{service_name}}',

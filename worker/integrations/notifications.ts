@@ -158,6 +158,7 @@ import {
   maskEmail,
   nextRetryAt,
   renderTemplate,
+  type ReminderLabel,
 } from './templates';
 import {
   bookingUrl,
@@ -680,6 +681,9 @@ async function buildVars(
     validTimezone(payload.timezone) ??
     validTimezone(tenantTimezone(env)) ??
     'America/Mexico_City';
+  // Inicio real para {{reminder_label}}: ficha manda sobre payload.
+  let appointmentStartsAt: string | null =
+    typeof payload.startsAt === 'string' ? payload.startsAt : null;
 
   if (job.template_key === 'waitlist_available') {
     // La ficha/lista actuales mandan sobre la foto del payload; el
@@ -753,6 +757,7 @@ async function buildVars(
       const masked = maskEmail(str(row.patient_email));
       if (masked) vars.patient_email_masked = masked;
       if (row.starts_at) {
+        appointmentStartsAt = row.starts_at;
         const { date, time } = formatDateTime(row.starts_at, timeZone);
         vars.date = date;
         vars.time = time;
@@ -795,6 +800,16 @@ async function buildVars(
   // del consultorio, nunca una línea 📍 vacía ni missing que mate el
   // aviso (las plantillas default usan {{clinic_address}}).
   vars.clinic_address = vars.clinic_address ?? vars.clinic_name;
+  // {{reminder_label}} SIEMPRE derivada en servidor (kind + fecha
+  // real + zona del tenant): pisa cualquier reminder_label que
+  // trajera el payload y queda garantizada para la plantilla
+  // default de recordatorio (de hoy vs en 2 horas).
+  vars.reminder_label = reminderLabel(
+    payload.kind,
+    appointmentStartsAt,
+    new Date(),
+    timeZone,
+  );
   // Defensa en profundidad: ni una variable del payload/ficha puede
   // llevar un token /manage/ pegado hasta la plantilla.
   for (const k of Object.keys(vars)) vars[k] = redactManageTokens(vars[k]);
@@ -1127,6 +1142,43 @@ export function reminderStaleReason(
   return null;
 }
 
+
+/**
+ * Etiqueta {{reminder_label}} del recordatorio, derivada EN SERVIDOR
+ * (nunca del payload: un reminder_label envenenado se pisa en
+ * buildVars): el de 2 h dice «en 2 horas»; el de la mañana del mismo
+ * día (kind histórico reminder_24h) dice «de hoy» si la cita es hoy
+ * en la zona del tenant, «de mañana» si un job viejo sale la víspera
+ * y «próxima» en cualquier otro caso (kind desconocido, fecha
+ * ilegible o más lejos). Así la plantilla distingue hoy vs 2 h sin
+ * que la paciente reciba un «hoy» falso.
+ */
+export function reminderLabel(
+  kind: unknown,
+  startsAtIso: string | null | undefined,
+  now: Date,
+  timeZone: string,
+): ReminderLabel {
+  if (kind === 'reminder_2h') return 'en 2 horas';
+  const startsMs =
+    typeof startsAtIso === 'string' ? new Date(startsAtIso).getTime() : NaN;
+  if (!Number.isFinite(startsMs) || !Number.isFinite(now.getTime())) {
+    return 'próxima';
+  }
+  // Sin kind claro, una cita a <=4 h es el recordatorio corto.
+  if (kind !== 'reminder_24h' && startsMs - now.getTime() <= 4 * 60 * 60_000
+    && startsMs > now.getTime()) {
+    return 'en 2 horas';
+  }
+  try {
+    const tz = validTimezone(timeZone) ?? 'America/Mexico_City';
+    const today = localDateOf(now, tz);
+    const startDate = localDateOf(new Date(startsMs), tz);
+    if (startDate === today) return 'de hoy';
+    if (startDate === addDays(today, 1)) return 'de mañana';
+  } catch { /* zona ilegible: etiqueta genérica */ }
+  return 'próxima';
+}
 
 /**
  * Horario nocturno de recordatorios (21:00–08:00 local): un job viejo
@@ -2417,6 +2469,7 @@ export async function processNotificationJobs(
             remindersNote: job.channel === 'email',
             rescheduled: job.template_key === 'appointment_rescheduled',
             reminder: job.template_key === 'appointment_reminder',
+            reminderLabel: vars.reminder_label,
           })
         : isWaitlistAvailable
           ? buildWaitlistAvailable({
@@ -2678,6 +2731,7 @@ export async function processNotificationJobs(
                   rescheduled:
                     job.template_key === 'appointment_rescheduled',
                   reminder: job.template_key === 'appointment_reminder',
+                  reminderLabel: vars.reminder_label,
                 })
               : isWaitlistAvailable
                 ? buildWaitlistAvailable({

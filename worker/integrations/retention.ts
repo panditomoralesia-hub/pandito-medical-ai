@@ -15,6 +15,13 @@
  *     seguridad, docs/SECURITY-PRIVACY.md §6).
  *   - Webhook_events terminales (payload con texto/PSID): 12 meses,
  *     mismo criterio que conversaciones/auditoría.
+ *   - Tablas nuevas (migraciones 0003-0009: provider_identities,
+ *     user_invitations, lab_results, lab_result_access_logs,
+ *     booking_intakes, crm_cases, ai_turns, ai_model_calls,
+ *     ops_incidents): SOLO conteo dry-run en dryRunOnlyCounts, con
+ *     el corte análogo más conservador. Sin plazo legal definido
+ *     para ellas, NUNCA se purgan aquí ni con la purga activada;
+ *     el conteo es visibilidad para definir esa política.
  *
  * Candados (fail-closed, en este orden):
  *   1. RETENTION_PURGE_ENABLED ausente o con cualquier valor que no
@@ -107,6 +114,23 @@ export interface RetentionCutoffs {
   now: string;
 }
 
+/**
+ * Conteos de tablas nuevas (0003-0009): visibilidad dry-run, sin
+ * purga jamás en este módulo. Van aparte de counts/total para que
+ * un total de purga nunca incluya registros que no se tocaron.
+ */
+export interface RetentionDryRunOnlyCounts {
+  providerIdentities: number;
+  userInvitations: number;
+  labResults: number;
+  labResultAccessLogs: number;
+  bookingIntakes: number;
+  crmCases: number;
+  aiTurns: number;
+  aiModelCalls: number;
+  opsIncidents: number;
+}
+
 export interface RetentionReport {
   mode: 'dry_run' | 'purge';
   /** true solo si el env pide purga real Y no es demo/contradictorio. */
@@ -117,6 +141,13 @@ export interface RetentionReport {
   /** Dry-run: afectaría esta corrida (con tope). Purga: cambios reales. */
   counts: RetentionCounts;
   total: number;
+  /** Tablas nuevas vencidas según corte análogo (con tope): solo
+   *  conteo SELECT, también en modo purga; nunca se borran aquí. */
+  dryRunOnlyCounts: RetentionDryRunOnlyCounts;
+  dryRunOnlyTotal: number;
+  /** Tablas nuevas ausentes (migración sin aplicar): su conteo va en
+   *  0 y se nombran aquí, no se finge que no hay vencidos. */
+  dryRunOnlyUnavailable: string[];
 }
 
 const EMPTY_COUNTS: RetentionCounts = {
@@ -132,6 +163,18 @@ const EMPTY_COUNTS: RetentionCounts = {
   expiredSessions: 0,
   appointmentsAnonymized: 0,
   patientsAnonymized: 0,
+};
+
+const EMPTY_DRY_RUN_ONLY_COUNTS: RetentionDryRunOnlyCounts = {
+  providerIdentities: 0,
+  userInvitations: 0,
+  labResults: 0,
+  labResultAccessLogs: 0,
+  bookingIntakes: 0,
+  crmCases: 0,
+  aiTurns: 0,
+  aiModelCalls: 0,
+  opsIncidents: 0,
 };
 
 const ACTIVE_APPOINTMENT_STATUSES =
@@ -242,6 +285,16 @@ function buildPredicates(cut: RetentionCutoffs, tenantId: string | null) {
       ` OR julianday(COALESCE(pay.paid_at, pay.created_at)) IS NULL` +
       ` OR julianday(COALESCE(pay.paid_at, pay.created_at)) >= julianday(?)))`,
     binds: [cut.recentPayments],
+  });
+
+  /** Sin mensaje reciente ni ilegible en la conversación ligada. */
+  const noRecentMessage = (tenantCol: string, conversationCol: string): Predicate => ({
+    where:
+      ` AND NOT EXISTS (SELECT 1 FROM messages m` +
+      ` WHERE m.tenant_id = ${tenantCol} AND m.conversation_id = ${conversationCol}` +
+      ` AND (julianday(m.created_at) IS NULL` +
+      ` OR julianday(m.created_at) >= julianday(?)))`,
+    binds: [cut.conversations],
   });
 
   return {
@@ -399,6 +452,82 @@ function buildPredicates(cut: RetentionCutoffs, tenantId: string | null) {
       },
       tenant('p.'),
     ),
+    // ---- Tablas nuevas (0003-0009): SOLO conteo, nunca purga ----
+    // Corte análogo conservador por tabla; terminales donde aplica y
+    // fecha ilegible nunca cuenta como vencida (before()).
+    providerIdentities: join(
+      { where: '1 = 1', binds: [] },
+      before('pi.updated_at', cut.conversations),
+      {
+        // Identidad aún necesaria si su conversación sigue viva.
+        where:
+          ` AND NOT EXISTS (SELECT 1 FROM conversations cv` +
+          ` WHERE cv.tenant_id = pi.tenant_id AND cv.id = pi.conversation_id` +
+          ` AND (julianday(COALESCE(cv.last_message_at, cv.updated_at, cv.created_at)) IS NULL` +
+          ` OR julianday(COALESCE(cv.last_message_at, cv.updated_at, cv.created_at)) >= julianday(?)))`,
+        binds: [cut.conversations],
+      },
+      tenant('pi.'),
+    ),
+    userInvitations: join(
+      {
+        where:
+          `(ui.accepted_at IS NOT NULL OR ui.revoked_at IS NOT NULL` +
+          ` OR julianday(ui.expires_at) < julianday(?))`,
+        binds: [cut.now],
+      },
+      before(
+        'COALESCE(ui.revoked_at, ui.accepted_at, ui.expires_at)',
+        cut.audit,
+      ),
+      tenant('ui.'),
+    ),
+    labResults: join(
+      // Resultado clínico: solo se CUENTA lo terminal y viejo (24
+      // meses, como citas) con enlace ya vencido o sin enlace. Los
+      // pendientes de emparejar/aprobar jamás cuentan.
+      { where: `lr.status IN ('approved','revoked')`, binds: [] },
+      before('COALESCE(lr.updated_at, lr.created_at)', cut.appointments),
+      {
+        where:
+          ` AND (lr.token_expires_at IS NULL` +
+          ` OR julianday(lr.token_expires_at) < julianday(?))`,
+        binds: [cut.now],
+      },
+      tenant('lr.'),
+    ),
+    labResultAccessLogs: join(
+      { where: '1 = 1', binds: [] },
+      before('lal.created_at', cut.audit),
+      tenant('lal.'),
+    ),
+    bookingIntakes: join(
+      { where: '1 = 1', binds: [] },
+      before('bi.updated_at', cut.conversations),
+      noRecentMessage('bi.tenant_id', 'bi.conversation_id'),
+      tenant('bi.'),
+    ),
+    crmCases: join(
+      { where: '1 = 1', binds: [] },
+      before('cc.updated_at', cut.conversations),
+      noRecentMessage('cc.tenant_id', 'cc.conversation_id'),
+      tenant('cc.'),
+    ),
+    aiTurns: join(
+      { where: '1 = 1', binds: [] },
+      before('at.started_at', cut.audit),
+      tenant('at.'),
+    ),
+    aiModelCalls: join(
+      { where: '1 = 1', binds: [] },
+      before('amc.started_at', cut.audit),
+      tenant('amc.'),
+    ),
+    opsIncidents: join(
+      { where: `oi.status = 'resolved'`, binds: [] },
+      before('COALESCE(oi.resolved_at, oi.last_seen_at)', cut.audit),
+      tenant('oi.'),
+    ),
   };
 }
 
@@ -548,6 +677,35 @@ function batchSubquery(cat: Category): { sql: string; binds: (string | number)[]
   };
 }
 
+interface DryRunOnlyCategory {
+  key: keyof RetentionDryRunOnlyCounts;
+  table: string;
+  alias: string;
+  /** Columna a seleccionar en el lote (PK compuesta sin id en 0006/0008). */
+  idCol: string;
+  orderBy: string;
+  predicate: Predicate;
+}
+
+/** Tablas nuevas: se cuentan con el mismo lote acotado, sin mutate. */
+function dryRunOnlyCategories(
+  cut: RetentionCutoffs,
+  tenantId: string | null,
+): DryRunOnlyCategory[] {
+  const p = buildPredicates(cut, tenantId);
+  return [
+    { key: 'providerIdentities', table: 'provider_identities', alias: 'pi', idCol: 'pi.id', orderBy: 'pi.updated_at, pi.id', predicate: p.providerIdentities },
+    { key: 'userInvitations', table: 'user_invitations', alias: 'ui', idCol: 'ui.id', orderBy: 'ui.created_at, ui.id', predicate: p.userInvitations },
+    { key: 'labResults', table: 'lab_results', alias: 'lr', idCol: 'lr.id', orderBy: 'lr.created_at, lr.id', predicate: p.labResults },
+    { key: 'labResultAccessLogs', table: 'lab_result_access_logs', alias: 'lal', idCol: 'lal.id', orderBy: 'lal.created_at, lal.id', predicate: p.labResultAccessLogs },
+    { key: 'bookingIntakes', table: 'booking_intakes', alias: 'bi', idCol: 'bi.conversation_id', orderBy: 'bi.updated_at, bi.conversation_id', predicate: p.bookingIntakes },
+    { key: 'crmCases', table: 'crm_cases', alias: 'cc', idCol: 'cc.conversation_id', orderBy: 'cc.updated_at, cc.conversation_id', predicate: p.crmCases },
+    { key: 'aiTurns', table: 'ai_turns', alias: 'at', idCol: 'at.id', orderBy: 'at.started_at, at.id', predicate: p.aiTurns },
+    { key: 'aiModelCalls', table: 'ai_model_calls', alias: 'amc', idCol: 'amc.id', orderBy: 'amc.started_at, amc.id', predicate: p.aiModelCalls },
+    { key: 'opsIncidents', table: 'ops_incidents', alias: 'oi', idCol: 'oi.id', orderBy: 'oi.last_seen_at, oi.id', predicate: p.opsIncidents },
+  ];
+}
+
 function safeCount(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0
     ? Math.floor(value)
@@ -586,6 +744,10 @@ export async function runRetention(
   const cut = retentionCutoffs(now);
   const cats = categories(cut, tenantId);
   const counts: RetentionCounts = { ...EMPTY_COUNTS };
+  const dryRunOnlyCounts: RetentionDryRunOnlyCounts = {
+    ...EMPTY_DRY_RUN_ONLY_COUNTS,
+  };
+  const dryRunOnlyUnavailable: string[] = [];
 
   const countCategory = async (cat: Category): Promise<number> => {
     if (!cat.predicate) return 0;
@@ -607,6 +769,25 @@ export async function runRetention(
       .first<{ n: number }>();
     return safeCount(row?.n);
   };
+
+  // Tablas nuevas: conteo SELECT siempre (antes de cualquier purga,
+  // para que el número sea el vencido al arrancar) y cero mutación,
+  // también con la purga activada. Tabla ausente (migración sin
+  // aplicar) no tumba la corrida: cuenta 0 y se nombra en
+  // dryRunOnlyUnavailable en vez de fingir «sin vencidos».
+  for (const cat of dryRunOnlyCategories(cut, tenantId)) {
+    try {
+      const row = await env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM (SELECT ${cat.idCol} FROM ${cat.table} ${cat.alias}` +
+          ` WHERE ${cat.predicate.where} ORDER BY ${cat.orderBy} LIMIT ?)`,
+      )
+        .bind(...cat.predicate.binds, RETENTION_BATCH_LIMIT)
+        .first<{ n: number }>();
+      dryRunOnlyCounts[cat.key] = safeCount(row?.n);
+    } catch {
+      dryRunOnlyUnavailable.push(cat.table);
+    }
+  }
 
   if (!purge) {
     // Dry-run: únicamente SELECT. Ni auditoría ni updated_at.
@@ -658,6 +839,12 @@ export async function runRetention(
     cutoffs: cut,
     counts,
     total,
+    dryRunOnlyCounts,
+    dryRunOnlyTotal: Object.values(dryRunOnlyCounts).reduce(
+      (a, b) => a + b,
+      0,
+    ),
+    dryRunOnlyUnavailable,
   };
 }
 
@@ -665,6 +852,7 @@ export interface ScheduledRetentionResult {
   status: 'skipped' | 'dry_run' | 'purged' | 'failed';
   code: string;
   counts?: RetentionCounts;
+  dryRunOnlyCounts?: RetentionDryRunOnlyCounts;
 }
 
 /**
@@ -714,11 +902,17 @@ export async function maybeRunScheduledRetention(
     console.log(
       `[retention] ${report.mode} conteos:`,
       JSON.stringify(report.counts),
+      'solo-conteo (sin purga):',
+      JSON.stringify(report.dryRunOnlyCounts),
+      ...(report.dryRunOnlyUnavailable.length
+        ? ['tablas ausentes:', report.dryRunOnlyUnavailable.join(',')]
+        : []),
     );
     return {
       status: report.mode === 'purge' ? 'purged' : 'dry_run',
       code: report.mode,
       counts: report.counts,
+      dryRunOnlyCounts: report.dryRunOnlyCounts,
     };
   } catch (err) {
     console.error('[retention] corrida falló:', safeErrorName(err));
