@@ -156,23 +156,47 @@ export async function acceptUserInvitation(c: Ctx): Promise<Response> {
   }
   const userId = id();
   const passwordHash = await hashPassword(password);
+  // accepted_user_id tiene FK a users(id): primero se reclama la invitación
+  // sin apuntar al usuario, se inserta el usuario y al final se enlaza.
+  // Todo va en un batch transaccional para conservar el uso único.
   const results = await c.env.DB.batch([
-    c.env.DB.prepare(`UPDATE user_invitations SET accepted_at=?, accepted_user_id=?, updated_at=?
+    c.env.DB.prepare(`UPDATE user_invitations SET accepted_at=?, updated_at=?
       WHERE id=? AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at>?
         AND NOT EXISTS (SELECT 1 FROM users WHERE lower(email)=lower(?))`)
-      .bind(now, userId, now, invite.id, now, invite.email),
+      .bind(now, now, invite.id, now, invite.email),
     c.env.DB.prepare(`INSERT INTO users (id,tenant_id,email,password_hash,full_name,role,is_active,mfa_enabled,created_at,updated_at)
       SELECT ?,tenant_id,email,?,full_name,role,1,0,?,? FROM user_invitations
-      WHERE id=? AND accepted_user_id=?`)
-      .bind(userId, passwordHash, now, now, invite.id, userId),
+      WHERE id=? AND accepted_at=? AND accepted_user_id IS NULL`)
+      .bind(userId, passwordHash, now, now, invite.id, now),
+    c.env.DB.prepare(`UPDATE user_invitations SET accepted_user_id=?, updated_at=?
+      WHERE id=? AND accepted_at=? AND accepted_user_id IS NULL
+        AND EXISTS (SELECT 1 FROM users WHERE id=?)`)
+      .bind(userId, now, invite.id, now, userId),
+    // Una cuenta doctor sin doctors.user_id no reconoce su propio espejo
+    // de Google en el panel. Se enlaza solo con coincidencia inequívoca:
+    // una única doctora activa sin usuario en el tenant cuyo nombre exacto
+    // o correo coincida con la invitación. Si hay ambigüedad, no se toca.
+    c.env.DB.prepare(`UPDATE doctors SET user_id=?, updated_at=?
+      WHERE tenant_id=? AND user_id IS NULL AND is_active=1
+        AND (lower(trim(full_name))=lower(trim(?))
+          OR (email IS NOT NULL AND lower(email)=lower(?)))
+        AND (SELECT COUNT(*) FROM doctors d2
+          WHERE d2.tenant_id=? AND d2.user_id IS NULL AND d2.is_active=1
+            AND (lower(trim(d2.full_name))=lower(trim(?))
+              OR (d2.email IS NOT NULL AND lower(d2.email)=lower(?))))=1
+        AND EXISTS (SELECT 1 FROM users
+          WHERE id=? AND tenant_id=? AND role='doctor' AND is_active=1)`)
+      .bind(userId, now, invite.tenant_id, invite.full_name, invite.email,
+        invite.tenant_id, invite.full_name, invite.email, userId, invite.tenant_id),
   ]);
   const changes = results.map((r) => Number((r as { meta?: { changes?: number } }).meta?.changes ?? 0));
-  if (changes[0] !== 1 || changes[1] !== 1) {
+  if (changes[0] !== 1 || changes[1] !== 1 || changes[2] !== 1) {
     return c.json({ error: 'La invitación venció o ya se usó', code: 'invitation_unavailable' }, 410);
   }
   await audit(c.env.DB, {
     tenantId: String(invite.tenant_id), userId, action: 'auth.user_invitation_accepted',
-    entityType: 'user', entityId: userId, metadata: { role: String(invite.role) }, ip,
+    entityType: 'user', entityId: userId,
+    metadata: { role: String(invite.role), doctorLinked: changes[3] === 1 }, ip,
   });
   return c.json({ ok: true, user: { id: userId, email: invite.email, role: invite.role, tenantId: invite.tenant_id } }, 201);
 }

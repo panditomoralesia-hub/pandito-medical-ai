@@ -152,3 +152,20 @@ Transporte (Zernio/Meta/panel)
 - Las reglas de usted, no insistir, correo obligatorio, privacidad única,
   emergencia/resultados a humano y consulta sola quedan cubiertas.
 - La suite existente no se debilita para hacer pasar el motor.
+
+## Segunda oleada (2026-12-17, automejora autorizada por Pandito)
+- Debounce/coalescencia Messenger 6 s (INES_DEBOUNCE_MS, tope 8 s), emergencia sin espera; ráfaga se procesa como un turno y filas hermanas se cierran coalesced_into_batch.
+- Anti-loop horario ocupado: ordinales, aceptación natural, rechazo limpia slot durable, fecha+hora sin adivinar, pregunta no elige.
+- Watchdog cron 5 min: entrante sin respuesta >5 min y saliente terminal fallido crean incidente + atención/badge; auto-resume solo pausa external_human >2 h sin entrante posterior.
+- Observabilidad sin PII (migración 0009): ai_turns/ai_model_calls con tokens, latencia, costo estimado DeepSeek; panel Sistema muestra costo/fallas 30 días. Sin Langfuse/Helicone.
+- fast-check como devDependency con property test semilla fija.
+- Waitlist: expiración de hold dispara oferta FIFO; alias waitlist_notify respetado. Reagendar por modelo exige sí explícito.
+- ai-settings preserva assistantName; tenant no-ginecologia no hereda oferta; backups solo superadmin; hashes de resultados redactados en backup; recordatorio resultados solo se marca si salió; cola humana incluye resultados pendientes e incidentes.
+Pendiente honesto: waitlist con hold exclusivo/cascada completa, reconciliación Message Requests Zernio, restore drill backup y verificación costo contra saldo DeepSeek.
+
+## Llegada al consultorio (2026-12-17, local, pendiente de despliegue)
+- Caso: paciente escribió «Ya estoy por aquí» en pleno flujo de lista de espera e Inés siguió pidiendo el correo. Regla determinista en servidor (`clinicArrivalSignal`), antes que lista de espera/agendar y solo después de emergencia.
+- Ya llegó («ya llegué», «estoy en la sala de espera», «ya vine», typos/acentos): misma derivación a humano con pausa que humano/queja/pago; acuse breve en usted de que avisa al equipo, sin pedir datos ni prometer hora exacta. Si la derivación falla en D1, se dice honesto y se le pide acercarse a recepción.
+- Viene en camino («voy para allá», «estoy por llegar»): NO pausa; marca cola humana sin pausar y pide avisar al llegar (ahí sí deriva). Decisión segura: todavía no está ahí y puede seguir necesitando a Inés.
+- No cuentan: futuro/condicional («cuando esté por ahí le aviso»), otro lugar («ya llegué a mi casa»), negación («todavía no llego»), relato pasado, «¿ya llegó la doctora?» ni esperar respuesta/confirmación en casa.
+- Estado: código + pruebas locales; NO está en vivo hasta la próxima ronda de tarjetas de Pandito.

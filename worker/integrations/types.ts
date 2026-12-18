@@ -48,8 +48,12 @@ export interface IntegrationEnv {
   ZAPIER_OUTBOUND_WEBHOOK_URL?: string;
   /** Puente Pabbly en modo sombra (secreto; nunca en código). */
   PABBLY_BRIDGE_SECRET?: string;
+  /** Puente Zernio <-> Messenger (secretos; nunca en código). */
+  ZERNIO_API_KEY?: string;
+  ZERNIO_WEBHOOK_SECRET?: string;
   /** Prueba controlada: si existe, Messenger solo procesa/responde a este PSID. */
   MESSENGER_TEST_PSID?: string;
+  INES_DEBOUNCE_MS?: string;
   // Resend
   RESEND_API_KEY?: string;
   RESEND_FROM_EMAIL?: string;
@@ -104,7 +108,7 @@ export type SendStatus =
 
 export interface SendResult {
   status: SendStatus;
-  provider: 'messenger' | 'zapier' | 'resend' | 'deepseek' | 'google_calendar';
+  provider: 'messenger' | 'zapier' | 'zernio' | 'resend' | 'deepseek' | 'google_calendar';
   /** Explicación honesta y sin secretos de lo que pasó. */
   detail: string;
   providerMessageId?: string;
