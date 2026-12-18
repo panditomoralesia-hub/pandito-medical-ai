@@ -297,6 +297,22 @@ export function decideConversationTurn(
       reply: 'Para registrarla bien 😊 ¿Esta cita la cubriría su seguro o la pagaría usted por su cuenta?', reasonCodes: ['cobertura_contradictoria'] });
   }
 
+  // Saludo tras recordatorio/confirmación (2026-12-17): con cita ya
+  // registrada se responde con ese contexto, nunca «repita su
+  // pregunta» ni presentación de cero.
+  if (context.appointmentLabel && /^(hola|buenas|buen dia|buenos dias|buena tarde|buenas tardes|buena noche|buenas noches)$/.test(t)) {
+    const greeting = t.startsWith('buenas tardes') || t === 'buena tarde'
+      ? 'Buenas tardes'
+      : t.startsWith('buenas noches') || t === 'buena noche'
+        ? 'Buenas noches'
+        : t.startsWith('buenos dias') || t === 'buen dia'
+          ? 'Buenos días'
+          : 'Hola';
+    return finish({ ...base, intent: 'greeting', stage: 'idle', action: 'keep_appointment',
+      reply: `${greeting} 😊 ¿Todo correcto con su cita ${context.appointmentLabel} o necesita algún cambio?`,
+      reasonCodes: ['saludo_tras_recordatorio', 'contexto_cita', 'no_pedir_repetir'] });
+  }
+
   if (activeFlow || wantsBooking || givesData) {
     if (missing.length === 0) {
       const consentForSlot = facts.privacyConfirmedForSlot === facts.slotLabel;
@@ -436,7 +452,7 @@ export const SIMULATOR_CASES: SimulatorCase[] = [
   c('cierre-06','No insistir','Solo incluye','¿Qué incluye?','info','answer_info',undefined,undefined,['agendar']),
   c('cierre-07','No insistir','Solo requisitos','¿Puedo ir reglando?','preparation','answer_info',undefined,undefined,['agendar']),
   c('cierre-08','No insistir','Saludo','Hola','greeting','answer_info'),
-  c('cierre-09','No insistir','Buenas tardes','Buenas tardes','greeting','answer_info'),
+  c('cierre-09','No insistir','Buenas tardes tras recordatorio','Buenas tardes','greeting','keep_appointment',{ appointmentLabel: 'del jueves 18 de diciembre a las 8:00 p.m.' },['Buenas tardes','Todo correcto con su cita','jueves 18 de diciembre'],['repita','Soy Inés','pregunta']),
   c('cierre-10','No insistir','Precio oferta una vez','¿Cuánto cuesta el chequeo?','info','answer_info',undefined,['¿Quiere que le ayude a agendar?']),
 
   c('conf-01','Confusión y typos','No entiendo','No entiendo','confusion','clarify'),
