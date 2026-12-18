@@ -71,6 +71,7 @@
 import { Hono } from 'hono';
 import {
   classifyResultsRequest,
+  clinicArrivalSignal,
   contextualFallbackMessage,
   deterministicMultiInfoReply,
   isDeepSeekConfigured,
@@ -100,6 +101,7 @@ import {
 import { clientIp, safeErrorName, sha256hex, timingSafeEqual } from '../lib/db';
 import { checkRateLimit } from '../lib/ratelimit';
 import { cleanDisplayName } from '../lib/patient-name';
+import { recordAiTurn, type AiModelCallRecord } from '../integrations/ai-observability';
 import { pabblyBridgeSecret } from '../integrations/pabbly-messenger';
 import {
   loadMessengerProvider,
@@ -763,6 +765,7 @@ async function processEvent(
       )
         .bind(nowIso(), conversation.id, tenant.id)
         .run();
+      await env.DB.prepare(`UPDATE conversations SET pause_reason='emergency', paused_at=? WHERE id=? AND tenant_id=?`).bind(nowIso(), conversation.id, tenant.id).run().catch(()=>undefined);
     }
     if (!inboundIsNew) {
       // Reintento reclamado con el entrante ya guardado: si el intento
@@ -797,16 +800,20 @@ async function processEvent(
     let senderType: 'ai' | 'system' = 'system';
     let transferredToHuman = false;
     let needsHumanQueue = false;
+    const obsStartedAt = new Date().toISOString(); const obsStartMs = Date.now(); const obsCalls: AiModelCallRecord[] = []; let obsStatus='none'; let obsTools=0;
     // Deterministas P0 sin DeepSeek (también con IA apagada/sin
-    // clave): humano/queja/pago explícito (pausa), adjunto con
-    // cualquier texto, resultados/NIC/VPH/biopsia, clínico duro
+    // clave): llegada al consultorio (pausa si ya llegó; cola sin
+    // pausar si viene en camino), humano/queja/pago explícito
+    // (pausa), adjunto con cualquier texto,
+    // resultados/NIC/VPH/biopsia, clínico duro
     // (cola sin pausar), consulta sola, multi-info y gracias.
     const deterministicResultsOrAttachment =
       hasAttachment ||
       Boolean(text && classifyResultsRequest(text)) ||
       Boolean(
         text &&
-          (isExplicitHumanRequest(text) ||
+          (clinicArrivalSignal(text) ||
+            isExplicitHumanRequest(text) ||
             isHardClinicalQueueRequest(text) ||
             mentionsConsultaSola(text) ||
             isPackageAvailabilityQuestion(text) ||
@@ -860,6 +867,7 @@ async function processEvent(
           clinicName: tenant.name,
           aiSettings,
           hasAttachment,
+          onModelCall: (call) => obsCalls.push(call),
         },
         text ?? '',
         history,
@@ -867,7 +875,7 @@ async function processEvent(
       reply = result.reply;
       needsHumanQueue = result.needsHumanQueue === true;
       transferredToHuman = result.transferredToHuman === true;
-      senderType = 'system';
+      senderType = 'system'; obsStatus=result.status; obsTools=result.toolsUsed.length;
     } else if (guardrail === 'clinical') {
       reply = CLINICAL_MESSAGE;
     } else if (
@@ -900,6 +908,7 @@ async function processEvent(
           clinicName: tenant.name,
           aiSettings,
           hasAttachment,
+          onModelCall: (call) => obsCalls.push(call),
         },
         text,
         history,
@@ -907,7 +916,7 @@ async function processEvent(
       reply = result.reply;
       transferredToHuman = result.transferredToHuman === true;
       needsHumanQueue = result.needsHumanQueue === true;
-      senderType = result.status === 'ok' ? 'ai' : 'system';
+      senderType = result.status === 'ok' ? 'ai' : 'system'; obsStatus=result.status; obsTools=result.toolsUsed.length;
     } else {
       // IA apagada, sin DeepSeek o fuera de ventana: si el flujo de
       // agendar está activo se continúa con el dato faltante; si no,
@@ -1103,6 +1112,7 @@ async function processEvent(
         .catch(() => undefined);
     }
 
+    await recordAiTurn(env, { tenantId: tenant.id, turnKey: eventKey, transport: options.transport ?? 'meta', startedAt: obsStartedAt, finishedAt: new Date().toISOString(), route: guardrail ?? (obsCalls.length ? 'model' : 'deterministic'), assistantStatus: obsStatus, outcome: reply ? 'replied' : 'no_reply_human', fallbackReason: obsStatus==='fallback' ? 'model_or_validator_fallback' : null, modelCalls: obsCalls, toolCalls: obsTools, totalMs: Date.now()-obsStartMs, sendStatus: reply ? 'attempted' : 'not_attempted' });
     await markProcessed(env, tenant.id, eventKey, 'processed', claimCreatedAt);
   } catch (err) {
     console.error('[webhooks] procesar evento falló:', safeErrorName(err));
@@ -1631,6 +1641,14 @@ async function runMessengerQueuedEvent(
     );
     return;
   }
+  // Debounce/coalescencia 5-8s (INES_DEBOUNCE_MS en producción):
+  // espera quiet period salvo emergencia; luego agrupa ráfaga.
+  const debounceMs = Math.min(8000, Math.max(0, Number((env as unknown as Record<string,unknown>).INES_DEBOUNCE_MS ?? 0) || 0));
+  if (waitMs > 0 && debounceMs > 0 && detectAssistantGuardrail(payload.text) !== 'emergency') {
+    await new Promise((r) => setTimeout(r, debounceMs));
+    const rowNow = await env.DB.prepare(`SELECT status FROM webhook_events WHERE provider='meta_messenger' AND tenant_id=? AND external_event_id=?`).bind(tenant.id, payload.message_id).first<{status:string}>().catch(()=>null);
+    if (rowNow && rowNow.status !== 'received') return; // ya coalescido por otro
+  }
   const lock = await acquireConversationLock(
     env,
     tenant.id,
@@ -1667,18 +1685,33 @@ async function runMessengerQueuedEvent(
       .catch(() => undefined);
     return;
   }
+  let coalesced: { external_event_id: string; created_at: string; status: string; payload_json: string }[] = [];
+  let effectivePayload = payload;
   try {
+    if (debounceMs > 0) {
+      const { results } = await env.DB.prepare(
+        `SELECT external_event_id, created_at, status, payload_json FROM webhook_events
+          WHERE provider='meta_messenger' AND tenant_id=? AND status='received'
+            AND external_event_id != ? ORDER BY created_at ASC LIMIT 50`,
+      ).bind(tenant.id, payload.message_id).all<{external_event_id:string;created_at:string;status:string;payload_json:string}>().catch(()=>({results:[] as never[]}));
+      const siblings = results.map(r=>({row:r,p:parseMessengerQueuePayload(r.payload_json)})).filter(x=>x.p && x.p.psid===payload.psid && x.p.transport===payload.transport);
+      if (siblings.length) {
+        coalesced = siblings.map(x=>x.row);
+        const texts = [payload.text, ...siblings.map(x=>x.p!.text)].filter(Boolean);
+        effectivePayload = { ...payload, text: texts.join('\n'), has_attachment: payload.has_attachment || siblings.some(x=>x.p!.has_attachment) || undefined, timestamp: Math.max(payload.timestamp, ...siblings.map(x=>x.p!.timestamp)) };
+      }
+    }
     await processEvent(
       env,
       tenant,
       {
-        sender: { id: payload.psid, name: payload.sender_name },
-        recipient: { id: payload.page_id },
-        timestamp: payload.timestamp,
+        sender: { id: effectivePayload.psid, name: effectivePayload.sender_name },
+        recipient: { id: effectivePayload.page_id },
+        timestamp: effectivePayload.timestamp,
         message: {
-          mid: payload.message_id,
-          text: payload.text || undefined,
-          ...(payload.has_attachment ? { attachments: [{ type: 'file' }] } : {}),
+          mid: effectivePayload.message_id,
+          text: effectivePayload.text || undefined,
+          ...(effectivePayload.has_attachment ? { attachments: [{ type: 'file' }] } : {}),
         },
       },
       payload.page_id,
@@ -1689,6 +1722,10 @@ async function runMessengerQueuedEvent(
         zernioConversationId: payload.zernio_conversation_id,
       },
     );
+    for (const row of coalesced) {
+      await terminalizeMessengerQueueRow(env, { tenant_id: tenant.id, external_event_id: row.external_event_id, status: row.status, created_at: row.created_at, payload_json: row.payload_json }, 'coalesced_into_batch');
+      await scrubMessengerQueuePayload(env, tenant.id, row.external_event_id);
+    }
     // processEvent puede retornar sin cerrar en validaciones tempranas
     // (forma/timestamp/candado). Con reclamo previo eso dejaba la fila
     // received con PII y el cron la reintentaba para siempre: si sigue

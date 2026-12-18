@@ -176,6 +176,8 @@ export const BACKUP_TABLE_SPECS: readonly BackupTableSpec[] = [
   { name: 'lab_results', columns: ['id', 'tenant_id', 'patient_id', 'title', 'original_filename', 'content_type', 'size_bytes', 'sha256', 'r2_key', 'status', 'match_status', 'candidate_ids_json', 'uploaded_by_user_id', 'approved_by_user_id', 'approved_at', 'access_token_hash', 'access_code_hash', 'token_expires_at', 'notified_at', 'reminder_sent_at', 'viewed_at', 'download_count', 'failed_code_attempts', 'locked_until', 'created_at', 'updated_at'], orderBy: ['id'], optional: true },
   { name: 'booking_intakes', columns: ['tenant_id', 'conversation_id', 'state_json', 'phase', 'pending_question', 'slot_date', 'slot_time', 'created_at', 'updated_at'], orderBy: ['tenant_id', 'conversation_id'], optional: true },
   { name: 'crm_cases', columns: ['tenant_id', 'conversation_id', 'stage_override', 'tags_json', 'assigned_user_id', 'follow_up_at', 'notes', 'created_at', 'updated_at'], orderBy: ['tenant_id', 'conversation_id'], optional: true },
+  { name: 'ai_turns', columns: ['id','tenant_id','turn_key_hash','local_date','channel','transport','started_at','finished_at','route','assistant_status','outcome','fallback_reason','error_code','model_calls','tool_calls','total_ms','model_ms_total','send_status'], orderBy: ['id'], optional: true },
+  { name: 'ai_model_calls', columns: ['id','tenant_id','turn_id','round','started_at','duration_ms','model_requested','model_reported','reasoning_effort','http_status','finish_reason','outcome','error_code','prompt_tokens','cache_hit_tokens','cache_miss_tokens','completion_tokens','reasoning_tokens','total_tokens','usage_status','cost_microusd','pricing_version','cost_status'], orderBy: ['id'], optional: true },
   { name: 'google_calendar_connections', columns: ['id', 'tenant_id', 'doctor_id', 'calendar_id', 'encrypted_tokens', 'scopes', 'status', 'last_sync_at', 'created_at', 'updated_at'], orderBy: ['id'], optional: true },
 ] as const;
 
@@ -188,6 +190,7 @@ export const BACKUP_EXCLUDED_TABLES = [
   { name: 'user_invitations', reason: 'tokens de invitación; reemitir tras restaurar' },
   { name: 'lab_result_access_logs', reason: 'auditoría de acceso; minimización' },
   { name: 'notification_logs', reason: 'minimización; destinatarios no esenciales' },
+  { name: 'ops_incidents', reason: 'incidentes operativos efímeros' },
 ] as const;
 
 export type BackupScalar =
@@ -1075,6 +1078,9 @@ function transformRows(
       'google_desconectado_sin_tokens',
       rows.length,
     );
+  } else if (table === 'lab_results') {
+    for (const row of rows) { row.access_token_hash = null; row.access_code_hash = null; }
+    add(['access_token_hash','access_code_hash'], 'acceso_resultados_invalidado', rows.length);
   } else if (table === 'settings') {
     let count = 0;
     for (const row of rows) {
@@ -1624,6 +1630,9 @@ function validateRedactions(tables: BackupTablePayload[]): void {
         row.calendar_id !== null || row.scopes !== null) {
       throw new BackupError('credential_redaction_missing');
     }
+  }
+  for (const row of rows('lab_results')) {
+    if (row.access_token_hash !== null || row.access_code_hash !== null) throw new BackupError('credential_redaction_missing');
   }
   for (const row of rows('settings')) {
     if (row.key === 'automations' || row.key === 'ai-settings') {
