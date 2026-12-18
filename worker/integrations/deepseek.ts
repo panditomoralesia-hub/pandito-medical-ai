@@ -2345,6 +2345,39 @@ export function bookingFlowState(
 }
 
 /**
+ * Acuse corto y variado durante captura de datos (2026-12-17):
+ * nunca repetir «Seguimos con el [horario]» en cada dato. El
+ * horario solo se dice al elegirlo/cambiarlo, si la paciente lo
+ * pregunta o en el resumen final; así tampoco nace «p.m..».
+ */
+function bookingDataAck(question: string): string {
+  if (/nombre completo/.test(question)) return 'Perfecto 😊';
+  if (/teléfono|telefono/.test(question)) return 'Gracias 🙏';
+  if (/correo electrónico/.test(question)) return 'Listo 😊';
+  if (/RED MEDICA o particular/.test(question)) return 'Muy bien 😊';
+  if (/recurrente o es su primera vez/.test(question)) return 'Perfecto 🙏';
+  return 'Gracias 🙏';
+}
+
+function stripBookingDataAck(text: string): string {
+  return text.replace(/^(?:Perfecto 😊|Gracias 🙏|Listo 😊|Muy bien 😊|Perfecto 🙏)\s+/, '');
+}
+
+/**
+ * Al elegir horario sí se anota una vez y luego va solo la siguiente
+ * pregunta. Si ya es resumen final, el horario va una sola vez en
+ * ese resumen (no «Le anoto…» + «¿Confirmo su cita del…?»).
+ */
+function slotChoiceContinuation(label: string, continuation: string): string {
+  if (/¿Confirmo su cita/.test(continuation)) return continuation;
+  if (/¿Me deja su|RED MEDICA o particular|recurrente o es su primera vez/.test(continuation)) {
+    return `Perfecto 😊 Le anoto el ${label}. ${stripBookingDataAck(continuation)}`
+      .replace(/\bp\.m\.\./g, 'p.m.');
+  }
+  return continuation;
+}
+
+/**
  * Continuación determinista del flujo activo: pide SOLO el siguiente
  * dato faltante (o la confirmación de privacidad/horario), en usted,
  * sin saludo nuevo, sin precio, sin liga y sin 911. Devuelve null si
@@ -2393,9 +2426,7 @@ export function bookingContinuationFallback(
               ? '🔁 ¿Es paciente recurrente o es su primera vez?'
               : null;
   if (lastAskedQuestion) {
-    return slot
-      ? `Gracias 🙏 Seguimos con el ${slot}. ${lastAskedQuestion}`
-      : `Gracias 🙏 ${lastAskedQuestion}`;
+    return `${bookingDataAck(lastAskedQuestion)} ${lastAskedQuestion}`;
   }
   const question = !state.has.nombre
     ? '👩 ¿Me deja su nombre completo?'
@@ -2424,9 +2455,7 @@ export function bookingContinuationFallback(
     if (state.has.cobertura && !state.has.visita && lastAskedVisit && userText.trim()) {
       return 'Perfecto 🙏 ¿Sería su primera vez con la Dra. Blanca o ya es paciente recurrente?';
     }
-    return slot
-      ? `Gracias 🙏 Seguimos con el ${slot}. ${question}`
-      : `Gracias 🙏 ${question}`;
+    return `${bookingDataAck(question)} ${question}`;
   }
   if (slot && !state.privacyConfirmed) {
     return `Perfecto 😊 ${finalBookingConfirmationQuestion(slot)}`;
@@ -2473,7 +2502,7 @@ export function naturalSlotChoiceReply(
   // el modelo/herramienta reserva de inmediato con el hold vivo.
   if (allData && state.privacyConfirmed) return null;
   if (held && allData && !state.privacyConfirmed) {
-    return `Perfecto 😊 Le anoto el ${choice.label}; su horario sigue apartado. ${finalBookingConfirmationQuestion(choice.label)}`;
+    return `Perfecto 😊 Su horario sigue apartado. ${finalBookingConfirmationQuestion(choice.label)}`;
   }
   const continuation = bookingContinuationFallback(
     history,
@@ -2482,12 +2511,7 @@ export function naturalSlotChoiceReply(
     todayLocal,
   );
   if (!continuation) return null;
-  if (continuation.startsWith('Gracias 🙏 Seguimos con el ')) {
-    return continuation
-      .replace('Gracias 🙏 Seguimos con el ', 'Perfecto 😊 Le anoto el ')
-      .replace(/\bp\.m\.\./g, 'p.m.');
-  }
-  return continuation;
+  return slotChoiceContinuation(choice.label, continuation);
 }
 
 /**
@@ -2518,12 +2542,7 @@ export function humanAlternativeOfferReply(
     todayLocal,
   );
   if (!continuation) return null;
-  if (continuation.startsWith('Gracias 🙏 Seguimos con el ')) {
-    return continuation
-      .replace('Gracias 🙏 Seguimos con el ', 'Perfecto 😊 Le anoto el ')
-      .replace(/\bp\.m\.\./g, 'p.m.');
-  }
-  return continuation;
+  return slotChoiceContinuation(offer.label, continuation);
 }
 
 /**
@@ -2567,8 +2586,7 @@ export function offeredSlotChoiceReply(
   if (allData && state.privacyConfirmed) return null;
   if (allData && !state.privacyConfirmed) {
     return (
-      `Perfecto 😊 Le anoto el ${choice.label}` +
-      `${held ? '; su horario sigue apartado' : ''}. ` +
+      `Perfecto 😊 ${held ? 'Su horario sigue apartado. ' : ''}` +
       `Solo falta su confirmación: ${finalBookingConfirmationQuestion(choice.label)}`
     );
   }
@@ -2579,12 +2597,7 @@ export function offeredSlotChoiceReply(
     today,
   );
   if (!continuation) return null;
-  if (continuation.startsWith('Gracias 🙏 Seguimos con el ')) {
-    return continuation
-      .replace('Gracias 🙏 Seguimos con el ', 'Perfecto 😊 Le anoto el ')
-      .replace(/\bp\.m\.\./g, 'p.m.');
-  }
-  return continuation;
+  return slotChoiceContinuation(choice.label, continuation);
 }
 
 /**
@@ -2660,9 +2673,7 @@ export function bookingConfusionReply(
     today,
   );
   if (!continuation) return null;
-  const simple = continuation
-    .replace(/^Gracias 🙏 Seguimos con el /, 'Seguimos con el ')
-    .replace(/^Gracias 🙏 /, '')
+  const simple = stripBookingDataAck(continuation)
     .replace(/^Perfecto 😊 /, '');
   return `Perdón 🙏 Se lo explico simple: ${simple}`;
 }
@@ -3163,6 +3174,16 @@ export function validateAssistantReply(
     ) {
       reasons.add('reinicio_flujo_agenda');
     }
+  }
+
+  // Captura de datos sin robot: «Seguimos con el [horario].» antes
+  // de cada pregunta no sale; el horario va al elegirlo/cambiarlo,
+  // si lo pregunta o en el resumen final. «p.m..» tampoco sale.
+  if (
+    /\bseguimos con el\b[^.!?\n]{0,80}\b(?:a\.m\.|p\.m\.)\.?\s+(?:👩|📱|📧|🏥|🔁)?\s*¿/i.test(reply) ||
+    /\b(?:a|p)\.m\.\./i.test(reply)
+  ) {
+    reasons.add('repite_horario_captura');
   }
 
   // Día de semana contra calendario: «martes 16 de diciembre»
@@ -7341,6 +7362,7 @@ export function systemPrompt(
     '- RED MEDICA: si pregunta qué es, explique breve en usted que RED MEDICA es si viene referida o cubierta por una institución de gobierno o por un seguro, y particular si paga por su cuenta. No invente convenios, descuentos ni cobertura. Al agendar pregunte igual: «🏥 ¿Es paciente de RED MEDICA o particular?»',
     '- REQUISITOS DEL ESTUDIO: «reglando» significa menstruando, nunca registro previo. Si pregunta si ir reglando/con regla/con periodo, por lavado vaginal, relaciones, crema/óvulos o cómo prepararse, conteste en usted que debe venir sin menstruar y liste los 4 requisitos; luego siga agendando con día/horario real sin reiniciar.',
     '- FLUJO ACTIVO DE AGENDAR: si ya está agendando (horario elegido o datos en curso), continúe con el siguiente dato faltante o la confirmación. Nunca reinicie con saludo, presentación, precio, liga de reserva ni aviso 911, salvo que la paciente lo pida o sea una emergencia real. Sin liga de reserva si ya agenda por Messenger, salvo que la pida.',
+    '- CAPTURA SIN REPETIR HORARIO: durante nombre/teléfono/correo/cobertura/visita responda solo acuse corto variado (Perfecto 😊, Gracias 🙏, Listo 😊, Muy bien 😊) y la siguiente pregunta. Nunca diga «Seguimos con el [día y hora]» en cada dato ni «p.m..». El horario solo se repite al elegirlo o cambiarlo, si la paciente lo pregunta o en el resumen final de confirmación.',
     '- LISTA DE ESPERA: sí se maneja. Si no hay espacio o la paciente pide que la consideren/avisen si se libera o desocupa un lugar (aunque diga «no tengo cita»), anótela en lista de espera en servidor; nunca diga que no hay lista ni que no se avisa por cancelaciones. Pida solo el dato faltante (nombre, teléfono, correo para el aviso), sin repetir datos ya dados, y confirme que quedó anotada sin garantizar el espacio.',
     '- Si la paciente dice que checa/revisa/consulta/piensa y avisa («checo mis horarios y te aviso», «déjeme checar», «lo pienso y le aviso»), NO presione: no pida nombre, teléfono ni correo, no dé por elegido ningún horario ofrecido y cierre amable: «Claro, con gusto 😊 Cuando revise me avisa y le confirmo el horario que le acomode.»',
     '- transfer_to_human SOLO si la persona pide explícitamente hablar con una persona, hay una queja, es pago/reembolso/facturación, o ya llegó al consultorio («ya estoy por aquí», «ya llegué», «estoy en la sala de espera»): en ese caso no pida correo ni datos ni siga agendando o con la lista de espera; acuse breve de que avisa al equipo para que la atiendan, sin prometer hora exacta. Si viene en camino («voy para allá», «estoy por llegar»), no pause: dígale que al llegar avise por aquí. Nunca derives por agendar, aunque mencione resultados o diagnóstico en consulta: ayuda a agendar. Si no sabes un dato administrativo, usa get_faq o pregunta; no derives ni pauses la conversación.',
@@ -9661,7 +9683,7 @@ export async function runAssistant(
     );
     if (continuation) {
       return {
-        reply: continuation.replace(/^Gracias 🙏 /, 'Con gusto 😊 '),
+        reply: `Con gusto 😊 ${stripBookingDataAck(continuation)}`,
         status: 'ok',
         toolsUsed: [],
         transferredToHuman: false,
@@ -9722,7 +9744,7 @@ export async function runAssistant(
       ? bookingContinuationFallback(history, userText, collectedEarly, localDateOf(new Date(), tenantTimezone(env)))
       : null;
     return {
-      reply: continuation && !adminReply.includes(continuation) ? `${adminReply}\n${continuation}` : adminReply,
+      reply: continuation && !adminReply.includes(continuation) ? `${adminReply}\n${stripBookingDataAck(continuation)}` : adminReply,
       status: 'ok', toolsUsed: [], transferredToHuman: false,
     };
   }

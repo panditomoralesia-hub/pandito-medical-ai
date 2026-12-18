@@ -129,7 +129,8 @@ describe('día de semana determinista (America/Mexico_City)', () => {
       null,
       TODAY,
     );
-    expect(continuation).toContain('miércoles 16 de diciembre');
+    // El estado recalcula el día; la captura ya no repite horario.
+    expect(continuation).not.toContain('miércoles 16 de diciembre');
     expect(continuation).not.toContain('martes 16');
   });
 

@@ -1365,7 +1365,9 @@ describe('Validador de salida: teléfono, WhatsApp, horario/precio en palabra, c
       { role: 'assistant' as const, content: 'Gracias 📧 ¿Es paciente de RED MEDICA o particular?' },
     ];
     const continuation = bookingContinuationFallback(history, 'Particular');
-    expect(continuation).toContain('miércoles 16 de diciembre a las 7:20 p.m.');
+    // Captura sin repetir horario (2026-12-17).
+    expect(continuation).not.toContain('miércoles 16 de diciembre');
+    expect(continuation).not.toContain('Seguimos con el');
     expect(continuation).toContain('¿Es paciente recurrente o es su primera vez?');
     expect(continuation).not.toMatch(/Hola|Soy Inés|\$1,200|reservar=1|911|Puedes|llama/);
 

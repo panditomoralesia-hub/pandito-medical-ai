@@ -57,9 +57,12 @@ describe('elección natural de horario (Nadia 2026-12-16)', () => {
     expect(reply).toContain('¿Me deja su nombre completo?');
     expect(reply).not.toContain('p.m..');
     expect(reply).not.toMatch(/repita|911|\$1,200|agendar aquí/i);
-    // El fallback de continuación tampoco pide repetir ni reinicia.
-    expect(bookingContinuationFallback(history, userText, null, TODAY))
-      .toContain('lunes 21 de diciembre a las 6:40 p.m.');
+    // La continuación de captura ya no repite el horario: solo
+    // acuse corto y siguiente pregunta (2026-12-17).
+    const continuation = bookingContinuationFallback(history, userText, null, TODAY);
+    expect(continuation).toContain('nombre completo');
+    expect(continuation).not.toContain('lunes 21');
+    expect(continuation).not.toContain('Seguimos con el');
   });
 
   it('runAssistant responde determinista sin modelo', async () => {

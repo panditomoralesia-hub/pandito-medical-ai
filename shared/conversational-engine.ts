@@ -141,14 +141,14 @@ function isAffirmative(t: string): boolean {
     || has(t, /\b(acepto el aviso|confirmo mi cita|si perfecto|ok gracias)\b/);
 }
 
-function questionFor(missing: MissingFact, facts: ConversationFacts): { action: ConversationAction; reply: string } {
+function questionFor(missing: MissingFact, _facts: ConversationFacts): { action: ConversationAction; reply: string } {
   switch (missing) {
     case 'slot': return { action: 'ask_slot', reply: `Claro 😊 Atendemos ${SCHEDULE} ¿Qué día y hora le acomoda?` };
     case 'name': return { action: 'ask_name', reply: 'Perfecto 😊 ¿Me comparte su nombre completo, por favor?' };
-    case 'phone': return { action: 'ask_phone', reply: 'Gracias 😊 ¿Cuál es su número de WhatsApp o celular?' };
-    case 'email': return { action: 'ask_email', reply: 'Gracias 😊 ¿Cuál es su correo electrónico propio y válido? Lo necesitamos para confirmar su cita.' };
-    case 'coverage': return { action: 'ask_coverage', reply: 'Gracias 😊 ¿Viene por RED MEDICA (gobierno o seguro) o como particular?' };
-    case 'visitType': return { action: 'ask_visit_type', reply: `Gracias 😊 Para su cita del ${facts.slotLabel ?? 'horario elegido'}, ¿es su primera vez o ya es paciente recurrente?` };
+    case 'phone': return { action: 'ask_phone', reply: 'Gracias 🙏 ¿Cuál es su número de WhatsApp o celular?' };
+    case 'email': return { action: 'ask_email', reply: 'Listo 😊 ¿Cuál es su correo electrónico propio y válido? Lo necesitamos para confirmar su cita.' };
+    case 'coverage': return { action: 'ask_coverage', reply: 'Muy bien 😊 ¿Viene por RED MEDICA (gobierno o seguro) o como particular?' };
+    case 'visitType': return { action: 'ask_visit_type', reply: 'Perfecto 🙏 ¿Es paciente recurrente o es su primera vez?' };
   }
 }
 
@@ -161,6 +161,8 @@ export function validateConversationReply(reply: string, input: {
     && !/\b(su|usted|le)\b/.test(t)) violations.push('no_usted');
   if (input.activeFlow && /soy ines carranza|puede agendar aqui|reservar=1/.test(t)) violations.push('reinicio_flujo');
   if ((reply.match(/\?/g) ?? []).length > 1) violations.push('mas_de_una_pregunta');
+  if (/\bseguimos con el\b[^.!?\n]{0,80}\b(?:a\.m\.|p\.m\.)\.?\s+(?:👩|📱|📧|🏥|🔁)?\s*¿/i.test(reply)
+    || /\b(?:a|p)\.m\.\./i.test(reply)) violations.push('repite_horario_captura');
   if (/es normal|no tiene cancer|tiene cancer|su resultado esta bien|su resultado esta mal/.test(t)) violations.push('diagnostico');
   if (/consulta sola.{0,40}\$?1[ ,]?200|chequeo.{0,40}\$?1[ ,]?000/.test(t)) violations.push('precio_cruzado');
   if (input.action === 'book_appointment' && !/cita|confirmad/.test(t)) violations.push('reserva_sin_confirmacion');
@@ -369,10 +371,10 @@ export const SIMULATOR_CASES: SimulatorCase[] = [
 
   c('agenda-01','Agenda y datos','Quiere cita','Quiero agendar una cita','booking','ask_slot'),
   c('agenda-02','Agenda y datos','Horario primero','Quiero el lunes 6:00 p.m.','data','ask_name'),
-  c('agenda-03','Agenda y datos','Nombre','Me llamo Paciente Sintética','data','ask_phone',active({ slotLabel: 'lunes 6:00 p.m.' })),
-  c('agenda-04','Agenda y datos','Teléfono','Mi celular es 4620000000','data','ask_email',active({ slotLabel: 'lunes 6:00 p.m.', name: 'Paciente Sintética' })),
-  c('agenda-05','Agenda y datos','Correo','Mi correo es paciente@example.com','data','ask_coverage',active({ slotLabel: 'lunes 6:00 p.m.', name: 'Paciente Sintética', phone: '4620000000' })),
-  c('agenda-06','Agenda y datos','Particular','Soy particular','data','ask_visit_type',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
+  c('agenda-03','Agenda y datos','Nombre sin repetir horario','Me llamo Paciente Sintética','data','ask_phone',active({ slotLabel: 'lunes 6:00 p.m.' }),['Gracias 🙏','número de WhatsApp'],['lunes','6:00','Seguimos','p.m..']),
+  c('agenda-04','Agenda y datos','Teléfono sin repetir horario','Mi celular es 4620000000','data','ask_email',active({ slotLabel: 'lunes 6:00 p.m.', name: 'Paciente Sintética' }),['Listo 😊','correo'],['lunes','6:00','Seguimos','p.m..']),
+  c('agenda-05','Agenda y datos','Correo sin repetir horario','Mi correo es paciente@example.com','data','ask_coverage',active({ slotLabel: 'lunes 6:00 p.m.', name: 'Paciente Sintética', phone: '4620000000' }),['Muy bien 😊','RED MEDICA'],['lunes','6:00','Seguimos','p.m..']),
+  c('agenda-06','Agenda y datos','Particular sin repetir horario','Soy particular','data','ask_visit_type',active({ ...completeFacts, coverage: undefined, visitType: undefined }),['Perfecto 🙏','primera vez'],['lunes','6:00','Seguimos','p.m..']),
   c('agenda-07','Agenda y datos','Primera vez','Es mi primera vez','booking','ask_final_confirmation',active({ ...completeFacts, visitType: undefined })),
   c('agenda-08','Agenda y datos','Recurrente','Ya soy paciente recurrente','booking','ask_final_confirmation',active({ ...completeFacts, visitType: undefined })),
   c('agenda-09','Agenda y datos','Sin correo','No tengo correo','data','ask_email',active({ slotLabel: 'lunes 6:00 p.m.', name: 'Paciente Sintética', phone: '4620000000' }),['Sin un correo']),

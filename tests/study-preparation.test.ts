@@ -208,7 +208,8 @@ describe('intent determinista requisitos/preparación', () => {
     );
     expect(fetchMock).not.toHaveBeenCalled();
     expect(result.reply).toContain('Debe venir sin menstruar');
-    expect(result.reply).toContain('jueves 17 de diciembre a las 7:20 p.m.');
+    // Requisitos + siguiente dato, sin repetir el horario en captura.
+    expect(result.reply).not.toContain('jueves 17 de diciembre');
     expect(result.reply).toContain('nombre completo');
     expect(result.reply).not.toMatch(/Hola|precio permanente|911|registro previo/i);
   });

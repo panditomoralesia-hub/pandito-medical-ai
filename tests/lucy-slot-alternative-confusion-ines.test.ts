@@ -105,7 +105,9 @@ describe('Lucy: alternativa ofrecida aceptada + confusión', () => {
       COLLECTED,
       TODAY,
     );
-    expect(reply).toContain('Le anoto el viernes 18 de diciembre a las 8:00 p.m.');
+    // Resumen final: horario una sola vez, sin «Le anoto…» + resumen.
+    expect(reply).toContain('¿Confirmo su cita del viernes 18 de diciembre a las 8:00 p.m.');
+    expect(reply?.match(/viernes 18/g)).toHaveLength(1);
     expect(reply).toContain('aviso de privacidad');
     expect(reply).not.toMatch(
       /7:20|acaba de ocuparse|nombre completo|teléfono|correo electrónico|RED MEDICA o particular|recurrente/i,

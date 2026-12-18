@@ -89,7 +89,10 @@ describe('intervención humana + IMSS', () => {
       null,
       '2026-12-17',
     );
-    expect(next).toContain('8:00 p.m.');
+    // Captura sin repetir horario: la continuación solo pregunta;
+    // el 8:00 se anota una vez en humanAlternativeOfferReply.
+    expect(next).not.toContain('8:00 p.m.');
+    expect(next).not.toContain('Seguimos con el');
     expect(next).toContain('recurrente o es su primera vez');
     expect(next).not.toMatch(
       /7:20|nombre completo|teléfono|correo electrónico|RED MEDICA o particular/i,
