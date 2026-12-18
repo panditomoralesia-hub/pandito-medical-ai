@@ -173,7 +173,7 @@ describe('landing de marca recepcionmedica.com', () => {
       const res = await get(`${host}/`);
       expect(res.status, host).toBe(200);
       const body = await res.text();
-      expect(body).toContain('<title>Recepcion Medica');
+      expect(body).toContain('<title>Secretaria IA para consultorios y ginecólogas | Recepcion Medica');
       expect(body).toContain('secretaria con inteligencia artificial para tu consultorio');
       expect(body).toContain('Messenger');
       expect(body).toContain('Google Calendar');

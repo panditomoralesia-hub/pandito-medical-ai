@@ -609,4 +609,10 @@ describe('despacho inmediato cableado (confirmación en código, sin tocar rutas
     expect(reminder).toBeGreaterThan(confirmation);
     expect(reminder).toBeGreaterThan(rescheduled);
   });
+  it('watchdog: fallo se loguea saneado, nunca silencio ni error crudo', () => {
+    const cron = read('worker/integrations/cron.ts');
+    expect(cron).toContain("console.error('[cron] watchdog Inés falló:', safeErrorName(err))");
+    expect(cron).not.toContain('processConversationWatchdog(env).then((w)=>');
+    expect(cron).not.toMatch(/watchdog[^\n]*\.catch\(\(\) ?=> ?undefined\)/);
+  });
 });

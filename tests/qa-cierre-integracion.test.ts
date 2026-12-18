@@ -248,7 +248,6 @@ describe('QA cierre: contrato API pública/admin front<->worker', () => {
       // operador (docs/RETENCION-ARCO.md), sin UI en la SPA y
       // sin forma de activar la purga desde la petición.
       'GET /api/admin/retention/dry-run',
-      'POST /api/auth/invitations', // invitación por correo, sin UI SPA
       'GET /api/auth/invite', // página servida por Worker
       'POST /api/auth/invite/accept', // formulario página invitación
       // Alta de consultorio: provisionador solo superadmin, sin UI

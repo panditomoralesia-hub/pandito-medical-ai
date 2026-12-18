@@ -96,6 +96,7 @@ describe('renderTemplate / DEFAULT_TEMPLATES', () => {
       code: 'PM-ABC123',
       manage_url: 'https://ejemplo.test/manage/TOKEN',
       booking_url: 'https://ejemplo.test/?reservar=1',
+      reminder_label: 'de hoy',
     };
     for (const [key, tpl] of Object.entries(DEFAULT_TEMPLATES)) {
       for (const part of [tpl.subject, tpl.body]) {
@@ -1471,6 +1472,7 @@ describe('QA enlace seguro / dedupe / demo cero envíos / plantilla cálida', ()
       manage_url: 'el enlace seguro de su comprobante de reserva',
       clinic_address: 'Plaza Ejemplo 20, Col. Centro',
       booking_url: 'https://clinica.example/?reservar=1&tenant=clinica-1',
+      reminder_label: 'de hoy',
     };
     const rendered = Object.fromEntries(
       Object.entries(DEFAULT_TEMPLATES).map(([key, tpl]) => [
@@ -1495,6 +1497,7 @@ describe('QA enlace seguro / dedupe / demo cero envíos / plantilla cálida', ()
       'time',
       'code',
       'booking_url',
+      'reminder_label',
     ]);
     for (const [key, tpl] of Object.entries(rendered)) {
       expect(tpl.subject.missing, `${key}: subject incompleto`).toEqual([]);
@@ -1552,10 +1555,10 @@ describe('QA enlace seguro / dedupe / demo cero envíos / plantilla cálida', ()
       ].join('\n'),
     );
     expect(rendered.appointment_reminder.subject.text).toBe(
-      '⏰ Recordatorio de su cita · PM-ABC123',
+      '⏰ Recordatorio de su cita de hoy · PM-ABC123',
     );
     expect(rendered.appointment_reminder.body.text).toContain(
-      '⏰ ¡Hola, María Fernanda!\nLe recordamos su cita 😊',
+      '⏰ ¡Hola, María Fernanda!\nLe recordamos su cita de hoy 😊',
     );
     expect(rendered.appointment_reminder.body.text).toContain(
       '💬 ¿Necesita cancelar o reagendar?',

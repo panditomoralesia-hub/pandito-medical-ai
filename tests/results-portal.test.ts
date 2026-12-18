@@ -364,6 +364,129 @@ describe('subida y emparejamiento', () => {
     expect(ctx.media.objects.size).toBe(1);
   });
 
+  it('lista: candidatas también con patient_id ya asignado, para corregir antes de aprobar', async () => {
+    const ctx = await setup();
+    // Ambiguo -> match manual: la lista debe seguir trayendo a la otra
+    // candidata aunque ya haya patient_id (antes se ocultaban y no se
+    // podía corregir sin re-subir el archivo).
+    const up = await upload(ctx, ctx.cookies.admin, { filename: 'resultado-laura-perez.pdf' });
+    const { result } = await up.json() as { result: { id: string } };
+    expect((await post(ctx, `/api/admin/results/${result.id}/match`, ctx.cookies.doctor,
+      { patientId: 'pat-laura-2' })).status).toBe(200);
+    // Exacto: patient_id desde la subida y su candidata también viene.
+    const exact = await upload(ctx, ctx.cookies.doctor, {
+      filename: 'Papanicolaou María José Hernández López.pdf',
+    });
+    expect(exact.status).toBe(201);
+
+    const list = await ctx.app.request('/api/admin/results',
+      { headers: { Cookie: ctx.cookies.doctor } }, ctx.env);
+    expect(list.status).toBe(200);
+    const body = await list.json() as {
+      results: (Row & { candidates: Row[] })[]; truncated: boolean; limit: number;
+    };
+    expect(body.truncated).toBe(false);
+    expect(body.limit).toBe(100);
+    const matched = body.results.find((r) => r.id === result.id);
+    expect(matched?.patientId).toBe('pat-laura-2');
+    expect(matched?.candidates.map((c) => c.id).sort()).toEqual(['pat-laura-1', 'pat-laura-2']);
+    const exactRow = body.results.find((r) => r.patientId === 'pat-maria');
+    expect(exactRow?.candidates.map((c) => c.id)).toEqual(['pat-maria']);
+    // Correos enmascarados también en este camino.
+    expect(JSON.stringify(body.results)).not.toContain('laura1@example.com');
+  });
+
+  it('lista: LIMIT 101 -> truncated solo si hay más de 100, con los 100 más recientes', async () => {
+    const ctx = await setup();
+    const insert = ctx.db.raw.prepare(
+      `INSERT INTO lab_results (id, tenant_id, title, original_filename, content_type,
+         size_bytes, sha256, r2_key, status, match_status, candidate_ids_json, created_at, updated_at)
+       VALUES (?, 'tenant-1', ?, 'r.pdf', 'application/pdf', 1, 'h', ?, 'pending_match',
+         'unmatched', '[]', ?, ?)`,
+    );
+    const base = Date.parse('2026-12-01T00:00:00.000Z');
+    const seed = (i: number) => {
+      const at = new Date(base + i * 60_000).toISOString();
+      insert.run(`res-${i}`, `Resultado ${i}`, `results/tenant-1/res-${i}.pdf`, at, at);
+    };
+    for (let i = 0; i < 100; i++) seed(i);
+    const get = async () => {
+      const res = await ctx.app.request('/api/admin/results',
+        { headers: { Cookie: ctx.cookies.doctor } }, ctx.env);
+      expect(res.status).toBe(200);
+      return res.json() as Promise<{ results: Row[]; truncated: boolean; limit: number }>;
+    };
+    // Exactamente 100 = lista completa, no recorte.
+    const exact = await get();
+    expect(exact.results).toHaveLength(100);
+    expect(exact.truncated).toBe(false);
+
+    seed(100);
+    const over = await get();
+    expect(over.results).toHaveLength(100);
+    expect(over.truncated).toBe(true);
+    expect(over.limit).toBe(100);
+    // El más reciente primero; el más viejo (res-0) es el que quedó fuera.
+    expect(over.results[0].id).toBe('res-100');
+    expect(over.results.map((r) => r.id)).not.toContain('res-0');
+  });
+
+  it('UI: toast según notified, aviso truncated, búsqueda/filtro y edad del pendiente', () => {
+    const ui = readFileSync(join(process.cwd(), 'src/admin/views/Results.tsx'), 'utf8');
+    // Aprobar/reenviar no promete entrega si notified no es true.
+    expect(ui).toContain("res?.notified === true");
+    expect(ui).toContain('el aviso NO se pudo enviar a la paciente');
+    expect(ui).toContain("toastAviso('Resultado aprobado'");
+    expect(ui).toContain("toastAviso('Acceso nuevo generado'");
+    // Recorte honesto + búsqueda/filtro solo sobre lo cargado.
+    expect(ui).toContain('data?.truncated === true');
+    expect(ui).toContain('solo revisan estos');
+    expect(ui).toContain('Buscar en los resultados cargados');
+    expect(ui).toContain('Filtrar por estado');
+    // Badge de antigüedad del pendiente.
+    expect(ui).toContain('edadPendiente(r)');
+    expect(ui).toContain('Pendiente hace');
+  });
+
+  it('notified=false si el aviso no sale y notified_at no hereda la liga anterior', async () => {
+    const ctx = await setup();
+    const up = await upload(ctx, ctx.cookies.doctor, {
+      filename: 'Papanicolaou María José Hernández López.pdf',
+    });
+    const { result } = await up.json() as { result: { id: string } };
+    const failMail = async () => new Response(
+      JSON.stringify({ message: 'boom' }), { status: 500, headers: { 'Content-Type': 'application/json' } },
+    );
+    const okMail = async () => new Response(
+      JSON.stringify({ id: 'email-1' }), { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+
+    // Aprobar sin que salga el correo: aprobado pero NO avisado.
+    ctx.fetchMock.mockImplementation(failMail);
+    const approve = await post(ctx, `/api/admin/results/${result.id}/approve`, ctx.cookies.doctor);
+    expect(approve.status).toBe(200);
+    expect(await approve.json()).toMatchObject({ status: 'approved', notified: false });
+    expect(ctx.db.one('SELECT notified_at FROM lab_results WHERE id=?', result.id)?.notified_at)
+      .toBeNull();
+
+    // Reenvío que sí sale: notified y fecha puesta.
+    ctx.fetchMock.mockImplementation(okMail);
+    const resendOk = await post(ctx, `/api/admin/results/${result.id}/resend`, ctx.cookies.doctor);
+    expect(await resendOk.json()).toMatchObject({ notified: true });
+    expect(ctx.db.one('SELECT notified_at FROM lab_results WHERE id=?', result.id)?.notified_at)
+      .toBeTruthy();
+
+    // Reenvío que falla: la liga anterior ya murió, así que el
+    // notified_at viejo se limpia y la respuesta dice notified=false
+    // (el toast del panel depende de esto, no del 200).
+    ctx.fetchMock.mockImplementation(failMail);
+    const resendBad = await post(ctx, `/api/admin/results/${result.id}/resend`, ctx.cookies.doctor);
+    expect(resendBad.status).toBe(200);
+    expect(await resendBad.json()).toMatchObject({ notified: false });
+    expect(ctx.db.one('SELECT notified_at FROM lab_results WHERE id=?', result.id)?.notified_at)
+      .toBeNull();
+  });
+
   it('roles: recepción fuera, admin sube pero NO aprueba, sin sesión 401', async () => {
     const ctx = await setup();
     expect((await upload(ctx, ctx.cookies.recep)).status).toBe(403);
@@ -586,5 +709,89 @@ describe('recordatorio a los 3 días', () => {
     const second = await processResultReminders(ctx.env as never);
     expect(second.sent).toBe(0);
     expect(ctx.fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('aviso de duplicado por huella y confirmaciones en tarjeta', () => {
+  it('duplicate sha256: avisa sin bloquear; otro tenant y archivo distinto no avisan', async () => {
+    const ctx = await setup();
+    const nombre = 'Papanicolaou María José Hernández López.pdf';
+    const primera = await upload(ctx, ctx.cookies.doctor, { filename: nombre });
+    expect(primera.status).toBe(201);
+    expect((await primera.json() as { result: { duplicateSha256: unknown } }).result.duplicateSha256)
+      .toBeNull();
+
+    // Mismo archivo otra vez: se sube igual (201) pero con aviso.
+    const segunda = await upload(ctx, ctx.cookies.doctor, { filename: nombre });
+    expect(segunda.status).toBe(201);
+    const dup = (await segunda.json() as {
+      result: { duplicateSha256: { count: number; existingStatus: string; existingCreatedAt: string } };
+    }).result.duplicateSha256;
+    expect(dup.count).toBe(1);
+    expect(dup.existingStatus).toBe('pending_approval');
+    expect(dup.existingCreatedAt).toBeTruthy();
+    expect(ctx.db.one(`SELECT COUNT(*) AS n FROM lab_results`)?.n).toBe(2);
+
+    // Archivo distinto: sin aviso. Mismo archivo en OTRO consultorio:
+    // sin aviso (la huella no se cruza entre tenants).
+    const distinto = await upload(ctx, ctx.cookies.doctor, {
+      filename: nombre,
+      bytes: new TextEncoder().encode('%PDF-1.4 otro resultado sintetico'),
+    });
+    expect((await distinto.json() as { result: { duplicateSha256: unknown } }).result.duplicateSha256)
+      .toBeNull();
+    const otroTenant = await upload(ctx, ctx.cookies.doctor2, { filename: 'resultado.pdf' });
+    expect(otroTenant.status).toBe(201);
+    expect((await otroTenant.json() as { result: { duplicateSha256: unknown } }).result.duplicateSha256)
+      .toBeNull();
+  });
+
+  it('duplicate sha256: revocado no cuenta (volver a subirlo es el flujo esperado)', async () => {
+    const ctx = await setup();
+    const { id } = await approvedResult(ctx);
+    expect((await post(ctx, `/api/admin/results/${id}/revoke`, ctx.cookies.doctor)).status).toBe(200);
+    const reSubida = await upload(ctx, ctx.cookies.doctor, {
+      filename: 'Papanicolaou María José Hernández López.pdf',
+    });
+    expect(reSubida.status).toBe(201);
+    expect((await reSubida.json() as { result: { duplicateSha256: unknown } }).result.duplicateSha256)
+      .toBeNull();
+  });
+
+  it('UI: confirmaciones en la tarjeta (sin diálogo nativo), texto duplicado fuera, aviso duplicado', () => {
+    const ui = readFileSync(join(process.cwd(), 'src/admin/views/Results.tsx'), 'utf8');
+    expect(ui).not.toContain('window.confirm');
+    // Las 4 acciones confirman dentro de la tarjeta, junto a su botón.
+    expect(ui).toContain("panelConfirmacion(r, ['match'])");
+    expect(ui).toContain("panelConfirmacion(r, ['approve'])");
+    expect(ui).toContain("panelConfirmacion(r, ['resend', 'revoke'])");
+    expect(ui).toContain('Sí, es esta paciente');
+    expect(ui).toContain('Sí, aprobar envío');
+    expect(ui).toContain('Sí, reenviar aviso');
+    expect(ui).toContain('Sí, revocar acceso');
+    expect(ui).toContain('¿Ya revisaste la vista previa?');
+    // Texto duplicado fuera: una sola frase para administración.
+    expect(ui).not.toContain('Administración no puede abrir el archivo.');
+    expect(ui).toContain('Administración no puede aprobar resultados');
+    // Aviso de duplicado por huella: persistente tras subir + badge.
+    expect(ui).toContain('duplicateSha256');
+    expect(ui).toContain('huella SHA-256 idéntica');
+    expect(ui).toContain('Posible duplicado (misma huella)');
+    expect(ui).toContain('uploadWarning');
+  });
+
+  it('página pública de resultados: botón deshabilitado contra doble-submit', async () => {
+    const ctx = await setup();
+    const res = await ctx.app.request('/resultados', {}, ctx.env);
+    const html = await res.text();
+    expect(html).toContain('<button id="b" type="submit">Ver mi resultado</button>');
+    expect(html).toContain('button:disabled');
+    expect(html).toContain('if(b.disabled)return');
+    // Se deshabilita ANTES del fetch y solo se rehabilita si falla
+    // (con éxito ya hay liga «Abrir archivo»; reenviar quemaría otra
+    // descarga del cupo).
+    expect(html.indexOf('b.disabled=true')).toBeGreaterThan(-1);
+    expect(html.indexOf('b.disabled=true')).toBeLessThan(html.indexOf("fetch('/api/results/download'"));
+    expect(html).toContain('catch(err){b.disabled=false;');
   });
 });

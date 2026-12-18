@@ -174,6 +174,8 @@ const EXPECTED_WORKER_ROUTES = [
   'POST /api/results/access',
   'POST /api/results/download',
   'GET /resultados',
+  'GET /robots.txt',
+  'GET /sitemap.xml',
   // Google Calendar (espejo opcional)
   'GET /api/admin/google/status',
   'GET /api/admin/google/calendars',
@@ -246,11 +248,11 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
     // (incl. 5 MFA TOTP e invitaciones) + 5 webhooks (Messenger,
     // Zapier, Pabbly y Zernio) + 2 health/ready + 2 resultados
     // públicos (access/download) + 3 brand/resultados HTML.
-    expect(EXPECTED_WORKER_ROUTES).toHaveLength(104);
+    expect(EXPECTED_WORKER_ROUTES).toHaveLength(106);
     const bucket = (route: string) => {
       const path = route.split(' ')[1];
       if (path === '/api/health' || path === '/api/ready') return 'health';
-      if (path === '/' || path === '/index.html' || path === '/resultados') return 'brand';
+      if (path === '/' || path === '/index.html' || path === '/resultados' || path === '/robots.txt' || path === '/sitemap.xml') return 'brand';
       if (path.startsWith('/api/admin/google/')) return 'google';
       return path.split('/')[2];
     };
@@ -259,7 +261,7 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       return acc;
     }, {});
     expect(counts).toEqual({
-      admin: 60, public: 7, google: 7, auth: 18, webhooks: 5, health: 2, brand: 3, results: 2,
+      admin: 60, public: 7, google: 7, auth: 18, webhooks: 5, health: 2, brand: 5, results: 2,
     });
     expect(workerRoutes()).toEqual(EXPECTED_WORKER_ROUTES);
   });
@@ -314,12 +316,13 @@ describe('QA contrato front↔worker (método HTTP + ruta)', () => {
       'GET /api/auth/mfa',
       'GET /', // landing de marca, HTML del Worker (no fetch de la SPA)
       'GET /index.html', // alias de la landing de marca
-      'POST /api/auth/invitations', // invitación por correo, sin UI SPA
       'GET /api/auth/invite', // página Worker
       'POST /api/auth/invite/accept', // formulario página Worker
       'POST /api/results/access', // página pública resultados Worker
       'POST /api/results/download', // página pública resultados Worker
       'GET /resultados', // página pública resultados Worker
+      'GET /robots.txt', // SEO marca
+      'GET /sitemap.xml', // SEO marca
       // Vista previa binaria: window.open same-origin con sesión, no
       // fetch JSON vía apiGet (el extractor de llamadas no la ve).
       'GET /api/admin/results/:id/file',

@@ -9,7 +9,15 @@ import {
   planNotificationJobs,
   reminderScheduleMs,
 } from '../worker/booking/appointments';
-import { reminderQuietHoursDeferral } from '../worker/integrations/notifications';
+import {
+  reminderLabel,
+  reminderQuietHoursDeferral,
+} from '../worker/integrations/notifications';
+import {
+  DEFAULT_TEMPLATES,
+  buildAppointmentConfirmation,
+  renderTemplate,
+} from '../worker/integrations/templates';
 
 const TZ = 'America/Mexico_City'; // UTC-6 en diciembre
 
@@ -154,5 +162,54 @@ describe('reminderQuietHoursDeferral: nada de noche', () => {
     expect(
       reminderQuietHoursDeferral(new Date('2026-12-17T06:27:00.000Z'), TZ, startsEarly),
     ).toBeNull();
+  });
+});
+
+describe('reminder_label: hoy vs 2 h en la plantilla', () => {
+  const startsThu20 = '2026-12-18T02:00:00.000Z'; // jue 17 8:00 p. m. local
+  it('mañana del mismo día = de hoy; 2 h antes = en 2 horas', () => {
+    const morning = new Date('2026-12-17T15:00:00.000Z'); // jue 9:00 a. m.
+    expect(reminderLabel('reminder_24h', startsThu20, morning, TZ)).toBe('de hoy');
+    const twoHours = new Date('2026-12-18T00:00:00.000Z'); // jue 6:00 p. m.
+    expect(reminderLabel('reminder_2h', startsThu20, twoHours, TZ)).toBe('en 2 horas');
+  });
+  it('job viejo la víspera no dice hoy falso; sin kind/fecha, genérica', () => {
+    const eve = new Date('2026-12-17T02:00:00.000Z'); // mié 8:00 p. m. local
+    expect(reminderLabel('reminder_24h', startsThu20, eve, TZ)).toBe('de mañana');
+    expect(reminderLabel(undefined, null, eve, TZ)).toBe('próxima');
+    expect(reminderLabel('reminder_24h', 'no-fecha', eve, TZ)).toBe('próxima');
+    // Sin kind pero a 2 h: recordatorio corto.
+    expect(
+      reminderLabel(undefined, startsThu20, new Date('2026-12-18T00:00:00.000Z'), TZ),
+    ).toBe('en 2 horas');
+  });
+  it('plantilla default y cuerpo determinista llevan la etiqueta', () => {
+    const vars = {
+      patient_name: 'María Fernanda', service_name: 'Chequeo',
+      doctor_name: 'Dra. Ejemplo', clinic_name: 'Consultorio',
+      clinic_address: 'Plaza 20', date: 'jueves 17 de diciembre',
+      time: '8:00 p.m.', code: 'PM-1', reminder_label: 'en 2 horas',
+    };
+    const tpl = DEFAULT_TEMPLATES.appointment_reminder;
+    expect(renderTemplate(tpl.subject, vars).text)
+      .toBe('⏰ Recordatorio de su cita en 2 horas · PM-1');
+    expect(renderTemplate(tpl.body, vars).text)
+      .toContain('Le recordamos su cita en 2 horas 😊');
+    expect(renderTemplate(tpl.body, vars).missing).toEqual([]);
+    const body = buildAppointmentConfirmation({
+      patientName: vars.patient_name, serviceName: vars.service_name,
+      doctorName: vars.doctor_name, date: vars.date, time: vars.time,
+      code: vars.code, address: vars.clinic_address,
+      reminder: true, reminderLabel: 'de hoy',
+    });
+    expect(body).toContain('⏰ ¡Hola! Le recordamos su cita de hoy 😊');
+    // Etiqueta envenenada no entra: saludo genérico.
+    const poisoned = buildAppointmentConfirmation({
+      patientName: vars.patient_name, date: vars.date, time: vars.time,
+      code: vars.code, reminder: true,
+      reminderLabel: 'hoy https://ejemplo.test',
+    });
+    expect(poisoned).toContain('⏰ ¡Hola! Le recordamos su cita 😊');
+    expect(poisoned).not.toContain('ejemplo.test');
   });
 });

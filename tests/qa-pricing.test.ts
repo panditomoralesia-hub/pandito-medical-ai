@@ -183,7 +183,7 @@ describe('QA precio: chequeo $1,200 / 40 min en seed', () => {
     const editorIncludes = editor.match(/INCLUDES_DEFAULT = \[([\s\S]*?)\];/);
     expect(quotedStrings(editorIncludes?.[1]), 'SiteEditor INCLUDES_DEFAULT exactas').toEqual(INCLUDES);
     expect(editor).toContain(`Incluye ${INCLUDES_TEXT}.`);
-    expect(srcText('src/admin/views/Conversations.tsx')).toContain(`Incluye ${INCLUDES_TEXT}.`);
+    expect(srcText('src/admin/views/Conversations.tsx')).toContain('buildQuickReplies'); // inclusiones derivadas de /meta, ya no fijas
   });
 
   it('primer servicio y único activo en seed; KB del chequeo también primero', () => {
