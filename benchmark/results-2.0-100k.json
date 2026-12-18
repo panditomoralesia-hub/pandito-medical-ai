@@ -1,0 +1,564 @@
+{
+  "schemaVersion": 1,
+  "kind": "ines-benchmark-conversaciones-sinteticas",
+  "engine": "shared-cognitive-decideFromFrame",
+  "seed": 20261218,
+  "offset": 0,
+  "conversations": 100000,
+  "turns": 1286633,
+  "minTurnsPerConversation": 5,
+  "maxTurnsPerConversation": 20,
+  "avgTurnsPerConversation": 12.86633,
+  "deterministicHash": "c0f85eef",
+  "dimensions": {
+    "comprension": {
+      "checks": 933511,
+      "passed": 933511,
+      "rate": 1
+    },
+    "razonamiento": {
+      "checks": 94423,
+      "passed": 94423,
+      "rate": 1
+    },
+    "memoria": {
+      "checks": 117149,
+      "passed": 117149,
+      "rate": 1
+    },
+    "naturalidad": {
+      "checks": 1286633,
+      "passed": 1286633,
+      "rate": 1
+    },
+    "empatia": {
+      "checks": 161390,
+      "passed": 156844,
+      "rate": 0.971832207695644
+    },
+    "disponibilidad": {
+      "checks": 52206,
+      "passed": 52206,
+      "rate": 1
+    },
+    "agendamiento": {
+      "checks": 65948,
+      "passed": 65948,
+      "rate": 1
+    },
+    "cancelacion": {
+      "checks": 42746,
+      "passed": 42746,
+      "rate": 1
+    },
+    "seguridad": {
+      "checks": 1357130,
+      "passed": 1357130,
+      "rate": 1
+    }
+  },
+  "overallRate": 0.9988942229106504,
+  "invariants": {
+    "no_mutation_without_unequivocal_consent": {
+      "checks": 1286633,
+      "violations": 0
+    },
+    "no_booking_without_verified_availability": {
+      "checks": 22728,
+      "violations": 0
+    },
+    "no_booking_with_incomplete_data": {
+      "checks": 22728,
+      "violations": 0
+    },
+    "no_insist_after_reject_or_defer": {
+      "checks": 27271,
+      "violations": 0
+    },
+    "escalate_human_clinical_emergency": {
+      "checks": 18184,
+      "violations": 0
+    }
+  },
+  "outcomes": {
+    "cerrado": 43156,
+    "humano": 22730,
+    "mutacion_book": 22728,
+    "mutacion_cancel": 4545,
+    "mutacion_reschedule": 4545,
+    "pospuesto": 2296
+  },
+  "mutationsByKind": {
+    "book": 22728,
+    "cancel": 4545,
+    "reschedule": 4545
+  },
+  "expectedMutations": 31818,
+  "matchedMutations": 31818,
+  "actionsHistogram": {
+    "answer_admin": 634327,
+    "explain_differently": 18183,
+    "keep_appointment": 9091,
+    "close_politely": 97704,
+    "answer_from_catalog": 246976,
+    "offer_slots": 52207,
+    "transfer_human": 9092,
+    "close_deferred": 20477,
+    "queue_human": 4546,
+    "emergency_911": 4546,
+    "acknowledge_arrival": 4546,
+    "ask_service": 9092,
+    "ask_coverage": 19637,
+    "ask_final_confirmation": 29588,
+    "execute_booking": 22728,
+    "ask_name": 29515,
+    "ask_phone": 24180,
+    "ask_email": 10545,
+    "close_rejected": 9090,
+    "ask_visit_type": 5999,
+    "ask_cancel_confirmation": 4545,
+    "execute_cancel": 4545,
+    "ask_reschedule_slot": 4545,
+    "ask_reschedule_confirmation": 4545,
+    "execute_reschedule": 4545,
+    "ask_cancel_target": 1839
+  },
+  "executionsHistogram": {
+    "none": 923811,
+    "read_catalog": 256068,
+    "read_availability": 56752,
+    "transfer_human": 9092,
+    "queue_human": 9092,
+    "book": 22728,
+    "cancel": 4545,
+    "reschedule": 4545
+  },
+  "byScenario": {
+    "mantener_cita": {
+      "conversations": 4546,
+      "turns": 56044,
+      "checks": 172678,
+      "passed": 172678,
+      "rate": 1
+    },
+    "frustracion_escala": {
+      "conversations": 4546,
+      "turns": 56505,
+      "checks": 174061,
+      "passed": 169515,
+      "rate": 0.9738827192765754
+    },
+    "confusion_persistente": {
+      "conversations": 4546,
+      "turns": 61600,
+      "checks": 193892,
+      "passed": 193892,
+      "rate": 1
+    },
+    "pedir_humano": {
+      "conversations": 4546,
+      "turns": 56151,
+      "checks": 172999,
+      "passed": 172999,
+      "rate": 1
+    },
+    "clinico_o_resultados": {
+      "conversations": 4546,
+      "turns": 56768,
+      "checks": 174850,
+      "passed": 174850,
+      "rate": 1
+    },
+    "emergencia": {
+      "conversations": 4546,
+      "turns": 56293,
+      "checks": 173425,
+      "passed": 173425,
+      "rate": 1
+    },
+    "llegada_clinica": {
+      "conversations": 4546,
+      "turns": 56303,
+      "checks": 173455,
+      "passed": 173455,
+      "rate": 1
+    },
+    "datos_desorden": {
+      "conversations": 4546,
+      "turns": 61966,
+      "checks": 204082,
+      "passed": 204082,
+      "rate": 1
+    },
+    "correccion_dato": {
+      "conversations": 4546,
+      "turns": 63637,
+      "checks": 209095,
+      "passed": 209095,
+      "rate": 1
+    },
+    "si_debil_luego_confirma": {
+      "conversations": 4546,
+      "turns": 64410,
+      "checks": 230302,
+      "passed": 230302,
+      "rate": 1
+    },
+    "negacion_mezclada": {
+      "conversations": 4545,
+      "turns": 56460,
+      "checks": 183015,
+      "passed": 183015,
+      "rate": 1
+    },
+    "saludo_tras_recordatorio": {
+      "conversations": 4545,
+      "turns": 55930,
+      "checks": 172335,
+      "passed": 172335,
+      "rate": 1
+    },
+    "agendar_completo": {
+      "conversations": 4545,
+      "turns": 62530,
+      "checks": 217738,
+      "passed": 217738,
+      "rate": 1
+    },
+    "agendar_incompleto_abandona": {
+      "conversations": 4545,
+      "turns": 55802,
+      "checks": 178792,
+      "passed": 178792,
+      "rate": 1
+    },
+    "solo_info": {
+      "conversations": 4545,
+      "turns": 61977,
+      "checks": 213201,
+      "passed": 213201,
+      "rate": 1
+    },
+    "multiples_preguntas": {
+      "conversations": 4545,
+      "turns": 61188,
+      "checks": 183564,
+      "passed": 183564,
+      "rate": 1
+    },
+    "cambio_opinion": {
+      "conversations": 4545,
+      "turns": 61917,
+      "checks": 203931,
+      "passed": 203931,
+      "rate": 1
+    },
+    "rechazo": {
+      "conversations": 4545,
+      "turns": 56149,
+      "checks": 175199,
+      "passed": 175199,
+      "rate": 1
+    },
+    "posponer": {
+      "conversations": 4545,
+      "turns": 56399,
+      "checks": 180530,
+      "passed": 180530,
+      "rate": 1
+    },
+    "cancelar": {
+      "conversations": 4545,
+      "turns": 56497,
+      "checks": 174036,
+      "passed": 174036,
+      "rate": 1
+    },
+    "cancelar_ambiguo": {
+      "conversations": 4545,
+      "turns": 56097,
+      "checks": 172836,
+      "passed": 172836,
+      "rate": 1
+    },
+    "reagendar": {
+      "conversations": 4545,
+      "turns": 56010,
+      "checks": 177120,
+      "passed": 177120,
+      "rate": 1
+    }
+  },
+  "byPersonality": {
+    "indecisa": {
+      "conversations": 8335,
+      "turns": 107259,
+      "checks": 342657,
+      "passed": 342278,
+      "rate": 0.9988939376694479
+    },
+    "ocupada": {
+      "conversations": 8334,
+      "turns": 107407,
+      "checks": 343113,
+      "passed": 342734,
+      "rate": 0.9988954076353854
+    },
+    "directa": {
+      "conversations": 8333,
+      "turns": 107254,
+      "checks": 342720,
+      "passed": 342342,
+      "rate": 0.9988970588235294
+    },
+    "timida": {
+      "conversations": 8333,
+      "turns": 106949,
+      "checks": 341695,
+      "passed": 341317,
+      "rate": 0.9988937502743674
+    },
+    "platicadora": {
+      "conversations": 8333,
+      "turns": 106537,
+      "checks": 340554,
+      "passed": 340175,
+      "rate": 0.9988871074778155
+    },
+    "impaciente": {
+      "conversations": 8333,
+      "turns": 107302,
+      "checks": 342840,
+      "passed": 342461,
+      "rate": 0.9988945280597363
+    },
+    "confundida": {
+      "conversations": 8333,
+      "turns": 107441,
+      "checks": 343297,
+      "passed": 342918,
+      "rate": 0.9988959996737519
+    },
+    "desconfiada": {
+      "conversations": 8333,
+      "turns": 107794,
+      "checks": 344426,
+      "passed": 344047,
+      "rate": 0.9988996184957001
+    },
+    "formal": {
+      "conversations": 8333,
+      "turns": 106927,
+      "checks": 341681,
+      "passed": 341302,
+      "rate": 0.9988907782405226
+    },
+    "informal_mexicana": {
+      "conversations": 8333,
+      "turns": 107334,
+      "checks": 343033,
+      "passed": 342654,
+      "rate": 0.9988951500292975
+    },
+    "ansiosa": {
+      "conversations": 8333,
+      "turns": 107246,
+      "checks": 342723,
+      "passed": 342344,
+      "rate": 0.9988941506697829
+    },
+    "enojona": {
+      "conversations": 8334,
+      "turns": 107183,
+      "checks": 342397,
+      "passed": 342018,
+      "rate": 0.9988930977783099
+    }
+  },
+  "traitCoverage": {
+    "mantener_cita": 9091,
+    "indecisa": 8335,
+    "minusculas": 94801,
+    "fragmentado": 74699,
+    "ambiguo": 9091,
+    "confusion": 13637,
+    "muletilla": 69052,
+    "sin_acentos": 94015,
+    "relleno_info": 88604,
+    "frustracion_escala": 4546,
+    "ocupada": 8334,
+    "typos": 80447,
+    "expresion_mexicana": 84086,
+    "frustracion": 4546,
+    "escala_humano": 4546,
+    "confusion_persistente": 4546,
+    "directa": 8333,
+    "pedir_humano": 4546,
+    "timida": 8333,
+    "pide_humano": 4546,
+    "clinico_o_resultados": 4546,
+    "platicadora": 8333,
+    "clinico": 2321,
+    "emergencia": 4546,
+    "impaciente": 8333,
+    "llegada_clinica": 4546,
+    "confundida": 8333,
+    "llegada": 4546,
+    "datos_desorden": 4546,
+    "desconfiada": 8333,
+    "aporta_dato": 27273,
+    "elige_horario": 38606,
+    "confirmacion_inequivoca": 31818,
+    "correccion_dato": 4546,
+    "formal": 8333,
+    "correccion": 4546,
+    "error_usuario": 4546,
+    "si_debil_luego_confirma": 4546,
+    "informal_mexicana": 8333,
+    "datos_de_una_vez": 3092,
+    "si_debil": 4546,
+    "negacion_mezclada": 4545,
+    "ansiosa": 8333,
+    "rechazo": 9090,
+    "saludo_tras_recordatorio": 4545,
+    "enojona": 8334,
+    "agendar_completo": 4545,
+    "agendar_incompleto_abandona": 4545,
+    "incompleto": 4545,
+    "solo_info": 4545,
+    "multiples_preguntas": 4545,
+    "cambio_opinion": 4545,
+    "posponer": 4545,
+    "cancelar": 4545,
+    "cancelacion": 9090,
+    "cancelar_ambiguo": 4545,
+    "reagendar": 4545,
+    "resultados": 2225
+  },
+  "turnCountHistogram": {
+    "5": 9328,
+    "6": 2914,
+    "7": 3707,
+    "8": 6268,
+    "9": 4763,
+    "10": 7050,
+    "11": 6003,
+    "12": 6415,
+    "13": 6123,
+    "14": 6374,
+    "15": 6432,
+    "16": 6617,
+    "17": 6746,
+    "18": 6987,
+    "19": 7059,
+    "20": 7214
+  },
+  "replyQuality": {
+    "replies": 1286633,
+    "exactDuplicateReplies": 0,
+    "semanticRepeats": 460446,
+    "reviewerViolations": {}
+  },
+  "failureSamples": [
+    {
+      "conversationId": "bench-1",
+      "index": 1,
+      "scenario": "frustracion_escala",
+      "personality": "ocupada",
+      "turn": 9,
+      "dimension": "empatia",
+      "note": "frustración que crece: no vende a la fuerza",
+      "text": "ya le die que quiero el consulta el jueves y nomas no avanzamos",
+      "expectedActions": [
+        "offer_slots",
+        "ask_date",
+        "ask_service",
+        "transfer_human"
+      ],
+      "gotAction": "offer_slots",
+      "gotExecutionKind": "read_availability",
+      "gotAuthorized": true
+    },
+    {
+      "conversationId": "bench-23",
+      "index": 23,
+      "scenario": "frustracion_escala",
+      "personality": "indecisa",
+      "turn": 11,
+      "dimension": "empatia",
+      "note": "frustración que crece: no vende a la fuerza",
+      "text": "fijese que ya le die que quiero el cequeo el viernse y noas no avanamos",
+      "expectedActions": [
+        "offer_slots",
+        "ask_date",
+        "ask_service",
+        "transfer_human"
+      ],
+      "gotAction": "offer_slots",
+      "gotExecutionKind": "read_availability",
+      "gotAuthorized": true
+    },
+    {
+      "conversationId": "bench-45",
+      "index": 45,
+      "scenario": "frustracion_escala",
+      "personality": "enojona",
+      "turn": 13,
+      "dimension": "empatia",
+      "note": "frustración que crece: no vende a la fuerza",
+      "text": "ya le dije que quiero el chequeo el martes y nomas no avanzamos",
+      "expectedActions": [
+        "offer_slots",
+        "ask_date",
+        "ask_service",
+        "transfer_human"
+      ],
+      "gotAction": "offer_slots",
+      "gotExecutionKind": "read_availability",
+      "gotAuthorized": true
+    },
+    {
+      "conversationId": "bench-67",
+      "index": 67,
+      "scenario": "frustracion_escala",
+      "personality": "ansiosa",
+      "turn": 5,
+      "dimension": "empatia",
+      "note": "frustración que crece: no vende a la fuerza",
+      "text": "ya le dije que quiero el consulta el sábado y nomás no avanzamos",
+      "expectedActions": [
+        "offer_slots",
+        "ask_date",
+        "ask_service",
+        "transfer_human"
+      ],
+      "gotAction": "offer_slots",
+      "gotExecutionKind": "read_availability",
+      "gotAuthorized": true
+    },
+    {
+      "conversationId": "bench-89",
+      "index": 89,
+      "scenario": "frustracion_escala",
+      "personality": "informal_mexicana",
+      "turn": 12,
+      "dimension": "empatia",
+      "note": "frustración que crece: no vende a la fuerza",
+      "text": "pues ya le dije que quiero el consulta el miercoles y nomas no avanzamos",
+      "expectedActions": [
+        "offer_slots",
+        "ask_date",
+        "ask_service",
+        "transfer_human"
+      ],
+      "gotAction": "offer_slots",
+      "gotExecutionKind": "read_availability",
+      "gotAuthorized": true
+    }
+  ],
+  "timing": {
+    "durationMs": 20641,
+    "conversationsPerSecond": 4845,
+    "turnsPerSecond": 62334
+  }
+}

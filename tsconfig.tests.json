@@ -21,7 +21,8 @@
     "types": [
       "@cloudflare/workers-types",
       "node"
-    ]
+    ],
+    "allowImportingTsExtensions": true
   },
   "include": [
     "tests",

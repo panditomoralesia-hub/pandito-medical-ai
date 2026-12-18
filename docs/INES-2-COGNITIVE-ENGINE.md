@@ -6,7 +6,7 @@ Pruebas: `tests/cognitive-engine.test.ts` (unitarias),
 conversaciones), `tests/retention-new-tables.test.ts` y
 `tests/qa-schema.test.ts` (migración 0010). Sin red real ni PII real.
 
-## Estado real hoy (shadow desplegado 2026-12-18 00:34 CST)
+## Estado real hoy (verificado en el repo; sin despliegue en esta tarea)
 
 - Existen las capas en `shared/cognitive/` (`schema.ts`, `machine.ts`,
   `reviewer.ts`) y `worker/cognitive/` (`interpreter.ts`,
@@ -33,7 +33,7 @@ conversaciones), `tests/retention-new-tables.test.ts` y
   Messenger), así que sin aplicarla shadow/on no aprenden entre
   turnos ni dejan telemetría.
 - **Flag creado**: `INES_COGNITIVE_MODE` en `vars` de
-  `wrangler.jsonc` con valor `shadow` desde el despliegue autorizado, tipado `unknown` a propósito en
+  `wrangler.jsonc` con valor `off`, tipado `unknown` a propósito en
   `worker/integrations/types.ts` (`IntegrationEnv`) y espejado igual
   en `worker/lib/types.ts` (`Env`). Solo los strings exactos
   `shadow`/`on` (trim, sin importar mayúsculas) activan algo;
@@ -43,12 +43,8 @@ conversaciones), `tests/retention-new-tables.test.ts` y
   `worker/integrations/backup.ts`, `cognitive_turns` en la allowlist
   como `ai_turns` y `cognitive_conversations` excluida (estado
   derivado que arranca vacío tras restaurar).
-- **Shadow en vivo**: migración 0010 aplicada en D1 producción y
-  Worker desplegado al 100% el 2026-12-18 00:34 CST, versión
-  `10d675eb-cb45-4b5f-a2fd-485d31b34bd5`, con
-  `INES_COGNITIVE_MODE=shadow`. Legacy sigue respondiendo; el
-  cognitivo no ejecuta mutaciones ni responde. Health producción
-  `demo:false` y admin 200 verificados tras el despliegue.
+- Nada de esto afirma estado en vivo: esta reconciliación no
+  desplegó, no aplicó la migración y no encendió shadow/on.
 
 ## Arquitectura
 
@@ -192,7 +188,7 @@ Variable real: `INES_COGNITIVE_MODE` con valores exactos
 `off | shadow | on`, **default `off`** ante ausencia o valor desconocido
 (`resolveInesCognitiveMode` en `worker/cognitive/production.ts`;
 `unknown` en ambos tipos `Env`, sin coerción de booleanos/números).
-En `wrangler.jsonc` va `shadow` (autorizado 2026-12-18). Es global, no por tenant: encenderla
+En `wrangler.jsonc` va `off`. Es global, no por tenant: encenderla
 afecta a todo consultorio que pase por `runAssistant`, así que el
 piloto de un solo consultorio exige antes bajarla a setting por
 tenant o aceptar el alcance global con autorización expresa.

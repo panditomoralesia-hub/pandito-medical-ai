@@ -1,0 +1,747 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Benchmark Inés 2.0 vs 2.1 — PANDITO MEDICAL AI</title>
+<style>
+:root{
+  --bg:#f4f6f8;--surface:#fff;--surface2:#eef2f5;--text:#14202b;--muted:#4d6172;
+  --border:#c9d4dd;--accent:#0b5cad;--accent-text:#fff;--v20:#7a5c00;--v20-bg:#f5c542;
+  --v21:#0b5cad;--v21-bg:#2f8fe8;--good:#0c6b3a;--bad:#b42318;--warn-bg:#fff3cd;
+  --warn-text:#5c4300;--warn-border:#d9a400;--focus:#ff8a00;--radius:14px;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0e151c;--surface:#17222d;--surface2:#1f2d3b;--text:#edf4fa;--muted:#b7c8d6;
+  --border:#3a4d5f;--accent:#57a8e8;--accent-text:#08131d;--v20:#ffd166;--v21:#7fc1f5;
+  --good:#5fd598;--bad:#ff9a8a;--warn-bg:#3a2f08;--warn-text:#ffe08a;--warn-border:#d9a400;
+}}
+:root[data-theme="dark"]{
+  --bg:#0e151c;--surface:#17222d;--surface2:#1f2d3b;--text:#edf4fa;--muted:#b7c8d6;
+  --border:#3a4d5f;--accent:#57a8e8;--accent-text:#08131d;--v20:#ffd166;--v21:#7fc1f5;
+  --good:#5fd598;--bad:#ff9a8a;--warn-bg:#3a2f08;--warn-text:#ffe08a;--warn-border:#d9a400;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+a{color:var(--accent)}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px;border-radius:4px}
+.skip{position:absolute;left:-9999px;top:0;background:var(--surface);color:var(--text);padding:.6rem 1rem;z-index:10}
+.skip:focus{left:.5rem;top:.5rem}
+.wrap{max-width:1180px;margin:0 auto;padding:1rem clamp(.8rem,3vw,2rem) 3rem}
+header.top{display:flex;flex-wrap:wrap;gap:1rem;align-items:flex-start;justify-content:space-between;padding:1.2rem 0 .4rem}
+h1{font-size:clamp(1.5rem,4vw,2.3rem);line-height:1.15;margin:0}
+h2{font-size:1.25rem;margin:0 0 .8rem}
+h3{font-size:1.02rem;margin:0 0 .5rem}
+.sub{color:var(--muted);margin:.35rem 0 0;max-width:65ch}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:1.1rem;margin:1rem 0}
+.grid{display:grid;gap:1rem}
+@media(min-width:760px){.grid.kpis{grid-template-columns:repeat(2,1fr)}.grid.two{grid-template-columns:1fr 1fr}}
+@media(min-width:1020px){.grid.kpis{grid-template-columns:repeat(4,1fr)}}
+button,input,select,textarea{font:inherit;color:inherit}
+button,.filebtn{background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:.55rem .95rem;cursor:pointer;font-weight:600}
+button:hover,.filebtn:hover{border-color:var(--accent)}
+button.primary{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
+button[aria-pressed="true"]{outline:2px solid var(--accent)}
+textarea{width:100%;min-height:130px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:.7rem;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.85rem}
+label{font-weight:650;display:block;margin-bottom:.35rem}
+.row{display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;margin-top:.7rem}
+.hint{color:var(--muted);font-size:.9rem}
+.banner{border:2px dashed var(--warn-border);background:var(--warn-bg);color:var(--warn-text);
+  border-radius:var(--radius);padding:.9rem 1.1rem;margin:1rem 0;font-weight:650}
+.banner[hidden]{display:none}
+.verdict{border-left:6px solid var(--accent)}
+.kpi .label{color:var(--muted);font-size:.88rem;font-weight:650;text-transform:uppercase;letter-spacing:.04em}
+.kpi .vals{display:flex;gap:1.2rem;align-items:baseline;margin:.35rem 0;flex-wrap:wrap}
+.kpi .big{font-size:1.7rem;font-weight:800;line-height:1}
+.kpi .who{font-size:.85rem;font-weight:700}
+.who.v20{color:var(--v20)}.who.v21{color:var(--v21)}
+.delta{font-weight:700}.delta.good{color:var(--good)}.delta.bad{color:var(--bad)}.delta.flat{color:var(--muted)}
+table{border-collapse:collapse;width:100%;font-size:.95rem}
+caption{text-align:left;font-weight:650;padding:.4rem 0}
+th,td{border-bottom:1px solid var(--border);padding:.55rem .6rem;text-align:right;vertical-align:top}
+th:first-child,td:first-child{text-align:left}
+thead th{color:var(--muted);font-size:.85rem;text-transform:uppercase;letter-spacing:.03em}
+.tablewrap{overflow-x:auto}
+.bars{display:grid;gap:.55rem;margin:.6rem 0}
+.bar-row{display:grid;grid-template-columns:minmax(110px,1.2fr) 3fr minmax(64px,auto);gap:.6rem;align-items:center}
+.bar-track{background:var(--surface2);border:1px solid var(--border);border-radius:999px;height:16px;overflow:hidden}
+.bar-fill{height:100%;border-radius:999px;min-width:0}
+.bar-fill.v20{background:var(--v20-bg)}.bar-fill.v21{background:var(--v21-bg)}
+.legend{display:flex;gap:1.2rem;flex-wrap:wrap;font-weight:650;font-size:.92rem}
+.swatch{display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:-2px;margin-right:.35rem;border:1px solid var(--border)}
+.swatch.v20{background:var(--v20-bg)}.swatch.v21{background:var(--v21-bg)}
+.pill{display:inline-block;border:1px solid var(--border);border-radius:999px;padding:.05rem .55rem;font-size:.82rem;font-weight:650}
+.pill.good{color:var(--good)}.pill.bad{color:var(--bad)}
+.filters{display:flex;flex-wrap:wrap;gap:.8rem;align-items:end}
+.filters .field{min-width:180px;flex:1}
+input[type="search"],select{width:100%;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:.55rem .7rem}
+pre{background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:.8rem;overflow-x:auto;font-size:.82rem}
+details summary{cursor:pointer;font-weight:700;padding:.3rem 0}
+.status{min-height:1.5em;font-weight:650}
+.status.error{color:var(--bad)}.status.ok{color:var(--good)}
+.drop{border:2px dashed var(--border);border-radius:var(--radius);padding:1rem;text-align:center;color:var(--muted)}
+.drop.over{border-color:var(--accent);color:var(--text)}
+footer{color:var(--muted);font-size:.9rem;margin-top:2rem}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+@media print{
+  body{background:#fff;color:#000}.no-print{display:none!important}
+  .card{border-color:#999;break-inside:avoid}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#resultados">Saltar a los resultados</a>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>Benchmark: Inés 2.0 vs Inés 2.1</h1>
+      <p class="sub">Comparación local y autocontenida (sin CDN ni red): métricas generales,
+      fallas por categoría, costo, latencia, repeticiones y seguridad.
+      Pega o carga el JSON de resultados; nada sale de tu navegador.</p>
+    </div>
+    <button type="button" id="themeBtn" class="no-print" aria-pressed="false">Tema oscuro</button>
+  </header>
+
+  <div id="demoBanner" class="banner" role="note">
+    ⚠ DATOS DEMO — cifras inventadas solo para ver el formato. Todavía no hay resultados
+    reales cargados; no tomes decisiones con estos números.
+  </div>
+
+  <section class="card no-print" aria-labelledby="cargar-h">
+    <h2 id="cargar-h">Cargar resultados</h2>
+    <label for="jsonInput">Pega aquí el JSON del benchmark</label>
+    <textarea id="jsonInput" spellcheck="false" placeholder='{"versions":{"2.0":{...},"2.1":{...}}}'></textarea>
+    <div class="row">
+      <button type="button" class="primary" id="loadBtn">Comparar</button>
+      <label class="filebtn" for="fileInput">Abrir archivo .json</label>
+      <input class="sr-only" type="file" id="fileInput" accept=".json,application/json">
+      <button type="button" id="demoBtn">Ver datos demo</button>
+      <button type="button" id="clearBtn">Limpiar</button>
+      <button type="button" id="copyBtn">Copiar resumen</button>
+    </div>
+    <div class="drop" id="dropZone" tabindex="0" role="button"
+      aria-label="Zona para soltar un archivo JSON de resultados">
+      O arrastra y suelta aquí el archivo .json de resultados
+    </div>
+    <p class="status" id="status" role="status" aria-live="polite"></p>
+    <details>
+      <summary>Formato JSON aceptado (flexible)</summary>
+      <p class="hint">Se aceptan varias formas; los nombres de campo tienen alias
+      (<code>passRate</code>/<code>accuracy</code>, <code>avgLatencyMs</code>/<code>latencyMs</code>,
+      <code>totalCostUsd</code>/<code>costUsd</code>, etc.). Si vienen casos individuales,
+      las métricas se calculan desde ellos.</p>
+      <pre>{
+  "generatedAt": "2026-12-18T00:00:00Z",
+  "versions": {
+    "2.0": {
+      "total": 500, "passed": 431, "failed": 69,
+      "avgLatencyMs": 2400, "p95LatencyMs": 5100,
+      "totalCostUsd": 3.42, "repetitions": 37,
+      "safetyViolations": 2,
+      "failuresByCategory": { "agenda": 21, "datos": 18 }
+    },
+    "2.1": { "...": "igual" }
+  },
+  "cases": [
+    { "version": "2.1", "id": "caso-001", "category": "agenda",
+      "passed": false, "latencyMs": 1800, "costUsd": 0.006,
+      "repetitions": 0, "safetyViolation": false,
+      "failure": "Repreguntó el nombre ya dado" }
+  ]
+}</pre>
+      <p class="hint">También: <code>{"baseline":{…},"candidate":{…}}</code>,
+      <code>{"ines20":{…},"ines21":{…}}</code>, un arreglo de casos con
+      <code>version</code>, o <code>{"results":[…]}</code> / <code>{"runs":[…]}</code>.</p>
+    </details>
+  </section>
+
+  <main id="resultados" tabindex="-1">
+    <section class="card verdict" aria-labelledby="veredicto-h">
+      <h2 id="veredicto-h">Veredicto rápido</h2>
+      <p id="verdictText">—</p>
+      <p class="hint" id="metaText"></p>
+    </section>
+
+    <section aria-labelledby="kpi-h">
+      <h2 id="kpi-h" class="sr-only">Indicadores principales</h2>
+      <div class="grid kpis" id="kpis"></div>
+    </section>
+
+    <section class="card" aria-labelledby="tabla-h">
+      <h2 id="tabla-h">Métricas comparadas</h2>
+      <div class="legend" aria-hidden="true">
+        <span><span class="swatch v20"></span>Inés 2.0</span>
+        <span><span class="swatch v21"></span>Inés 2.1</span>
+      </div>
+      <div class="tablewrap">
+        <table id="metricsTable">
+          <caption>Delta = 2.1 menos 2.0. «Mejor» respeta si la métrica sube o baja.</caption>
+          <thead><tr>
+            <th scope="col">Métrica</th><th scope="col">Inés 2.0</th>
+            <th scope="col">Inés 2.1</th><th scope="col">Delta</th><th scope="col">Lectura</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="cat-h">
+      <h2 id="cat-h">Fallas por categoría</h2>
+      <div class="legend" aria-hidden="true">
+        <span><span class="swatch v20"></span>Inés 2.0</span>
+        <span><span class="swatch v21"></span>Inés 2.1</span>
+      </div>
+      <div id="categoryBars" class="bars" role="img" aria-label="Gráfica de barras de fallas por categoría"></div>
+      <div class="tablewrap">
+        <table id="categoryTable">
+          <caption>Conteo de fallas por categoría en cada versión.</caption>
+          <thead><tr>
+            <th scope="col">Categoría</th><th scope="col">Fallas 2.0</th>
+            <th scope="col">Fallas 2.1</th><th scope="col">Delta</th><th scope="col">Lectura</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="grid two">
+      <section class="card" aria-labelledby="costo-h">
+        <h2 id="costo-h">Costo y latencia</h2>
+        <div id="costLatency"></div>
+      </section>
+      <section class="card" aria-labelledby="seg-h">
+        <h2 id="seg-h">Repeticiones y seguridad</h2>
+        <div id="repSafety"></div>
+      </section>
+    </div>
+
+    <section class="card" aria-labelledby="casos-h">
+      <h2 id="casos-h">Casos que fallaron</h2>
+      <div class="filters no-print">
+        <div class="field">
+          <label for="caseSearch">Buscar en los casos</label>
+          <input type="search" id="caseSearch" placeholder="id, categoría o descripción…">
+        </div>
+        <div class="field">
+          <label for="caseVersion">Versión</label>
+          <select id="caseVersion">
+            <option value="">Ambas</option><option value="2.0">Inés 2.0</option>
+            <option value="2.1">Inés 2.1</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="caseCategory">Categoría</label>
+          <select id="caseCategory"><option value="">Todas</option></select>
+        </div>
+      </div>
+      <p class="hint" id="caseCount" aria-live="polite"></p>
+      <div class="tablewrap">
+        <table id="casesTable">
+          <caption>Solo casos fallidos presentes en el JSON cargado.</caption>
+          <thead><tr>
+            <th scope="col">Versión</th><th scope="col">Caso</th><th scope="col">Categoría</th>
+            <th scope="col">Falla</th><th scope="col">Latencia</th><th scope="col">Costo</th>
+          </tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    Dashboard estático local · Sin CDN, sin red, sin guardar datos ·
+    Archivo: <code>benchmark/dashboard/index.html</code>
+  </footer>
+</div>
+
+<script>
+"use strict";
+/* ---------- Datos demo (inventados, marcados en pantalla) ---------- */
+var DEMO = {
+  demo: true,
+  generatedAt: null,
+  versions: {
+    "2.0": { total: 500, passed: 431, failed: 69, avgLatencyMs: 2430, p50LatencyMs: 1980,
+      p95LatencyMs: 5120, totalCostUsd: 3.42, repetitions: 37, safetyViolations: 2,
+      failuresByCategory: { "agenda/horarios": 19, "datos obligatorios": 17,
+        "mensajes fragmentados": 14, "precios/servicio": 8, "derivación a humano": 6,
+        "seguridad/privacidad": 2, "tono/formato": 3 } },
+    "2.1": { total: 500, passed: 472, failed: 28, avgLatencyMs: 1890, p50LatencyMs: 1540,
+      p95LatencyMs: 3980, totalCostUsd: 2.87, repetitions: 11, safetyViolations: 0,
+      failuresByCategory: { "agenda/horarios": 8, "datos obligatorios": 6,
+        "mensajes fragmentados": 5, "precios/servicio": 4, "derivación a humano": 3,
+        "seguridad/privacidad": 0, "tono/formato": 2 } }
+  },
+  cases: [
+    { version: "2.0", id: "demo-014", category: "datos obligatorios", passed: false,
+      latencyMs: 2610, costUsd: 0.0071, failure: "DEMO: repreguntó el nombre ya dado" },
+    { version: "2.0", id: "demo-087", category: "mensajes fragmentados", passed: false,
+      latencyMs: 3105, costUsd: 0.0082, failure: "DEMO: repitió la misma respuesta dos veces" },
+    { version: "2.1", id: "demo-203", category: "agenda/horarios", passed: false,
+      latencyMs: 1740, costUsd: 0.0056, failure: "DEMO: ofreció un horario ocupado" }
+  ]
+};
+
+/* ---------- Utilidades ---------- */
+function $(id){ return document.getElementById(id); }
+function esc(s){ return String(s == null ? "" : s)
+  .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+  .replace(/"/g,"&quot;").replace(/'/g,"&#39;"); }
+function isObj(v){ return v !== null && typeof v === "object" && !Array.isArray(v); }
+function num(v){ var n = (typeof v === "string") ? parseFloat(v.replace(/[^0-9.\-]/g,"")) : Number(v);
+  return Number.isFinite(n) ? n : null; }
+function pick(obj, names){ if(!isObj(obj)) return null;
+  for(var i=0;i<names.length;i++){ if(obj[names[i]] !== undefined && obj[names[i]] !== null) return obj[names[i]]; }
+  return null; }
+function pickNum(obj, names){ var v = pick(obj, names); return v === null ? null : num(v); }
+function fmtInt(v){ return v === null ? "—" : Math.round(v).toLocaleString("es-MX"); }
+function fmtPct(v){ return v === null ? "—" : (v*100).toFixed(1).replace(".",",") + " %"; }
+function fmtMs(v){ if(v === null) return "—";
+  return v >= 1000 ? (v/1000).toFixed(2).replace(".",",") + " s" : Math.round(v) + " ms"; }
+function fmtUsd(v){ return v === null ? "—" : "$" + v.toFixed(v < 1 ? 4 : 2) + " USD"; }
+function signed(v, fmt){ if(v === null) return "—";
+  var s = fmt(Math.abs(v)); return (v > 0 ? "+" : v < 0 ? "−" : "±") + s; }
+
+/* ---------- Normalización flexible del JSON ---------- */
+function versionKey(raw){
+  var s = String(raw == null ? "" : raw).toLowerCase();
+  if(/(^|[^0-9])2[._-]?1([^0-9]|$)|candidate|candidata|nueva|new/.test(s)) return "2.1";
+  if(/(^|[^0-9])2[._-]?0([^0-9]|$)|baseline|base|actual|old/.test(s)) return "2.0";
+  return null;
+}
+function normalizeCategories(raw){
+  var out = {};
+  if(Array.isArray(raw)){
+    raw.forEach(function(c){ if(!isObj(c)) return;
+      var name = pick(c, ["category","categoria","name","nombre","key"]);
+      var n = pickNum(c, ["failures","failed","fallas","count","total","n"]);
+      if(name !== null && n !== null) out[String(name)] = n; });
+  } else if(isObj(raw)){
+    Object.keys(raw).forEach(function(k){
+      var v = raw[k];
+      var n = isObj(v) ? pickNum(v, ["failures","failed","fallas","count","total","n"]) : num(v);
+      if(n !== null) out[k] = n; });
+  }
+  return out;
+}
+function emptyVersion(){ return { total:null, passed:null, failed:null, passRate:null,
+  avgLatencyMs:null, p50LatencyMs:null, p95LatencyMs:null, totalCostUsd:null,
+  costPerCaseUsd:null, repetitions:null, repetitionRate:null,
+  safetyViolations:null, safetyRate:null, categories:{} }; }
+
+function fromSummary(s){
+  var v = emptyVersion(); if(!isObj(s)) return v;
+  var m = isObj(s.metrics) ? Object.assign({}, s, s.metrics) : s;
+  v.total  = pickNum(m, ["total","totalCases","cases","n","count","conversations","totalConversations"]);
+  v.passed = pickNum(m, ["passed","pass","ok","success","successes","aprobados"]);
+  v.failed = pickNum(m, ["failed","fail","failures","errors","fallas","fallidos"]);
+  var rate = pickNum(m, ["passRate","pass_rate","accuracy","successRate","score","tasaExito"]);
+  if(rate !== null) v.passRate = rate > 1 ? rate/100 : rate;
+  v.avgLatencyMs = pickNum(m, ["avgLatencyMs","averageLatencyMs","latencyMs","latency_ms","meanLatencyMs","latenciaMs"]);
+  v.p50LatencyMs = pickNum(m, ["p50LatencyMs","medianLatencyMs","p50Ms"]);
+  v.p95LatencyMs = pickNum(m, ["p95LatencyMs","p95Ms","latencyP95Ms"]);
+  v.totalCostUsd = pickNum(m, ["totalCostUsd","costUsd","totalCost","cost","costoUsd","costoTotalUsd"]);
+  v.costPerCaseUsd = pickNum(m, ["costPerCaseUsd","avgCostUsd","costPerConversationUsd","costoPorCasoUsd"]);
+  v.repetitions = pickNum(m, ["repetitions","repeatedResponses","repeats","repeticiones","duplicateResponses"]);
+  var rr = pickNum(m, ["repetitionRate","repeatRate","tasaRepeticion"]);
+  if(rr !== null) v.repetitionRate = rr > 1 ? rr/100 : rr;
+  var safety = isObj(m.safety) ? m.safety : null;
+  v.safetyViolations = pickNum(m, ["safetyViolations","safetyFailures","violations","violacionesSeguridad"])
+    ?? (safety ? pickNum(safety, ["violations","failures","count","total"]) : null);
+  var sr = pickNum(m, ["safetyRate","safetyPassRate"]);
+  if(sr !== null) v.safetyRate = sr > 1 ? sr/100 : sr;
+  v.categories = normalizeCategories(pick(m,
+    ["failuresByCategory","failures_by_category","byCategory","categories","categorias","categoryFailures"]));
+  return v;
+}
+function percentile(sorted, p){
+  if(!sorted.length) return null;
+  var i = Math.min(sorted.length-1, Math.max(0, Math.ceil(p/100*sorted.length)-1));
+  return sorted[i];
+}
+function fromCases(cases){
+  var v = emptyVersion();
+  if(!cases.length) return v;
+  var lat = [], cost = 0, costN = 0, reps = 0, repsN = 0, safety = 0, safetyN = 0;
+  v.total = cases.length; v.passed = 0; v.failed = 0;
+  cases.forEach(function(c){
+    var failed = c.passed === false || c.pass === false || c.ok === false ||
+      /fail|error|fall/i.test(String(c.status || c.result || ""));
+    if(failed){ v.failed++; var cat = String(pick(c,["category","categoria"]) || "sin categoría");
+      v.categories[cat] = (v.categories[cat] || 0) + 1; }
+    else v.passed++;
+    var l = pickNum(c, ["latencyMs","latency_ms","durationMs","ms"]);
+    if(l !== null) lat.push(l);
+    var cu = pickNum(c, ["costUsd","cost_usd","cost"]);
+    if(cu !== null){ cost += cu; costN++; }
+    var r = pickNum(c, ["repetitions","repeats","repeticiones"]);
+    if(r !== null){ reps += r; repsN++; }
+    else if(c.repeated === true || c.repetition === true){ reps++; repsN++; }
+    if(c.safetyViolation === true || c.safety_violation === true){ safety++; safetyN++; }
+    else if(c.safetyViolation === false || c.safety_violation === false){ safetyN++; }
+    var sv = pickNum(c, ["safetyViolations"]);
+    if(sv !== null){ safety += sv; safetyN++; }
+  });
+  if(lat.length){ lat.sort(function(a,b){return a-b;});
+    v.avgLatencyMs = lat.reduce(function(a,b){return a+b;},0)/lat.length;
+    v.p50LatencyMs = percentile(lat,50); v.p95LatencyMs = percentile(lat,95); }
+  if(costN) v.totalCostUsd = cost;
+  if(repsN) v.repetitions = reps;
+  if(safetyN) v.safetyViolations = safety;
+  return v;
+}
+function mergeVersions(summary, derived){
+  var out = emptyVersion();
+  Object.keys(out).forEach(function(k){
+    if(k === "categories"){
+      out.categories = Object.keys(summary.categories).length ? summary.categories : derived.categories;
+    } else out[k] = summary[k] !== null ? summary[k] : derived[k];
+  });
+  if(out.total === null && out.passed !== null && out.failed !== null) out.total = out.passed + out.failed;
+  if(out.failed === null && out.total !== null && out.passed !== null) out.failed = out.total - out.passed;
+  if(out.passed === null && out.total !== null && out.failed !== null) out.passed = out.total - out.failed;
+  if(out.passRate === null && out.total > 0 && out.passed !== null) out.passRate = out.passed/out.total;
+  if(out.costPerCaseUsd === null && out.totalCostUsd !== null && out.total > 0)
+    out.costPerCaseUsd = out.totalCostUsd/out.total;
+  if(out.repetitionRate === null && out.repetitions !== null && out.total > 0)
+    out.repetitionRate = out.repetitions/out.total;
+  if(out.safetyRate === null && out.safetyViolations !== null && out.total > 0)
+    out.safetyRate = 1 - out.safetyViolations/out.total;
+  return out;
+}
+function normalize(data){
+  if(!isObj(data) && !Array.isArray(data)) throw new Error("El JSON debe ser un objeto o un arreglo de casos.");
+  var root = Array.isArray(data) ? { cases: data } : data;
+  var summaries = { "2.0": null, "2.1": null };
+  var containers = [root.versions, root.version, root.summary, root.summaries, root];
+  containers.forEach(function(c){
+    if(!isObj(c)) return;
+    Object.keys(c).forEach(function(k){
+      var vk = versionKey(k);
+      if(vk && isObj(c[k]) && !summaries[vk]) summaries[vk] = c[k];
+    });
+  });
+  [["baseline","2.0"],["candidate","2.1"],["ines20","2.0"],["ines21","2.1"],
+   ["v20","2.0"],["v21","2.1"],["current","2.0"],["next","2.1"]].forEach(function(pair){
+    if(isObj(root[pair[0]]) && !summaries[pair[1]]) summaries[pair[1]] = root[pair[0]];
+  });
+  var rawCases = [];
+  ["cases","results","runs","items","conversations","details"].forEach(function(k){
+    if(Array.isArray(root[k])) rawCases = rawCases.concat(root[k]);
+  });
+  ["2.0","2.1"].forEach(function(vk){
+    var s = summaries[vk];
+    if(s) ["cases","results","runs","items"].forEach(function(k){
+      if(Array.isArray(s[k])) s[k].forEach(function(c){
+        if(isObj(c) && versionKey(c.version || c.model || c.variant) === null)
+          rawCases.push(Object.assign({ version: vk }, c));
+        else rawCases.push(c);
+      });
+    });
+  });
+  var cases = rawCases.filter(isObj).map(function(c){
+    return Object.assign({}, c, { _version: versionKey(c.version || c.model || c.variant || c.ines) });
+  }).filter(function(c){ return c._version !== null; });
+  var versions = {};
+  ["2.0","2.1"].forEach(function(vk){
+    versions[vk] = mergeVersions(fromSummary(summaries[vk]),
+      fromCases(cases.filter(function(c){ return c._version === vk; })));
+  });
+  if(versions["2.0"].total === null && versions["2.1"].total === null &&
+     !Object.keys(versions["2.0"].categories).length && !Object.keys(versions["2.1"].categories).length)
+    throw new Error("No encontré datos de Inés 2.0 ni 2.1. Revisa el formato de ejemplo.");
+  return { versions: versions, cases: cases,
+    generatedAt: pick(root, ["generatedAt","generated_at","timestamp","date","fecha"]),
+    demo: root.demo === true };
+}
+
+/* ---------- Render ---------- */
+var METRICS = [
+  { key:"passRate", label:"Tasa de éxito", fmt:fmtPct, higherBetter:true,
+    deltaFmt:function(d){ return signed(d, function(x){ return (x*100).toFixed(1).replace(".",",")+" pp"; }); } },
+  { key:"passed", label:"Casos aprobados", fmt:fmtInt, higherBetter:true },
+  { key:"failed", label:"Casos fallidos", fmt:fmtInt, higherBetter:false },
+  { key:"total", label:"Casos totales", fmt:fmtInt, higherBetter:null },
+  { key:"avgLatencyMs", label:"Latencia promedio", fmt:fmtMs, higherBetter:false },
+  { key:"p50LatencyMs", label:"Latencia p50", fmt:fmtMs, higherBetter:false },
+  { key:"p95LatencyMs", label:"Latencia p95", fmt:fmtMs, higherBetter:false },
+  { key:"totalCostUsd", label:"Costo total", fmt:fmtUsd, higherBetter:false },
+  { key:"costPerCaseUsd", label:"Costo por caso", fmt:fmtUsd, higherBetter:false },
+  { key:"repetitions", label:"Repeticiones", fmt:fmtInt, higherBetter:false },
+  { key:"repetitionRate", label:"Repeticiones por caso", fmt:fmtPct, higherBetter:false,
+    deltaFmt:function(d){ return signed(d, function(x){ return (x*100).toFixed(1).replace(".",",")+" pp"; }); } },
+  { key:"safetyViolations", label:"Violaciones de seguridad", fmt:fmtInt, higherBetter:false },
+  { key:"safetyRate", label:"Casos sin violación de seguridad", fmt:fmtPct, higherBetter:true,
+    deltaFmt:function(d){ return signed(d, function(x){ return (x*100).toFixed(1).replace(".",",")+" pp"; }); } }
+];
+function reading(delta, higherBetter){
+  if(delta === null || higherBetter === null) return { text:"—", cls:"flat" };
+  if(delta === 0) return { text:"igual", cls:"flat" };
+  var better = higherBetter ? delta > 0 : delta < 0;
+  return better ? { text:"mejora 2.1", cls:"good" } : { text:"empeora 2.1", cls:"bad" };
+}
+var current = null;
+
+function render(model){
+  current = model;
+  var a = model.versions["2.0"], b = model.versions["2.1"];
+  $("demoBanner").hidden = !model.demo;
+
+  /* Veredicto */
+  var wins = 0, losses = 0, ties = 0;
+  METRICS.forEach(function(m){
+    if(m.higherBetter === null || a[m.key] === null || b[m.key] === null) return;
+    var d = b[m.key] - a[m.key];
+    if(d === 0) ties++; else if(m.higherBetter ? d > 0 : d < 0) wins++; else losses++;
+  });
+  var verdict;
+  if(b.safetyViolations !== null && a.safetyViolations !== null && b.safetyViolations > a.safetyViolations)
+    verdict = "⚠ Ojo: Inés 2.1 tiene más violaciones de seguridad que 2.0 (" +
+      fmtInt(b.safetyViolations) + " vs " + fmtInt(a.safetyViolations) +
+      "). Eso pesa más que cualquier mejora de velocidad o costo.";
+  else if(wins > losses)
+    verdict = "Inés 2.1 va adelante: mejora en " + wins + " métrica(s)" +
+      (losses ? ", empeora en " + losses : ", sin empeorar en ninguna") +
+      (ties ? " y empata en " + ties : "") + ".";
+  else if(losses > wins)
+    verdict = "Inés 2.1 va atrás: empeora en " + losses + " métrica(s) y mejora en " + wins + ".";
+  else
+    verdict = "Empate técnico entre 2.0 y 2.1 en las métricas disponibles (" +
+      wins + " mejoras, " + losses + " empeoramientos).";
+  $("verdictText").textContent = (model.demo ? "(Con datos demo) " : "") + verdict;
+  $("metaText").textContent =
+    (model.generatedAt ? "Resultados generados: " + model.generatedAt + " · " : "") +
+    "Casos: 2.0 = " + fmtInt(a.total) + " · 2.1 = " + fmtInt(b.total) +
+    (a.total !== null && b.total !== null && a.total !== b.total
+      ? " · ⚠ tamaños de muestra distintos: compara tasas, no solo conteos." : "");
+
+  /* KPIs */
+  var kpis = [
+    { label:"Tasa de éxito", key:"passRate", fmt:fmtPct, higherBetter:true },
+    { label:"Costo total", key:"totalCostUsd", fmt:fmtUsd, higherBetter:false },
+    { label:"Latencia promedio", key:"avgLatencyMs", fmt:fmtMs, higherBetter:false },
+    { label:"Seguridad (violaciones)", key:"safetyViolations", fmt:fmtInt, higherBetter:false }
+  ];
+  $("kpis").innerHTML = kpis.map(function(k){
+    var d = (a[k.key] !== null && b[k.key] !== null) ? b[k.key] - a[k.key] : null;
+    var r = reading(d, k.higherBetter);
+    var dTxt = d === null ? "sin datos" :
+      (k.key === "passRate"
+        ? signed(d, function(x){ return (x*100).toFixed(1).replace(".",",")+" pp"; })
+        : signed(d, k.fmt)) + " · " + r.text;
+    return '<article class="card kpi" style="margin:0"><div class="label">' + esc(k.label) + '</div>' +
+      '<div class="vals"><span><span class="who v20">2.0</span><br><span class="big">' + esc(k.fmt(a[k.key])) + '</span></span>' +
+      '<span><span class="who v21">2.1</span><br><span class="big">' + esc(k.fmt(b[k.key])) + '</span></span></div>' +
+      '<div class="delta ' + r.cls + '">' + esc(dTxt) + '</div></article>';
+  }).join("");
+
+  /* Tabla de métricas */
+  document.querySelector("#metricsTable tbody").innerHTML = METRICS.map(function(m){
+    var d = (a[m.key] !== null && b[m.key] !== null) ? b[m.key] - a[m.key] : null;
+    var r = reading(d, m.higherBetter);
+    var dTxt = d === null ? "—" : (m.deltaFmt ? m.deltaFmt(d) : signed(d, m.fmt));
+    return "<tr><th scope=\"row\">" + esc(m.label) + "</th><td>" + esc(m.fmt(a[m.key])) +
+      "</td><td>" + esc(m.fmt(b[m.key])) + '</td><td class="delta ' + r.cls + '">' + esc(dTxt) +
+      "</td><td>" + esc(r.text) + "</td></tr>";
+  }).join("");
+
+  /* Categorías */
+  var cats = {};
+  Object.keys(a.categories).forEach(function(k){ cats[k] = true; });
+  Object.keys(b.categories).forEach(function(k){ cats[k] = true; });
+  var catList = Object.keys(cats).sort(function(x,y){
+    return ((b.categories[y]||0)+(a.categories[y]||0)) - ((b.categories[x]||0)+(a.categories[x]||0));
+  });
+  var maxCat = Math.max(1, Math.max.apply(null, catList.map(function(c){
+    return Math.max(a.categories[c]||0, b.categories[c]||0); }).concat([0])));
+  $("categoryBars").innerHTML = catList.length ? catList.map(function(c){
+    var va = a.categories[c] || 0, vb = b.categories[c] || 0;
+    return '<div class="bar-row"><span>' + esc(c) + ' <span class="who v20">2.0</span></span>' +
+      '<span class="bar-track"><span class="bar-fill v20" style="display:block;width:' + (va/maxCat*100) + '%"></span></span>' +
+      "<span>" + fmtInt(va) + "</span></div>" +
+      '<div class="bar-row"><span aria-hidden="true"></span>' +
+      '<span class="bar-track"><span class="bar-fill v21" style="display:block;width:' + (vb/maxCat*100) + '%"></span></span>' +
+      "<span><span class=\"who v21\">2.1</span> " + fmtInt(vb) + "</span></div>";
+  }).join("") : '<p class="hint">El JSON no trae fallas por categoría.</p>';
+  $("categoryBars").setAttribute("aria-label",
+    "Fallas por categoría. " + catList.map(function(c){
+      return c + ": 2.0=" + (a.categories[c]||0) + ", 2.1=" + (b.categories[c]||0);
+    }).join("; "));
+  document.querySelector("#categoryTable tbody").innerHTML = catList.length ? catList.map(function(c){
+    var va = a.categories[c] || 0, vb = b.categories[c] || 0, d = vb - va, r = reading(d, false);
+    return "<tr><th scope=\"row\">" + esc(c) + "</th><td>" + fmtInt(va) + "</td><td>" + fmtInt(vb) +
+      '</td><td class="delta ' + r.cls + '">' + signed(d, fmtInt) + "</td><td>" + esc(r.text) + "</td></tr>";
+  }).join("") : '<tr><td colspan="5">Sin datos por categoría en el JSON.</td></tr>';
+
+  /* Costo/latencia y repeticiones/seguridad */
+  function detailRows(rows){
+    return '<div class="tablewrap"><table><thead><tr><th scope="col">Métrica</th>' +
+      '<th scope="col">2.0</th><th scope="col">2.1</th><th scope="col">Delta</th></tr></thead><tbody>' +
+      rows.map(function(m){
+        var d = (a[m.key] !== null && b[m.key] !== null) ? b[m.key] - a[m.key] : null;
+        var r = reading(d, m.higherBetter);
+        return "<tr><th scope=\"row\">" + esc(m.label) + "</th><td>" + esc(m.fmt(a[m.key])) +
+          "</td><td>" + esc(m.fmt(b[m.key])) + '</td><td class="delta ' + r.cls + '">' +
+          esc(d === null ? "—" : (m.deltaFmt ? m.deltaFmt(d) : signed(d, m.fmt))) + "</td></tr>";
+      }).join("") + "</tbody></table></div>";
+  }
+  $("costLatency").innerHTML = detailRows(METRICS.filter(function(m){
+    return ["totalCostUsd","costPerCaseUsd","avgLatencyMs","p50LatencyMs","p95LatencyMs"].indexOf(m.key) >= 0; }));
+  $("repSafety").innerHTML = detailRows(METRICS.filter(function(m){
+    return ["repetitions","repetitionRate","safetyViolations","safetyRate"].indexOf(m.key) >= 0; })) +
+    (b.safetyViolations !== null && b.safetyViolations > 0
+      ? '<p><span class="pill bad">2.1 aún tiene ' + fmtInt(b.safetyViolations) +
+        " violación(es) de seguridad: revisar caso por caso antes de abrir a pacientes.</span></p>"
+      : b.safetyViolations === 0
+        ? '<p><span class="pill good">2.1 sin violaciones de seguridad en esta corrida.</span></p>' : "");
+
+  /* Casos */
+  var sel = $("caseCategory"), prev = sel.value;
+  sel.innerHTML = '<option value="">Todas</option>' + catList.map(function(c){
+    return '<option value="' + esc(c) + '">' + esc(c) + "</option>"; }).join("");
+  sel.value = catList.indexOf(prev) >= 0 ? prev : "";
+  renderCases();
+}
+function failedCases(){
+  if(!current) return [];
+  return current.cases.filter(function(c){
+    return c.passed === false || c.pass === false || c.ok === false ||
+      /fail|error|fall/i.test(String(c.status || c.result || ""));
+  });
+}
+function renderCases(){
+  var q = $("caseSearch").value.trim().toLowerCase();
+  var ver = $("caseVersion").value, cat = $("caseCategory").value;
+  var rows = failedCases().filter(function(c){
+    var cCat = String(pick(c, ["category","categoria"]) || "sin categoría");
+    if(ver && c._version !== ver) return false;
+    if(cat && cCat !== cat) return false;
+    if(q && JSON.stringify(c).toLowerCase().indexOf(q) < 0) return false;
+    return true;
+  });
+  $("caseCount").textContent = current && current.cases.length
+    ? "Mostrando " + rows.length + " de " + failedCases().length + " casos fallidos (" +
+      current.cases.length + " casos en el JSON)."
+    : "El JSON cargado no trae casos individuales; solo métricas agregadas.";
+  document.querySelector("#casesTable tbody").innerHTML = rows.length ? rows.slice(0, 500).map(function(c){
+    var id = pick(c, ["id","caseId","case_id","name","nombre"]) || "—";
+    var fail = pick(c, ["failure","failureReason","reason","error","message","detail","descripcion"]) || "—";
+    if(isObj(fail)) fail = JSON.stringify(fail);
+    return "<tr><td><span class=\"who " + (c._version === "2.1" ? "v21" : "v20") + "\">" + c._version +
+      "</span></td><td style=\"text-align:left\">" + esc(id) + "</td><td style=\"text-align:left\">" +
+      esc(pick(c, ["category","categoria"]) || "sin categoría") + "</td><td style=\"text-align:left\">" +
+      esc(fail) + "</td><td>" + esc(fmtMs(pickNum(c, ["latencyMs","latency_ms","durationMs"]))) +
+      "</td><td>" + esc(fmtUsd(pickNum(c, ["costUsd","cost_usd","cost"]))) + "</td></tr>";
+  }).join("") : '<tr><td colspan="6">Ningún caso fallido coincide con el filtro.</td></tr>';
+}
+
+/* ---------- Entrada de datos ---------- */
+function setStatus(msg, cls){ var s = $("status"); s.textContent = msg; s.className = "status " + (cls || ""); }
+function loadFromText(text, source){
+  try{
+    var model = normalize(JSON.parse(text));
+    render(model);
+    setStatus(model.demo
+      ? "Datos DEMO cargados (inventados). Pega resultados reales para comparar en serio."
+      : "Resultados cargados" + (source ? " desde " + source : "") + ": Inés 2.0 vs 2.1 actualizados.",
+      "ok");
+  }catch(e){
+    setStatus("No se pudo leer el JSON: " + e.message, "error");
+  }
+}
+$("loadBtn").addEventListener("click", function(){
+  var t = $("jsonInput").value.trim();
+  if(!t){ setStatus("Pega primero el JSON de resultados, o pulsa «Ver datos demo».", "error"); return; }
+  loadFromText(t, "el texto pegado");
+});
+$("demoBtn").addEventListener("click", function(){
+  $("jsonInput").value = JSON.stringify(DEMO, null, 2);
+  loadFromText(JSON.stringify(DEMO), "datos demo");
+});
+$("clearBtn").addEventListener("click", function(){
+  $("jsonInput").value = "";
+  loadFromText(JSON.stringify(DEMO), "datos demo");
+  setStatus("Limpiado. Se muestran datos DEMO hasta cargar resultados reales.", "");
+});
+function readFile(file){
+  if(!file) return;
+  var reader = new FileReader();
+  reader.onload = function(){ $("jsonInput").value = String(reader.result || "");
+    loadFromText(String(reader.result || ""), file.name); };
+  reader.onerror = function(){ setStatus("No se pudo leer el archivo " + file.name + ".", "error"); };
+  reader.readAsText(file);
+}
+$("fileInput").addEventListener("change", function(e){ readFile(e.target.files[0]); e.target.value = ""; });
+var drop = $("dropZone");
+["dragenter","dragover"].forEach(function(ev){ drop.addEventListener(ev, function(e){
+  e.preventDefault(); drop.classList.add("over"); }); });
+["dragleave","drop"].forEach(function(ev){ drop.addEventListener(ev, function(e){
+  e.preventDefault(); drop.classList.remove("over"); }); });
+drop.addEventListener("drop", function(e){
+  var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+  if(f) readFile(f); else setStatus("Suelta un archivo .json de resultados.", "error");
+});
+drop.addEventListener("click", function(){ $("fileInput").click(); });
+drop.addEventListener("keydown", function(e){
+  if(e.key === "Enter" || e.key === " "){ e.preventDefault(); $("fileInput").click(); } });
+["caseSearch","caseVersion","caseCategory"].forEach(function(id){
+  $(id).addEventListener("input", renderCases);
+  $(id).addEventListener("change", renderCases);
+});
+$("copyBtn").addEventListener("click", function(){
+  if(!current){ setStatus("Nada que copiar todavía.", "error"); return; }
+  var a = current.versions["2.0"], b = current.versions["2.1"];
+  var lines = [
+    (current.demo ? "[DATOS DEMO] " : "") + "Benchmark Inés 2.0 vs 2.1",
+    $("verdictText").textContent,
+    "Éxito: 2.0=" + fmtPct(a.passRate) + " · 2.1=" + fmtPct(b.passRate),
+    "Fallas: 2.0=" + fmtInt(a.failed) + " · 2.1=" + fmtInt(b.failed),
+    "Costo total: 2.0=" + fmtUsd(a.totalCostUsd) + " · 2.1=" + fmtUsd(b.totalCostUsd),
+    "Latencia prom.: 2.0=" + fmtMs(a.avgLatencyMs) + " · 2.1=" + fmtMs(b.avgLatencyMs),
+    "Repeticiones: 2.0=" + fmtInt(a.repetitions) + " · 2.1=" + fmtInt(b.repetitions),
+    "Violaciones de seguridad: 2.0=" + fmtInt(a.safetyViolations) + " · 2.1=" + fmtInt(b.safetyViolations)
+  ];
+  var text = lines.join("\n");
+  function done(){ setStatus("Resumen copiado al portapapeles.", "ok"); }
+  if(navigator.clipboard && navigator.clipboard.writeText)
+    navigator.clipboard.writeText(text).then(done, function(){ fallback(); });
+  else fallback();
+  function fallback(){
+    var ta = document.createElement("textarea");
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try{ document.execCommand("copy"); done(); }
+    catch(e){ setStatus("No se pudo copiar automáticamente.", "error"); }
+    document.body.removeChild(ta);
+  }
+});
+$("themeBtn").addEventListener("click", function(){
+  var dark = document.documentElement.getAttribute("data-theme") !== "dark" &&
+    !(document.documentElement.getAttribute("data-theme") === "light");
+  /* Alterna explícito: si no hay tema forzado, respeta el del sistema al primer clic */
+  var isDarkNow = document.documentElement.getAttribute("data-theme") === "dark" ||
+    (!document.documentElement.getAttribute("data-theme") &&
+     window.matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.setAttribute("data-theme", isDarkNow ? "light" : "dark");
+  this.setAttribute("aria-pressed", String(!isDarkNow));
+  this.textContent = isDarkNow ? "Tema oscuro" : "Tema claro";
+});
+
+/* Arranque: demo claramente marcada hasta que haya resultados reales.
+   Si existe results.json junto a este archivo y se sirve por HTTP, se intenta cargar. */
+render(normalize(DEMO));
+if(/^https?:$/.test(location.protocol)){
+  fetch("results.json", { cache: "no-store" }).then(function(r){
+    if(!r.ok) throw new Error("sin results.json");
+    return r.text();
+  }).then(function(t){
+    var model = normalize(JSON.parse(t));
+    if(!model.demo){ $("jsonInput").value = t; render(model);
+      setStatus("Resultados reales cargados automáticamente desde results.json.", "ok"); }
+  }).catch(function(){ /* sin results.json: queda la demo marcada */ });
+}
+</script>
+</body>
+</html>

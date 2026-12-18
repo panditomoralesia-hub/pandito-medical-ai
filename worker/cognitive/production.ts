@@ -126,6 +126,8 @@ export interface CognitiveProductionResult {
   /** Motivo interno (shadow_only, cognitive_reply, ...), sin PII. */
   reason: string;
   decisionAction: string | null;
+  /** Violaciones del revisor que bloquearon el borrador, si hubo. */
+  reviewViolations?: string[];
 }
 
 const BOOKING_INTENTS = new Set([
@@ -385,11 +387,27 @@ function resolveRequestedDate(
   timeZone: string,
 ): string | null {
   const today = localDateOf(new Date(), timeZone);
-  const text = normalizeText(frame.entities.dateText ?? '');
-  if (text) {
-    const iso = text.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
+  const rawText = normalizeText(frame.entities.dateText ?? '');
+  if (rawText) {
+    const iso = rawText.match(/\b(\d{4})-(\d{2})-(\d{2})\b/);
     if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
-    if (/\bpasado manana\b/.test(text)) return addDaysIso(today, 2);
+    if (/\bpasado manana\b/.test(rawText)) return addDaysIso(today, 2);
+    if (/\b(?:la\s+)?manana\s+siguiente\b/.test(rawText)
+      || /\bdia\s+siguiente\b/.test(rawText)) {
+      return addDaysIso(today, 1);
+    }
+    if (/\besta manana\b/.test(rawText)) return today;
+    // «en/por/de la mañana» es franja del día, no el día siguiente:
+    // se retira esa frase antes de buscar un «mañana» suelto. Así,
+    // «viernes en la mañana» resuelve el viernes y «mañana en la
+    // mañana» conserva el primer «mañana» como día siguiente.
+    const text = rawText
+      .replace(
+        /\b(?:en|por|a|durante)\s+(?:la|las|una)\s+mananas?\b/g,
+        ' ',
+      )
+      .replace(/\bde\s+la\s+manana\b/g, ' ')
+      .replace(/\b(?:la|una|esa)\s+mananas?\b/g, ' ');
     if (/\bmanana\b/.test(text)) return addDaysIso(today, 1);
     if (/\bhoy\b/.test(text)) return today;
     const dayMonth = text.match(
@@ -440,13 +458,52 @@ function resolveRequestedDate(
 }
 
 /**
+ * Un turno solo es inequívoco para normalizar si trae una sola
+ * intención y ninguna señal de ambigüedad. Cualquier intención
+ * secundaria (precio, rechazo, posponer, humano, otro servicio…)
+ * puede cambiar el objeto del «sí»; ante eso se repregunta, no se
+ * sube el consentimiento. El umbral de confianza es el mismo que la
+ * máquina usa para pedir aclaración.
+ */
+function isUnambiguousSingleIntent(frame: SemanticFrame): boolean {
+  return frame.secondaryIntents.length === 0
+    && frame.ambiguity.level === 'none'
+    && frame.ambiguity.reasons.length === 0
+    && !frame.ambiguity.needsClarification
+    && frame.confidence >= 0.45;
+}
+
+const PENDING_CONFIRMATION_SCOPES: Record<string, string[]> = {
+  ask_final_confirmation: ['none', 'book', 'privacy'],
+  ask_cancel_confirmation: ['none', 'cancel'],
+  ask_reschedule_confirmation: ['none', 'reschedule', 'slot_choice'],
+};
+
+/** «Sí» puro a la pregunta pendiente: sin secundarios ni cambio. */
+function isPurePendingConfirmation(
+  frame: SemanticFrame,
+  pending: string,
+): boolean {
+  const scopes = PENDING_CONFIRMATION_SCOPES[pending];
+  return Boolean(scopes)
+    && isUnambiguousSingleIntent(frame)
+    && frame.polarity === 'affirmative'
+    && frame.speechAct === 'acceptance'
+    && !frame.changeOfMind
+    && scopes.includes(frame.consent.scope);
+}
+
+/**
  * Normalización determinista del marco según la pregunta pendiente.
- * Un «sí» afirmativo a la pregunta exacta que Inés acaba de hacer
- * (confirmación final/cancelar/reagendar) es consentimiento inequívoco
- * de ESE objeto; sin esto el intérprete puede etiquetarlo confirm/
- * privacy y la máquina no ejecutaría o lo metería al flujo de reserva.
- * Negación, posposición o polaridad mezclada nunca se normalizan: el
- * rechazo manda tal como lo interpretó el modelo.
+ * Un «sí» puro y afirmativo a la pregunta exacta que Inés acaba de
+ * hacer (confirmación final/cancelar/reagendar) es consentimiento
+ * inequívoco de ESE objeto; sin esto el intérprete puede etiquetarlo
+ * confirm/privacy y la máquina no ejecutaría o lo metería al flujo de
+ * reserva. Con ambigüedad, intenciones secundarias, cambio de
+ * opinión o un alcance de consentimiento distinto, nunca se sube:
+ * si el modelo ya lo marcó inequívoco, se baja a explícito para que
+ * la máquina repregunte en vez de ejecutar. Negación, posposición o
+ * polaridad mezclada tampoco se normalizan.
  */
 function normalizePendingConfirmation(
   frame: SemanticFrame,
@@ -454,9 +511,22 @@ function normalizePendingConfirmation(
 ): SemanticFrame {
   const pending = memory.pendingAction;
   if (!pending) return frame;
-  const affirmativeAcceptance =
-    frame.polarity === 'affirmative' && frame.speechAct === 'acceptance';
-  if (affirmativeAcceptance && frame.primaryIntent === 'confirm') {
+  const pureConfirmation = isPurePendingConfirmation(frame, pending);
+  // Confirmación pendiente + «sí» no puro: tampoco se respeta un
+  // inequívoco que ya trajera el modelo. Bajarlo a explícito hace
+  // que la máquina repregunte la confirmación exacta; el resto del
+  // marco (secundarios incluidos) queda intacto para que mande.
+  if (
+    PENDING_CONFIRMATION_SCOPES[pending]
+    && !pureConfirmation
+    && frame.consent.strength === 'unequivocal'
+  ) {
+    return {
+      ...frame,
+      consent: { ...frame.consent, strength: 'explicit' },
+    };
+  }
+  if (pureConfirmation && frame.primaryIntent === 'confirm') {
     if (pending === 'ask_final_confirmation') {
       return {
         ...frame,
@@ -494,6 +564,7 @@ function normalizePendingConfirmation(
   // reagendar, pero aún falta su confirmación inequívoca.
   if (
     pending === 'ask_cancel_target' &&
+    isUnambiguousSingleIntent(frame) &&
     frame.entities.appointmentCode &&
     frame.polarity !== 'negative'
   ) {
@@ -505,6 +576,7 @@ function normalizePendingConfirmation(
   }
   if (
     pending === 'ask_reschedule_target' &&
+    isUnambiguousSingleIntent(frame) &&
     frame.entities.appointmentCode &&
     frame.polarity !== 'negative'
   ) {
@@ -517,6 +589,7 @@ function normalizePendingConfirmation(
   // Eligió horario tras pedirle el nuevo horario: aún falta confirmar.
   if (
     pending === 'ask_reschedule_slot' &&
+    isUnambiguousSingleIntent(frame) &&
     frame.primaryIntent === 'choose_slot' &&
     frame.polarity === 'affirmative'
   ) {
@@ -527,6 +600,55 @@ function normalizePendingConfirmation(
     };
   }
   return frame;
+}
+
+/**
+ * Respuesta segura cuando el revisor dejó violaciones tras las
+ * reparaciones del orquestador: el borrador violado nunca se envía.
+ * Solo devuelve texto determinista cuando el hecho ya quedó
+ * confirmado en servidor (mutación/cola/transferencia exitosa) o
+ * cuando cerrar sin insistir es lo seguro (rechazo, pausa,
+ * emergencia, cita que sigue igual). En cualquier otro caso devuelve
+ * null y el llamador decide entre cola humana o fallback legacy,
+ * según si ya se intentó una mutación.
+ */
+function safeReplyForReviewViolations(
+  action: string | undefined,
+  outcome: ExecutionOutcome | null,
+): string | null {
+  if (outcome?.ok) {
+    if (outcome.kind === 'book') {
+      return `Listo 😊 Su cita quedó registrada.${outcome.appointmentCode ? `\n🎟️ Folio: ${outcome.appointmentCode}` : ''}`;
+    }
+    if (outcome.kind === 'cancel') {
+      return 'Listo 😊 Su cita quedó cancelada.';
+    }
+    if (outcome.kind === 'reschedule') {
+      return 'Listo 😊 Su cita quedó reagendada.';
+    }
+    if (outcome.kind === 'transfer_human') {
+      return 'Claro 🙏 Le paso con una persona del equipo; en cuanto puedan le continúan por aquí.';
+    }
+    if (outcome.kind === 'queue_human') {
+      return 'Gracias por avisarme 🙏 Ya lo dejé con el equipo para que lo revisen y le contesten por aquí.';
+    }
+  }
+  if (action === 'emergency_911') {
+    return 'Por favor llame ahora al 911 🚨 Si puede, pida a alguien cercano que la acompañe.';
+  }
+  if (action === 'close_rejected') {
+    return 'Entendido, disculpe la confusión 🙏 No le aparto nada.';
+  }
+  if (action === 'close_deferred') {
+    return 'Claro 😊 Lo dejamos en pausa y usted me avisa cuando quiera retomarlo.';
+  }
+  if (action === 'close_politely') {
+    return 'Con gusto 😊 Gracias por escribir.';
+  }
+  if (action === 'keep_appointment') {
+    return 'Perfecto 😊 Su cita sigue igual, no cancelo nada.';
+  }
+  return null;
 }
 
 export async function runCognitiveProduction(
@@ -555,7 +677,10 @@ export async function runCognitiveProduction(
   // Estado capturado por los puertos en este turno (solo servidor).
   let capturedFrame: SemanticFrame | null = null;
   let capturedCollected: BookingCollectedState | null = null;
-  let savedMemory: CognitiveMemory | null = null;
+  const saved: { memory: CognitiveMemory | null; snapshot: unknown } = {
+    memory: null,
+    snapshot: null,
+  };
   /** Hechos tal como entraron este turno, antes de invalidaciones. */
   let previousFacts: CognitiveFacts | null = null;
   /** loadFacts adoptó el horario del intake (memoria sin horario). */
@@ -607,7 +732,8 @@ export async function runCognitiveProduction(
         snapshot: unknown,
         turn: { intent: string; action: string; outcome: string },
       ) => {
-        savedMemory = memory;
+        saved.memory = memory;
+        saved.snapshot = snapshot;
         await baseStore.save(tenantId, conversationId, memory, snapshot, turn);
       },
     };
@@ -834,12 +960,17 @@ export async function runCognitiveProduction(
       // no se re-liga: el orquestador decide y, si el servicio no
       // cambió, su confirmación final la vuelve a ligar.
       if (facts.slotStartAt && !change.serviceChangePending) {
+        // Solo el «sí» puro ya normalizado a inequívoco liga la
+        // privacidad; uno ambiguo/con secundarios queda sin ligar
+        // aunque sea afirmativo, igual que en la máquina.
         const pendingFinal =
           memory.pendingAction === 'ask_final_confirmation' &&
           memorySlotStartAt === facts.slotStartAt &&
           capturedFrame?.primaryIntent === 'confirm' &&
           capturedFrame.polarity === 'affirmative' &&
-          capturedFrame.speechAct === 'acceptance';
+          capturedFrame.speechAct === 'acceptance' &&
+          capturedFrame.consent.strength === 'unequivocal' &&
+          ['book', 'privacy'].includes(capturedFrame.consent.scope);
         const intakePrivacyForThisSlot =
           Boolean(collected?.privacyConfirmed)
           && durableSlotStartAt === facts.slotStartAt;
@@ -1175,11 +1306,100 @@ export async function runCognitiveProduction(
         env,
         ctx,
         result.decision?.action,
-        savedMemory,
+        saved.memory,
         result.outcome,
         previousFacts,
         intakeSlotAdopted,
       ).catch(() => undefined);
+      // Revisor: si tras las reparaciones quedan violaciones, el
+      // borrador no se envía ni se ignora el veredicto. Hecho ya
+      // ejecutado o cierre seguro = texto determinista; si no, cola
+      // humana real; solo sin mutación intentada y sin cola se cae
+      // a legacy (null), que atiende el turno con sus guardas.
+      if (result.reviewViolations.length > 0) {
+        console.error(
+          '[cognitive] respuesta bloqueada por revisor:',
+          result.reviewViolations.join(','),
+        );
+        const action = result.decision?.action;
+        const safeReply = safeReplyForReviewViolations(
+          action,
+          result.outcome,
+        );
+        if (safeReply) {
+          return {
+            handled: true,
+            reply: safeReply,
+            toolsUsed,
+            transferredToHuman,
+            needsHumanQueue,
+            reason: 'review_violations_safe_fallback',
+            decisionAction: action ?? null,
+            reviewViolations: result.reviewViolations,
+          };
+        }
+        const queued = deps.queueHuman
+          ? await deps.queueHuman().catch(() => false)
+          : false;
+        if (queued) {
+          needsHumanQueue = true;
+          // La memoria guardada por el orquestador aún describe la
+          // acción bloqueada; se asienta que ahora manda una persona
+          // para que el siguiente turno no reanude el flujo solo.
+          const memoryToUpdate = saved.memory;
+          if (memoryToUpdate && memoryToUpdate.state !== 'human_queue') {
+            await store.save(
+              ctx.tenantId,
+              ctx.conversationId,
+              {
+                ...memoryToUpdate,
+                state: 'human_queue',
+                pendingAction: 'queue_human',
+                updatedAt: new Date().toISOString(),
+              },
+              saved.snapshot,
+              {
+                intent: result.frame.primaryIntent,
+                action: 'queue_human',
+                outcome: 'review_violations_human_fallback',
+              },
+            ).catch(() => undefined);
+          }
+          return {
+            handled: true,
+            reply: action === 'acknowledge_arrival'
+              ? 'Gracias por avisar 😊 Ya le aviso al equipo que llegó; por favor espere un momento en recepción.'
+              : 'Disculpe 🙏 Prefiero no darle una respuesta que no sea segura, así que lo dejo con el equipo para que lo revisen y le contesten por aquí.',
+            toolsUsed,
+            transferredToHuman,
+            needsHumanQueue,
+            reason: 'review_violations_human_fallback',
+            decisionAction: action ?? null,
+            reviewViolations: result.reviewViolations,
+          };
+        }
+        const mutationAttempted = Boolean(result.outcome)
+          && ['book', 'cancel', 'reschedule', 'transfer_human', 'queue_human']
+            .includes(result.outcome?.kind ?? '');
+        if (mutationAttempted) {
+          // Ya se intentó mutar/derivar: legacy podría duplicarlo.
+          // Se responde honesto sin prometer cola que no se registró.
+          needsHumanQueue = true;
+          return {
+            handled: true,
+            reply: action === 'acknowledge_arrival'
+              ? 'Gracias por avisar 🙏 No pude registrarlo en cola ahorita; por favor acérquese a recepción para que le atiendan.'
+              : 'Disculpe 🙏 No pude completarlo ni registrarlo con el equipo ahorita. ¿Me deja su mensaje por aquí y vuelve a escribir en un momento?',
+            toolsUsed,
+            transferredToHuman,
+            needsHumanQueue,
+            reason: 'review_violations_safe_fallback',
+            decisionAction: action ?? null,
+            reviewViolations: result.reviewViolations,
+          };
+        }
+        return null;
+      }
       let reply = result.reply;
       // Honestidad de derivación: el redactor promete persona/cola sin
       // ver el outcome; si D1 no lo registró, no se promete.
@@ -1217,18 +1437,24 @@ export async function runCognitiveProduction(
         needsHumanQueue,
         reason: result.reason,
         decisionAction: result.decision?.action ?? null,
+        reviewViolations: result.reviewViolations,
       };
     }
 
     // Shadow: ya interpretó/decidió/guardó memoria; responde legacy.
+    // Sin efectos de cola/ejecución, pero las violaciones quedan en
+    // el motivo/resultado para que no pasen desapercibidas.
     return {
       handled: false,
       reply: null,
       toolsUsed: [],
       transferredToHuman: false,
       needsHumanQueue: false,
-      reason: result.reason,
+      reason: result.reviewViolations.length > 0
+        ? 'shadow_only_review_violations'
+        : result.reason,
       decisionAction: result.decision?.action ?? null,
+      reviewViolations: result.reviewViolations,
     };
   } catch (err) {
     console.error(

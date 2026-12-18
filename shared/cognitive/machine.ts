@@ -9,8 +9,8 @@
  */
 import { assign, createActor, setup } from 'xstate';
 import type {
-  CognitiveAction, CognitiveDecision, CognitiveFacts, CognitiveMemory,
-  CognitiveStateName, SemanticFrame,
+  CognitiveAction, CognitiveDecision, CognitiveFacts, CognitiveIntent,
+  CognitiveMemory, CognitiveStateName, SemanticFrame,
 } from './schema';
 import { CognitiveDecisionSchema } from './schema';
 
@@ -98,12 +98,198 @@ function decision(
   });
 }
 
+type Tone = CognitiveDecision['replyPlan']['tone'];
+
+/** Secundarios que jamás se ignoran: mandan igual que si fueran primarios. */
+function secondaryHas(frame: SemanticFrame, ...intents: CognitiveIntent[]): boolean {
+  return intents.some((i) => frame.secondaryIntents.includes(i));
+}
+
+function anyIntent(frame: SemanticFrame, ...intents: CognitiveIntent[]): boolean {
+  return intents.includes(frame.primaryIntent) || secondaryHas(frame, ...intents);
+}
+
+/**
+ * Secundario que contradice la instrucción primaria (p. ej. confirmar
+ * reserva y a la vez cancelar / «déjela así»). Con contradicción el
+ * consentimiento no muta: se aclara cuál de las dos cosas quiere.
+ * «confirm» secundario no contradice: es el «sí» de la primaria.
+ */
+const CONTRADICTORY_SECONDARY: Partial<Record<CognitiveIntent, CognitiveIntent[]>> = {
+  book: ['cancel', 'reschedule', 'keep_appointment'],
+  provide_data: ['cancel', 'reschedule', 'keep_appointment'],
+  choose_slot: ['cancel', 'reschedule', 'keep_appointment'],
+  confirm: ['cancel', 'reschedule', 'keep_appointment'],
+  cancel: ['book', 'choose_slot', 'reschedule', 'keep_appointment'],
+  reschedule: ['book', 'cancel', 'keep_appointment'],
+  keep_appointment: ['cancel', 'reschedule'],
+};
+
+function contradictorySecondary(frame: SemanticFrame): CognitiveIntent | null {
+  const opposing = CONTRADICTORY_SECONDARY[frame.primaryIntent] ?? [];
+  return frame.secondaryIntents.find((i) => opposing.includes(i)) ?? null;
+}
+
+/**
+ * Tono empático que debe viajar en la decisión aunque la acción sea de
+ * agenda (pedir dato, ofrecer horarios, incluso ejecutar lo autorizado):
+ * frustración -> disculpa; ansiedad/confusión -> tranquilizar. La
+ * confusión repetida también sube a disculpa. Señales leves no fuerzan.
+ */
+function empatheticTone(
+  memory: CognitiveMemory,
+  frame: SemanticFrame,
+): { tone: Tone; reason: string; prefix: string } | null {
+  const { label, intensity, repeatedFrustration } = frame.emotion;
+  const frustrated = repeatedFrustration
+    || label === 'angry'
+    || (label === 'frustrated' && intensity >= (memory.frustrationCount >= 1 ? 0.15 : 0.3));
+  if (frustrated) {
+    return {
+      tone: 'apologetic',
+      reason: 'empathetic_tone_frustration',
+      prefix: 'Disculparse breve y reconocer la molestia sin culparla; luego: ',
+    };
+  }
+  if (memory.confusionCount >= 2
+    && (label === 'confused' || frame.primaryIntent === 'confusion'
+      || secondaryHas(frame, 'confusion'))) {
+    return {
+      tone: 'apologetic',
+      reason: 'empathetic_tone_repeated_confusion',
+      prefix: 'Disculparse porque no ha quedado claro y explicarlo más simple; luego: ',
+    };
+  }
+  if (label === 'anxious' && intensity >= 0.35) {
+    return {
+      tone: 'reassuring',
+      reason: 'empathetic_tone_anxiety',
+      prefix: 'Reconocer su nerviosismo y tranquilizarla sin prometer resultados; luego: ',
+    };
+  }
+  if (label === 'confused' || frame.primaryIntent === 'confusion'
+    || secondaryHas(frame, 'confusion')) {
+    return {
+      tone: 'reassuring',
+      reason: 'empathetic_tone_confusion',
+      prefix: 'Reconocer que no quedó claro y decirlo simple, con un ejemplo; luego: ',
+    };
+  }
+  if (label === 'sad' && intensity >= 0.5) {
+    return {
+      tone: 'reassuring',
+      reason: 'empathetic_tone_sadness',
+      prefix: 'Responder con empatía y sin prisa; luego: ',
+    };
+  }
+  return null;
+}
+
+/**
+ * Aplica el tono empático sobre la decisión ya guardada: nunca cambia
+ * acción, estado ni autorización; solo tono, objetivo y motivo. La
+ * emergencia conserva firm_safe (911 primero, sin rodeos) y un tono ya
+ * apologetic no se reescribe.
+ */
+function withEmpatheticTone(
+  base: CognitiveDecision,
+  memory: CognitiveMemory,
+  frame: SemanticFrame,
+): CognitiveDecision {
+  if (base.action === 'emergency_911' || base.replyPlan.tone === 'firm_safe') {
+    return base;
+  }
+  const empathy = empatheticTone(memory, frame);
+  if (!empathy) return base;
+  const current = base.replyPlan.tone;
+  const upgrades = current === 'warm' || current === 'brief'
+    || (current === 'reassuring' && empathy.tone === 'apologetic');
+  if (!upgrades) return base;
+  return CognitiveDecisionSchema.parse({
+    ...base,
+    replyPlan: {
+      ...base.replyPlan,
+      tone: empathy.tone,
+      goal: `${empathy.prefix}${base.replyPlan.goal}`.slice(0, 240),
+    },
+    reasonCodes: [...base.reasonCodes, empathy.reason].slice(0, 12),
+  });
+}
+
+/**
+ * Confusión según lo que estaba pendiente: reexplicar ESE paso (el dato,
+ * el horario, la confirmación), conservando el estado del flujo, en vez
+ * de un genérico que pierde el contexto. Con persona o tras un cierre,
+ * no re-transferir ni insistir.
+ */
+function confusionContext(memory: CognitiveMemory): {
+  state: CognitiveStateName; goal: string; mustNotInsist: boolean;
+} {
+  switch (memory.pendingAction) {
+    case 'ask_service':
+      return { state: 'collecting', mustNotInsist: false,
+        goal: 'Explicar simple qué servicios hay y preguntar cuál busca, sin precios inventados' };
+    case 'ask_date': case 'offer_slots': case 'ask_reschedule_slot':
+      return { state: 'choosing_slot', mustNotInsist: false,
+        goal: 'Explicar simple los horarios ofrecidos y cómo elegir uno, con un ejemplo' };
+    case 'ask_name':
+      return { state: 'collecting', mustNotInsist: false,
+        goal: 'Explicar simple que se pide su nombre completo para la cita y volver a pedir solo eso' };
+    case 'ask_phone':
+      return { state: 'collecting', mustNotInsist: false,
+        goal: 'Explicar simple que se pide su teléfono móvil/WhatsApp para avisarle de la cita y volver a pedir solo eso' };
+    case 'ask_email':
+      return { state: 'collecting', mustNotInsist: false,
+        goal: 'Explicar simple que el correo propio y válido es obligatorio para confirmarle la cita y volver a pedir solo eso' };
+    case 'ask_coverage':
+      return { state: 'collecting', mustNotInsist: false,
+        goal: 'Explicar simple la cobertura: si paga por su cuenta es particular y si viene de institución o seguro es RED MÉDICA' };
+    case 'ask_visit_type':
+      return { state: 'collecting', mustNotInsist: false,
+        goal: 'Explicar simple si es su primera vez en el consultorio o ya es paciente recurrente' };
+    case 'ask_final_confirmation':
+      return { state: 'awaiting_confirmation', mustNotInsist: false,
+        goal: 'Explicar simple que aún no está agendada: solo se registra si confirma servicio, fecha, hora y aviso de privacidad' };
+    case 'ask_cancel_target':
+      return { state: 'collecting', mustNotInsist: false,
+        goal: 'Explicar simple qué cita quiere cancelar: pedir fecha/hora o folio, aún no se cancela nada' };
+    case 'ask_cancel_confirmation':
+      return { state: 'awaiting_confirmation', mustNotInsist: false,
+        goal: 'Explicar simple qué cita se cancelaría y que aún no se ha cancelado: solo con su sí se cancela' };
+    case 'ask_reschedule_target':
+      return { state: 'collecting', mustNotInsist: false,
+        goal: 'Explicar simple qué cita quiere mover: pedir fecha/hora o folio, aún no se mueve nada' };
+    case 'ask_reschedule_confirmation':
+      return { state: 'awaiting_confirmation', mustNotInsist: false,
+        goal: 'Explicar simple el nuevo horario y que aún no se ha movido: solo con su sí se reagenda' };
+    case 'transfer_human': case 'queue_human':
+    case 'acknowledge_arrival': case 'emergency_911':
+      return { state: 'human_queue', mustNotInsist: true,
+        goal: 'Tranquilizar: ya está con el equipo y una persona le ayuda; no re-transferir ni pedir datos' };
+    case 'close_rejected':
+      return { state: 'rejected', mustNotInsist: true,
+        goal: 'Explicar simple que no se apartó nada y cerrar sin insistir en agendar' };
+    case 'close_deferred':
+      return { state: 'deferred', mustNotInsist: true,
+        goal: 'Explicar simple que queda en pausa y ella avisa cuando quiera; no apartar ni insistir' };
+    case 'close_politely':
+      return { state: 'closed', mustNotInsist: true,
+        goal: 'Cerrar amable explicando simple, sin insistir en agendar' };
+    case 'answer_from_catalog': case 'answer_admin':
+      return { state: 'informing', mustNotInsist: false,
+        goal: 'Explicar lo mismo de otra manera, más simple y con un ejemplo, sin empujar agenda' };
+    default:
+      return { state: 'confused', mustNotInsist: false,
+        goal: 'Explicar lo mismo de otra manera, más simple y con un ejemplo' };
+  }
+}
+
 /**
  * Núcleo de decisión puro. XState lo envuelve para persistir estado y
  * rechazar transiciones imposibles; las guardas viven aquí y en la
  * máquina, no en el prompt del modelo.
  */
-export function decideFromFrame(
+function decideCore(
   memory: CognitiveMemory,
   frame: SemanticFrame,
   facts: CognitiveFacts,
@@ -114,67 +300,130 @@ export function decideFromFrame(
     || (frame.emotion.label === 'frustrated' && frame.emotion.intensity >= 0.85)
     || frame.emotion.label === 'angry';
 
-  if (intent === 'emergency') {
+  // Emergencia manda venga como primaria o secundaria: un «quiero
+  // agendar» con emergencia secundaria jamás sigue a la agenda.
+  if (anyIntent(frame, 'emergency')) {
     return decision(memory, 'human_queue', 'emergency_911',
-      'Indicar 911 de inmediato, sin diagnosticar', ['emergency_first'],
+      'Indicar 911 de inmediato, sin diagnosticar',
+      intent === 'emergency'
+        ? ['emergency_first']
+        : ['emergency_first', 'secondary_emergency'],
       { tone: 'firm_safe' });
   }
   // «Gracias»/despedida cuando ya está con una persona: cerrar amable
   // SIN re-transferir ni re-ejecutar la cola humana. El estado se queda
   // en human_queue (la persona sigue dueña); la frustración acumulada
-  // no convierte un agradecimiento en otra transferencia.
+  // no convierte un agradecimiento en otra transferencia. Pero un
+  // secundario clínico/de persona en ese mismo turno no se ignora:
+  // cae a las ramas de abajo en vez de cerrar.
   const alreadyWithHuman = memory.state === 'human_queue'
     || ['transfer_human', 'queue_human', 'acknowledge_arrival', 'emergency_911']
       .includes(memory.pendingAction ?? '');
-  if ((intent === 'thanks' || intent === 'goodbye') && alreadyWithHuman) {
+  const safetySecondary = secondaryHas(
+    frame, 'clinical', 'results', 'human_request', 'complaint',
+  );
+  if ((intent === 'thanks' || intent === 'goodbye')
+    && alreadyWithHuman && !safetySecondary) {
     return decision(memory, 'human_queue', 'close_politely',
       'Agradecer y cerrar; el equipo ya lo tiene, no re-transferir',
       ['thanks_after_human_no_retransfer'], { mustNotInsist: true });
   }
-  if (intent === 'clinical' || intent === 'results') {
+  if (anyIntent(frame, 'clinical', 'results')) {
+    const secondaryOnly = intent !== 'clinical' && intent !== 'results';
     return decision(memory, 'human_queue', 'queue_human',
       'Acusar y pasar a persona sin interpretar resultados ni síntomas',
-      ['clinical_to_human'], { executionKind: 'queue_human', authorized: true });
-  }
-  if (intent === 'human_request' || intent === 'complaint' || frustrated) {
-    return decision(memory, 'human_queue', 'transfer_human',
-      'Disculparse y pasar con una persona; no seguir vendiendo ni agendando',
-      [frustrated ? 'repeated_frustration' : 'human_requested'],
-      { executionKind: 'transfer_human', authorized: true, tone: 'apologetic', mustNotInsist: true });
-  }
-  if (intent === 'arrival') {
-    return decision(memory, 'human_queue', 'acknowledge_arrival',
-      'Avisar al equipo que ya llegó; no pedir datos', ['clinic_arrival'],
+      secondaryOnly
+        ? ['clinical_to_human', 'secondary_clinical_or_results']
+        : ['clinical_to_human'],
       { executionKind: 'queue_human', authorized: true });
   }
-  // Rechazo y posposición mandan sobre cualquier flujo abierto. Un "sí"
-  // mezclado con negación jamás se lee como autorización.
-  if (intent === 'reject' || frame.speechAct === 'refusal'
+  if (anyIntent(frame, 'human_request', 'complaint') || frustrated) {
+    const secondaryOnly = intent !== 'human_request' && intent !== 'complaint'
+      && secondaryHas(frame, 'human_request', 'complaint');
+    return decision(memory, 'human_queue', 'transfer_human',
+      'Disculparse y pasar con una persona; no seguir vendiendo ni agendando',
+      [
+        frustrated ? 'repeated_frustration' : 'human_requested',
+        ...(secondaryOnly ? ['secondary_human_request'] : []),
+      ],
+      { executionKind: 'transfer_human', authorized: true, tone: 'apologetic', mustNotInsist: true });
+  }
+  if (anyIntent(frame, 'arrival')) {
+    return decision(memory, 'human_queue', 'acknowledge_arrival',
+      'Avisar al equipo que ya llegó; no pedir datos',
+      intent === 'arrival' ? ['clinic_arrival'] : ['clinic_arrival', 'secondary_arrival'],
+      { executionKind: 'queue_human', authorized: true });
+  }
+  // Rechazo y posposición mandan sobre cualquier flujo abierto, también
+  // como secundarios: un «sí, confírmela… mejor no» jamás se lee como
+  // autorización.
+  if (anyIntent(frame, 'reject') || frame.speechAct === 'refusal'
     || (frame.polarity === 'negative' && frame.consent.scope !== 'none')) {
     return decision(memory, 'rejected', 'close_rejected',
       'Aceptar el no, disculparse si hubo confusión y cerrar sin insistir',
-      ['rejection_respected'], { tone: 'apologetic', mustNotInsist: true });
+      secondaryHas(frame, 'reject')
+        ? ['rejection_respected', 'secondary_rejection']
+        : ['rejection_respected'],
+      { tone: 'apologetic', mustNotInsist: true });
   }
-  if (intent === 'defer' || frame.speechAct === 'postponement') {
+  if (anyIntent(frame, 'defer') || frame.speechAct === 'postponement') {
     return decision(memory, 'deferred', 'close_deferred',
       'Cerrar amable y dejar que ella avise; no apartar ni pedir datos',
-      ['deferral_respected'], { mustNotInsist: true });
+      secondaryHas(frame, 'defer')
+        ? ['deferral_respected', 'secondary_deferral']
+        : ['deferral_respected'],
+      { mustNotInsist: true });
   }
+  // Confusión: reexplicar el paso pendiente, no un genérico. La
+  // confusión secundaria solo detiene el flujo cuando hay un
+  // consentimiento que mutaría (confirmar/cancelar/reagendar); con
+  // agenda clara avanza reconociéndola en el tono (withEmpatheticTone).
+  const mutationAdjacent = ['confirm', 'cancel', 'reschedule'].includes(intent);
   if (intent === 'confusion' || frame.emotion.label === 'confused'
-    || frame.ambiguity.needsClarification) {
-    return decision(memory, 'confused', 'explain_differently',
-      'Explicar lo mismo de otra manera, más simple y con un ejemplo',
-      ['confusion_reexplain'], { tone: 'reassuring' });
+    || frame.ambiguity.needsClarification
+    || (mutationAdjacent && secondaryHas(frame, 'confusion'))) {
+    const ctx = confusionContext(memory);
+    return decision(memory, ctx.state, 'explain_differently', ctx.goal,
+      [
+        'confusion_reexplain',
+        `confusion_context_${memory.pendingAction ?? 'none'}`,
+        ...(secondaryHas(frame, 'confusion') && intent !== 'confusion'
+          ? ['secondary_confusion_blocks_consent'] : []),
+      ],
+      { tone: 'reassuring', mustNotInsist: ctx.mustNotInsist });
   }
+  // Ambigüedad alta / confianza baja: aclarar antes de cualquier
+  // mutación, aunque el consentimiento venga «inequívoco».
   if (frame.confidence < 0.45 || frame.ambiguity.level === 'high') {
     return decision(memory, 'confused', 'clarify',
-      'Preguntar una sola cosa para desambiguar, sin asumir', ['low_confidence']);
+      'Preguntar una sola cosa para desambiguar, sin asumir ni ejecutar nada',
+      frame.ambiguity.level === 'high'
+        ? ['high_ambiguity_no_mutation']
+        : ['low_confidence']);
   }
+  // Secundario contradictorio con la primaria: aclarar cuál de las dos
+  // cosas quiere; el consentimiento no muta con la contradicción viva.
+  const contradictory = contradictorySecondary(frame);
+  if (contradictory) {
+    return decision(memory, 'confused', 'clarify',
+      'Reconocer que mencionó dos cosas distintas y preguntar cuál quiere, sin ejecutar nada',
+      ['contradictory_secondary_intent', `contradicts_${contradictory}`],
+      { tone: 'reassuring' });
+  }
+
+  // Defensa en profundidad en el punto de mutación: aunque las ramas de
+  // arriba ya aclaran, un consentimiento con ambigüedad alta, confianza
+  // baja o confusión secundaria jamás cuenta como inequívoco.
+  const consentUnambiguous = (frame.ambiguity.level as string) !== 'high'
+    && !frame.ambiguity.needsClarification
+    && frame.confidence >= 0.45
+    && !secondaryHas(frame, 'confusion', 'reject', 'defer');
 
   if (intent === 'cancel') {
     const unequivocal = frame.consent.scope === 'cancel'
       && frame.consent.strength === 'unequivocal'
-      && frame.polarity === 'affirmative';
+      && frame.polarity === 'affirmative'
+      && consentUnambiguous;
     if (!facts.appointmentCode && !frame.entities.appointmentCode) {
       return decision(memory, 'collecting', 'ask_cancel_target',
         'Pedir fecha/hora o folio de la cita a cancelar', ['cancel_target_missing']);
@@ -191,7 +440,8 @@ export function decideFromFrame(
   if (intent === 'reschedule') {
     const unequivocal = frame.consent.scope === 'reschedule'
       && frame.consent.strength === 'unequivocal'
-      && frame.polarity === 'affirmative';
+      && frame.polarity === 'affirmative'
+      && consentUnambiguous;
     if (!facts.appointmentCode && !frame.entities.appointmentCode) {
       return decision(memory, 'collecting', 'ask_reschedule_target',
         'Pedir qué cita quiere mover', ['reschedule_target_missing']);
@@ -249,7 +499,8 @@ export function decideFromFrame(
     const privacyOk = facts.privacyConfirmedForSlot === facts.slotStartAt;
     const unequivocal = frame.consent.scope === 'book'
       && frame.consent.strength === 'unequivocal'
-      && frame.polarity === 'affirmative';
+      && frame.polarity === 'affirmative'
+      && consentUnambiguous;
     if (!privacyOk || !unequivocal) {
       return decision(memory, 'awaiting_confirmation', 'ask_final_confirmation',
         'Una sola confirmación: servicio, fecha, hora y aviso de privacidad',
@@ -281,6 +532,19 @@ export function decideFromFrame(
   }
   return decision(memory, 'confused', 'clarify',
     'Aclarar con una pregunta breve', ['other_intent']);
+}
+
+/**
+ * Decisión pública: núcleo guardado + tono empático. La frustración,
+ * ansiedad o confusión de la paciente se reconoce en el tono aunque la
+ * acción resultante sea de agenda; las guardas de mutación no cambian.
+ */
+export function decideFromFrame(
+  memory: CognitiveMemory,
+  frame: SemanticFrame,
+  facts: CognitiveFacts,
+): CognitiveDecision {
+  return withEmpatheticTone(decideCore(memory, frame, facts), memory, frame);
 }
 
 const STATES: CognitiveStateName[] = [

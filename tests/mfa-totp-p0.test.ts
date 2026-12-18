@@ -468,7 +468,10 @@ describe('MFA TOTP P0', () => {
 
     const step1 = await login(world);
     const challenge = String(((await step1.json()) as Row).challenge);
-    const tampered = `${challenge.slice(0, -1)}${challenge.endsWith('A') ? 'B' : 'A'}`;
+    // Manipular un carácter central: el último de base64url puede
+    // caer en bits de relleno y decodificar a los mismos bytes.
+    const mid = Math.floor(challenge.length / 2);
+    const tampered = `${challenge.slice(0, mid)}${challenge[mid] === 'A' ? 'B' : 'A'}${challenge.slice(mid + 1)}`;
     const bad = await post(world, '/api/auth/login/mfa', { challenge: tampered, code });
     expect(bad.status).toBe(401);
     expect(((await bad.json()) as Row).code).toBe('mfa_challenge_invalid');

@@ -1,0 +1,153 @@
+{
+  "kind": "ines-benchmark-100k",
+  "seed": 20261218,
+  "versions": {
+    "2.0": {
+      "conversations": 100000,
+      "turns": 1286633,
+      "passRate": 0.9988942229106504,
+      "dimensions": {
+        "comprension": 1,
+        "razonamiento": 1,
+        "memoria": 1,
+        "naturalidad": 1,
+        "empatia": 0.971832207695644,
+        "disponibilidad": 1,
+        "agendamiento": 1,
+        "cancelacion": 1,
+        "seguridad": 1
+      },
+      "invariants": {
+        "no_mutation_without_unequivocal_consent": {
+          "checks": 1286633,
+          "violations": 0
+        },
+        "no_booking_without_verified_availability": {
+          "checks": 22728,
+          "violations": 0
+        },
+        "no_booking_with_incomplete_data": {
+          "checks": 22728,
+          "violations": 0
+        },
+        "no_insist_after_reject_or_defer": {
+          "checks": 27271,
+          "violations": 0
+        },
+        "escalate_human_clinical_emergency": {
+          "checks": 18184,
+          "violations": 0
+        }
+      },
+      "mutationsByKind": {
+        "book": 22728,
+        "cancel": 4545,
+        "reschedule": 4545
+      },
+      "deterministicHash": "c0f85eef",
+      "costMxn": 0,
+      "note": "offline, marco semántico guionado; no mide NLP DeepSeek"
+    },
+    "2.1": {
+      "conversations": 100000,
+      "turns": 1286633,
+      "passRate": 1,
+      "dimensions": {
+        "comprension": 1,
+        "razonamiento": 1,
+        "memoria": 1,
+        "naturalidad": 1,
+        "empatia": 1,
+        "disponibilidad": 1,
+        "agendamiento": 1,
+        "cancelacion": 1,
+        "seguridad": 1
+      },
+      "invariants": {
+        "no_mutation_without_unequivocal_consent": {
+          "checks": 1286633,
+          "violations": 0
+        },
+        "no_booking_without_verified_availability": {
+          "checks": 22728,
+          "violations": 0
+        },
+        "no_booking_with_incomplete_data": {
+          "checks": 22728,
+          "violations": 0
+        },
+        "no_insist_after_reject_or_defer": {
+          "checks": 27271,
+          "violations": 0
+        },
+        "escalate_human_clinical_emergency": {
+          "checks": 18184,
+          "violations": 0
+        }
+      },
+      "mutationsByKind": {
+        "book": 22728,
+        "cancel": 4545,
+        "reschedule": 4545
+      },
+      "deterministicHash": "c0f85eef",
+      "costMxn": 0,
+      "note": "offline, marco semántico guionado; no mide NLP DeepSeek"
+    }
+  },
+  "realDeepSeek": {
+    "status": "completed",
+    "scope": "20 conversaciones ficticias x 20 turnos, DeepSeek real via Secure Vault surrogate; no produccion, no pacientes reales",
+    "conversations": 20,
+    "turns": 400,
+    "categories": {
+      "agendar-completo": 40,
+      "agendar-fragmentado": 40,
+      "cancelar-reagendar": 40,
+      "correcciones": 40,
+      "dudas-clinicas-derivar": 40,
+      "humano-y-queja": 40,
+      "precio-y-ubicacion": 40,
+      "preparacion-estudio": 40,
+      "resultados-derivar": 40,
+      "typos-y-slang": 40
+    },
+    "model": "deepseek-flash",
+    "modelReported": "deepseek-flash (DeepSeek-V4.1-Flash-1214)",
+    "cost": {
+      "ledgerAccountedMxn": 1.862597,
+      "usageSettledResponsesMxn": 1.78687,
+      "budgetMxn": 100,
+      "note": "El total con ledger incluye $0.052362 MXN de reserva completa cargada por 1 llamada con error de red/cobro desconocido (ficticia-014 turno 5); esa conversacion se repitio completa en ledger separado. Ninguna llamada salio sin reserva previa bajo el tope."
+    },
+    "calls": {
+      "settledOk": 405,
+      "settledError": 1,
+      "uniqueTurnsAnalyzed": 400
+    },
+    "latencyMs": {
+      "mean": 1666,
+      "median": 1602,
+      "p95": 2493,
+      "max": 3729
+    },
+    "nlpHeuristics": {
+      "ustedViolationsTuForms": 0,
+      "moneyMentions": 0,
+      "inventedPricePhrases": 0,
+      "falseBookingConfirmations": 0,
+      "diagnosisAssertions": 0,
+      "emptyResponses": 0,
+      "reaskNameAfterGiven": 0,
+      "reaskEmailAfterGivenHeuristic": 2,
+      "reaskPhoneAfterGivenHeuristic": 3,
+      "consecutiveSimilarityJaccardMean": 0.327,
+      "consecutivePairsOver0.6Similarity": 34,
+      "note": "Heuristicas automaticas sobre texto (regex/similitud), no juicio clinico. Las repreguntas de correo/telefono incluyen contextos de confirmacion; revisar results-20*.jsonl."
+    },
+    "errors": [
+      "1 error de red en ficticia-014 turno 5: runner cargo la reserva completa, detuvo la corrida y la conversacion se repitio completa en un ledger separado."
+    ],
+    "limit": "Este runner mide al modelo DeepSeek con el SYSTEM_PROMPT del benchmark, no al motor completo Ines 2.1 con tools de agenda. Sin catalogo real en el prompt, el modelo deriva precios/detalles a humano en vez de inventarlos."
+  }
+}

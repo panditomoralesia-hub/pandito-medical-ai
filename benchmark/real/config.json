@@ -1,0 +1,25 @@
+{
+  "budgetMxn": 100,
+  "endpoint": "https://api.deepseek.com/chat/completions",
+  "estimation": {
+    "assumedAssistantCharsPerTurn": 600,
+    "fixedOverheadTokens": 64,
+    "perMessageOverheadTokens": 16
+  },
+  "maxTokens": 1400,
+  "model": "deepseek-flash",
+  "pricing": {
+    "cacheHitUsdPer1M": 0.003,
+    "cacheMissUsdPer1M": 0.15,
+    "maxPricingAgeDays": 7,
+    "outputUsdPer1M": 0.6,
+    "peakMultiplier": 2,
+    "safetyMarginBps": 1000,
+    "source": "https://api-docs.deepseek.com/quick_start/pricing/ off-peak deepseek-flash verified 2026-12-18; USDMXN conservative 21.50 vs Banxico FIX 19.9257 on 2026-12-17",
+    "usdMxn": 21.5,
+    "verifiedAt": "2026-12-18"
+  },
+  "reasoningEffort": "low",
+  "temperature": 0.2,
+  "timeoutMs": 40000
+}
