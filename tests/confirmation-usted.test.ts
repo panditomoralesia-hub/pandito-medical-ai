@@ -131,6 +131,7 @@ describe('usted siempre: plantillas, KB y validador', () => {
       time: SYNTHETIC.time,
       code: SYNTHETIC.code,
       booking_url: 'https://ejemplo.test/?reservar=1',
+      reminder_label: 'en 2 horas',
     };
     for (const [key, tpl] of Object.entries(DEFAULT_TEMPLATES)) {
       expect(hasInformalTu(tpl.subject), `${key} subject`).toBe(false);

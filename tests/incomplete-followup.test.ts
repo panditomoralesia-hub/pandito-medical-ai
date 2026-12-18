@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { followupEligible, FOLLOWUP_TEXT, looksIncomplete } from '../worker/integrations/incomplete-followup';
+import {
+  assistantNameForTenant,
+  followupEligible,
+  followupText,
+  FOLLOWUP_TEXT,
+  looksIncomplete,
+} from '../worker/integrations/incomplete-followup';
 
 const base = {
   inboundAt: '2027-01-04T14:00:00.000Z', // 08:00 Mexico City
@@ -21,6 +27,40 @@ describe('seguimiento conversación incompleta', () => {
     expect(looksIncomplete('¿Qué día le queda bien?')).toBe(true);
     expect(looksIncomplete('Su cita quedó confirmada, folio PM-1')).toBe(false);
     expect(looksIncomplete('El equipo le atenderá por resultados')).toBe(false);
+  });
+  it('solo info + cierre ¿desea agendar? NO se sigue; solo dato faltante', () => {
+    // Quien solo pidió información no recibe seguimiento.
+    expect(looksIncomplete('El chequeo cuesta $1,200 MXN. ¿Desea agendar?')).toBe(false);
+    expect(looksIncomplete('Estamos en Plaza de la Paz 20. ¿Quiere que le agende una cita?')).toBe(false);
+    expect(looksIncomplete('Atendemos lunes a viernes. ¿Alguna otra duda? Quedo atenta 😊')).toBe(false);
+    expect(looksIncomplete('Hola 😊 ¿Quiere información del chequeo o agendar su cita?')).toBe(false);
+    expect(looksIncomplete('Con gusto. ¿Le agendo una cita?')).toBe(false);
+    // Dato faltante concreto sí se sigue, también junto a info.
+    expect(looksIncomplete('El chequeo cuesta $1,200. ¿Me comparte su nombre completo?')).toBe(true);
+    expect(looksIncomplete('¿Me comparte su correo electrónico?')).toBe(true);
+    expect(looksIncomplete('¿Cuál es su teléfono o WhatsApp?')).toBe(true);
+    expect(looksIncomplete('Tengo lunes 6:40 y 7:20 p.m. ¿Cuál le queda bien?')).toBe(true);
+    expect(looksIncomplete('¿La anoto para el lunes a las 6:40 p.m.?')).toBe(true);
+    expect(looksIncomplete('¿Viene por RED MÉDICA o es particular?')).toBe(true);
+    expect(looksIncomplete('¿Es su primera vez o ya ha venido antes?')).toBe(true);
+    expect(looksIncomplete('¿Acepta el aviso de privacidad?')).toBe(true);
+  });
+  it('nombre de asistente por tenant, sin inventar identidad ajena', () => {
+    expect(assistantNameForTenant('{"assistantName":"María Fernanda"}', 'otra-clinica'))
+      .toBe('María Fernanda');
+    expect(followupText('María Fernanda')).toContain('Hola, soy María Fernanda.');
+    // Respaldo etapa 1: Inés. Tenant propio sin nombre: sin presentación.
+    expect(assistantNameForTenant('{}', 'ginecologia')).toBe('Inés');
+    expect(assistantNameForTenant(null, null)).toBe('Inés');
+    expect(assistantNameForTenant('{"rules":"reglas propias"}', 'otra-clinica')).toBeNull();
+    expect(assistantNameForTenant('{"mainOffer":{"name":"X"}}', 'ginecologia')).toBeNull();
+    expect(followupText(null)).toMatch(/^Hola\. Solo le escribo/);
+    // Nombre envenenado/ilegible nunca entra al texto.
+    expect(assistantNameForTenant('{"assistantName":"https://ejemplo.test"}', 'otra')).toBeNull();
+    expect(assistantNameForTenant('no-json', 'otra')).toBeNull();
+    const src = readFileSync('worker/integrations/incomplete-followup.ts', 'utf8');
+    expect(src).toContain("LEFT JOIN settings s ON s.tenant_id = c.tenant_id AND s.key = 'ai-settings'");
+    expect(src).toContain('assistantNameForTenant(c.ai_settings, c.tenant_slug)');
   });
   it('copy amable, sin promo ni presión', () => {
     expect(FOLLOWUP_TEXT).toContain('Si por ahora no, no pasa nada');
