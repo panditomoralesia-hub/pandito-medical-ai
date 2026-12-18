@@ -60,7 +60,6 @@ describe('buildAppointmentConfirmation', () => {
         '🚫💊 No crema ni óvulos vaginales',
         '',
         '📩 Su confirmación y sus recordatorios le llegan a su correo.',
-        '💬 Por Messenger solo podemos recordarle si nos escribió en las últimas 24 horas.',
         '',
         '🔒 Sus datos son privados. Aviso: https://recepcionmedica.com/privacidad',
         '',
