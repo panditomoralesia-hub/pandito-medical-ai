@@ -152,9 +152,14 @@ export { detectAssistantGuardrail } from './guardrails';
 import { checkRateLimit } from '../lib/ratelimit';
 import {
   decideConversationTurn,
+  hasSocialConversationAnchor,
+  isPureSocialMessage,
+  isSocialAssistantReply,
   type ConversationContext,
   type ConversationDecision,
 } from '../../shared/conversational-engine';
+
+export { hasSocialConversationAnchor, isPureSocialMessage, isSocialAssistantReply };
 
 export {
   decideConversationTurn,
@@ -9673,7 +9678,8 @@ export async function runAssistant(
   // faltante o la confirmación final, sin repetir datos.
   if (
     flowState.active &&
-    (isThanksOrFarewellOnly(userText) || isPoliteGreetingOnly(userText))
+    (isThanksOrFarewellOnly(userText) || isPoliteGreetingOnly(userText) ||
+      isPureSocialMessage(userText))
   ) {
     const continuation = bookingContinuationFallback(
       history,
@@ -9689,6 +9695,22 @@ export async function runAssistant(
         transferredToHuman: false,
       };
     }
+  }
+  // Plática social pura (captura 2026-12-17 20:30): una respuesta
+  // breve determinista, sin modelo. La ráfaga ya viene agrupada por
+  // debounce; si llegaron espaciados, el webhook suprime repeticiones
+  // sociales dentro de 2 minutos tras esta respuesta.
+  if (
+    !flowState.active && !wantsCancel && !wantsReschedule && !cancelNegation &&
+    isPureSocialMessage(userText) && hasSocialConversationAnchor(userText)
+  ) {
+    const hasAssistantHistory = history.some((h) => h.role === 'assistant');
+    return {
+      reply: hasAssistantHistory
+        ? 'Muy bien, gracias 😊 Aquí al pendiente del consultorio. ¿Le ayudo con información o con su cita?'
+        : `${greetingLabelFor(userText)} 😊 Muy bien, gracias. Soy Inés Carranza, secretaria de la Dra. Blanca Carranza. ¿Le ayudo con información o con su cita?`,
+      status: 'ok', toolsUsed: [], transferredToHuman: false,
+    };
   }
   const contextFallback = (): string => {
     if (cancelNegation && cancelContext && !wantsReschedule) {

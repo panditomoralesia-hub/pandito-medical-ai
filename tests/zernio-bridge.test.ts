@@ -257,6 +257,57 @@ describe('Zernio activo (piloto)', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('ráfaga social 20:30: 3 saludos seguidos = 1 respuesta; repetido espaciado se suprime', async () => {
+    const fetchMock = vi.fn(async () => new Response('{"id":"out_social"}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const db = new RealD1();
+    db.setProvider({ active: 'zernio', shadow: [] });
+    db.raw.prepare(
+      `INSERT INTO settings (tenant_id, key, value, is_public) VALUES ('tenant-1','ai-settings',?,0)`,
+    ).run(JSON.stringify({ enabled: true, assistantName: 'Inés Carranza' }));
+    const env = makeEnv(db, {
+      INES_DEBOUNCE_MS: '60',
+      DEEPSEEK_API_KEY: 'clave-falsa-de-prueba',
+    } as Partial<IntegrationEnv>);
+    const social = (n: number, text: string) => event({
+      id: `evt_social_${n}`,
+      message: {
+        id: `msg_social_${n}`, conversationId: 'conv_zernio_1',
+        platformMessageId: `mid.social-${n}`, text,
+        attachments: [], sender: { id: PSID },
+        createdAt: new Date().toISOString(),
+      },
+    });
+    const responses = await Promise.all([
+      postZernio(env, social(1, 'Hola cómo estás')),
+      postZernio(env, social(2, 'Bien y tu')),
+      postZernio(env, social(3, 'Que haciendo')),
+    ]);
+    expect(responses.map((r) => r.status)).toEqual([202, 202, 202]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(db.one(`SELECT COUNT(*) AS n FROM messages WHERE direction='outbound'`)?.n).toBe(1);
+    expect(db.query(`SELECT status, error FROM webhook_events ORDER BY created_at`)).toEqual([
+      { status: 'processed', error: null },
+      { status: 'ignored', error: 'coalesced_into_batch' },
+      { status: 'ignored', error: 'coalesced_into_batch' },
+    ]);
+    const inbound = db.one(`SELECT body FROM messages WHERE direction='inbound' ORDER BY created_at LIMIT 1`);
+    expect(String(inbound?.body)).toContain('Hola cómo estás');
+    expect(String(inbound?.body)).toContain('Que haciendo');
+
+    // Espaciado pero dentro de la ventana social corta: sin otra respuesta.
+    const again = await postZernio(env, social(4, 'Que haciendo'));
+    expect(again.status).toBe(202);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(db.one(`SELECT COUNT(*) AS n FROM messages WHERE direction='outbound'`)?.n).toBe(1);
+    const suppressed = db.one(
+      `SELECT metadata_json FROM messages WHERE direction='inbound' ORDER BY created_at DESC LIMIT 1`,
+    );
+    expect(JSON.parse(String(suppressed?.metadata_json))).toMatchObject({
+      social_repeat_suppressed: true,
+    });
+  });
+
   it('adjunto sin texto activo deriva a humano sin interpretarlo', async () => {
     const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);

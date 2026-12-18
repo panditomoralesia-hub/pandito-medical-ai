@@ -134,6 +134,7 @@ export async function processConversationWatchdog(env: IntegrationEnv): Promise<
          FROM conversations c JOIN messages m
            ON m.tenant_id=c.tenant_id AND m.conversation_id=c.id AND m.direction='inbound'
         WHERE c.status!='closed' AND m.created_at < ?
+          AND COALESCE(json_extract(m.metadata_json,'$.social_repeat_suppressed'),0) != 1
           AND NOT EXISTS (SELECT 1 FROM messages o WHERE o.tenant_id=c.tenant_id
             AND o.conversation_id=c.id AND o.direction='outbound' AND o.created_at>m.created_at)
         GROUP BY c.tenant_id, c.id LIMIT 25`,

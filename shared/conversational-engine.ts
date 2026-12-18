@@ -49,6 +49,7 @@ export interface ConversationContext {
   knownFacts?: ConversationFacts;
   offeredSlots?: string[];
   appointmentLabel?: string;
+  recentSocialReply?: boolean;
 }
 
 export interface ConversationDecision {
@@ -97,6 +98,26 @@ export function normalizeConversationText(text: string): string {
 }
 
 function has(text: string, pattern: RegExp): boolean { return pattern.test(text); }
+
+const SOCIAL_PHRASE = '(?:hola|buenas|buen dia|buenos dias|buena tarde|buenas tardes|buena noche|buenas noches|saludos|como estas|como esta|como va|que tal|bien y tu|bien y usted|muy bien y tu|muy bien y usted|bien gracias|muy bien gracias|que haciendo|que haces|que hace|todo bien|aqui nomas|aqui andamos|y tu|y usted)';
+const PURE_SOCIAL_RE = new RegExp(`^${SOCIAL_PHRASE}(?: ${SOCIAL_PHRASE})*$`);
+const SOCIAL_ANCHOR_RE = /\b(como estas|como esta|como va|que haciendo|que haces|que hace|bien y tu|bien y usted)\b/;
+
+/** Solo plática social («Hola cómo estás / Bien y tu / Que haciendo»), sin petición. */
+export function isPureSocialMessage(text: string): boolean {
+  const t = normalizeConversationText(text).replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+  return Boolean(t) && PURE_SOCIAL_RE.test(t);
+}
+
+export function hasSocialConversationAnchor(text: string): boolean {
+  return SOCIAL_ANCHOR_RE.test(normalizeConversationText(text));
+}
+
+/** Respuesta social breve ya enviada; repetirla en ventana corta sobra. */
+export function isSocialAssistantReply(text: string): boolean {
+  const t = normalizeConversationText(text);
+  return /muy bien gracias|aqui al pendiente|aqui en el consultorio|soy ines carranza secretaria|todo correcto con su cita|en que le puedo ayudar con su cita o con informacion/.test(t);
+}
 
 export function extractConversationFacts(text: string, known: ConversationFacts = {}): ConversationFacts {
   const t = normalizeConversationText(text);
@@ -315,6 +336,18 @@ export function decideConversationTurn(
       reasonCodes: ['saludo_tras_recordatorio', 'contexto_cita', 'no_pedir_repetir'] });
   }
 
+  // Ráfaga social 2026-12-17 20:30: tres saludos seguidos son UN
+  // turno. Si ya hubo respuesta social reciente, no se manda otra.
+  if (!activeFlow && isPureSocialMessage(input) && hasSocialConversationAnchor(input)) {
+    if (context.recentSocialReply) {
+      return finish({ ...base, intent: 'greeting', stage: 'closed', action: 'close_politely',
+        reply: '', reasonCodes: ['social_repetido_suprimido', 'una_respuesta_por_rafaga'] });
+    }
+    return finish({ ...base, intent: 'greeting', stage: 'informing', action: 'answer_info',
+      reply: 'Muy bien, gracias 😊 Aquí al pendiente del consultorio. ¿Le ayudo con información o con su cita?',
+      reasonCodes: ['social_una_respuesta_breve'] });
+  }
+
   if (activeFlow || wantsBooking || givesData) {
     if (missing.length === 0) {
       const consentForSlot = facts.privacyConfirmedForSlot === facts.slotLabel;
@@ -453,7 +486,7 @@ export const SIMULATOR_CASES: SimulatorCase[] = [
   c('cierre-05','No insistir','Solo ubicación','¿Dónde están?','info','answer_info',undefined,undefined,['agendar']),
   c('cierre-06','No insistir','Solo incluye','¿Qué incluye?','info','answer_info',undefined,undefined,['agendar']),
   c('cierre-07','No insistir','Solo requisitos','¿Puedo ir reglando?','preparation','answer_info',undefined,undefined,['agendar']),
-  c('cierre-08','No insistir','Saludo','Hola','greeting','answer_info'),
+  c('cierre-08','No insistir','Ráfaga social una respuesta','Hola cómo estás\nBien y tu\nQue haciendo','greeting','answer_info',undefined,['Muy bien, gracias','Aquí al pendiente'],['Soy Inés','repita']),
   c('cierre-09','No insistir','Buenas tardes tras recordatorio','Buenas tardes','greeting','keep_appointment',{ appointmentLabel: 'del jueves 18 de diciembre a las 8:00 p.m.' },['Buenas tardes','Todo correcto con su cita','jueves 18 de diciembre'],['repita','Soy Inés','pregunta']),
   c('cierre-10','No insistir','Precio oferta una vez','¿Cuánto cuesta el chequeo?','info','answer_info',undefined,['¿Quiere que le ayude a agendar?']),
 

@@ -82,6 +82,8 @@ import {
   isWeekendScheduleQuestion,
   isRedMedicaDefinitionQuestion,
   isBookingDeferralSignal,
+  isPureSocialMessage,
+  isSocialAssistantReply,
   isThanksOrFarewellOnly,
   loadAiSettings,
   mentionsConsultaSola,
@@ -801,6 +803,7 @@ async function processEvent(
     let senderType: 'ai' | 'system' = 'system';
     let transferredToHuman = false;
     let needsHumanQueue = false;
+    let suppressedSocialRepeat = false;
     const obsStartedAt = new Date().toISOString(); const obsStartMs = Date.now(); const obsCalls: AiModelCallRecord[] = []; let obsStatus='none'; let obsTools=0;
     // Deterministas P0 sin DeepSeek (también con IA apagada/sin
     // clave): llegada al consultorio (pausa si ya llegó; cola sin
@@ -997,7 +1000,34 @@ async function processEvent(
         .bind(tenant.id, conversation.id)
         .first<{ body: string; created_at: string }>()
         .catch(() => null);
+      const lastOutboundAgeMs = lastOutbound
+        ? Date.now() - new Date(lastOutbound.created_at).getTime()
+        : Number.NaN;
       if (
+        lastOutbound && text && isPureSocialMessage(text) &&
+        isSocialAssistantReply(lastOutbound.body) &&
+        lastOutboundAgeMs >= 0 && lastOutboundAgeMs <= 120_000
+      ) {
+        // Saludos sociales espaciados tras una respuesta social
+        // reciente: no mandar otra parecida. Queda marcado en el
+        // entrante para que el watchdog no lo cuente como silencio.
+        reply = null;
+        suppressedSocialRepeat = true;
+        await env.DB.prepare(
+          `UPDATE messages
+              SET metadata_json = json_set(
+                CASE WHEN json_valid(metadata_json) THEN metadata_json ELSE '{}' END,
+                '$.social_repeat_suppressed', json('true'))
+            WHERE id = ? AND tenant_id = ?`,
+        ).bind(inboundId, tenant.id).run().catch(() => undefined);
+        if (inboundIsNew) {
+          await env.DB.prepare(
+            `UPDATE conversations
+                SET unread_count = MAX(0, unread_count - 1), updated_at = ?
+              WHERE id = ? AND tenant_id = ?`,
+          ).bind(nowIso(), conversation.id, tenant.id).run().catch(() => undefined);
+        }
+      } else if (
         lastOutbound &&
         isConsecutiveDuplicateReply(
           lastOutbound.body,
@@ -1114,7 +1144,7 @@ async function processEvent(
         .catch(() => undefined);
     }
 
-    await recordAiTurn(env, { tenantId: tenant.id, turnKey: eventKey, transport: options.transport ?? 'meta', startedAt: obsStartedAt, finishedAt: new Date().toISOString(), route: guardrail ?? (obsCalls.length ? 'model' : 'deterministic'), assistantStatus: obsStatus, outcome: reply ? 'replied' : 'no_reply_human', fallbackReason: obsStatus==='fallback' ? 'model_or_validator_fallback' : null, modelCalls: obsCalls, toolCalls: obsTools, totalMs: Date.now()-obsStartMs, sendStatus: reply ? 'attempted' : 'not_attempted' });
+    await recordAiTurn(env, { tenantId: tenant.id, turnKey: eventKey, transport: options.transport ?? 'meta', startedAt: obsStartedAt, finishedAt: new Date().toISOString(), route: suppressedSocialRepeat ? 'deterministic' : guardrail ?? (obsCalls.length ? 'model' : 'deterministic'), assistantStatus: obsStatus, outcome: reply ? 'replied' : suppressedSocialRepeat ? 'suppressed_social_repeat' : 'no_reply_human', fallbackReason: obsStatus==='fallback' ? 'model_or_validator_fallback' : null, modelCalls: obsCalls, toolCalls: obsTools, totalMs: Date.now()-obsStartMs, sendStatus: reply ? 'attempted' : 'not_attempted' });
     await markProcessed(env, tenant.id, eventKey, 'processed', claimCreatedAt);
   } catch (err) {
     console.error('[webhooks] procesar evento falló:', safeErrorName(err));
@@ -1690,16 +1720,37 @@ async function runMessengerQueuedEvent(
   let coalesced: { external_event_id: string; created_at: string; status: string; payload_json: string }[] = [];
   let effectivePayload = payload;
   try {
+    // Captura 2026-12-17 20:30: los hermanos de la ráfaga pasaban el
+    // chequeo previo, esperaban el lock y, al liberarse, procesaban
+    // otra vez aunque ya estaban coalesced_into_batch. Relectura
+    // DESPUÉS del lock: si otro turno ya nos absorbió/cerró, salir.
+    const ownRow = await env.DB.prepare(
+      `SELECT status, created_at FROM webhook_events
+        WHERE provider='meta_messenger' AND tenant_id=? AND external_event_id=?`,
+    ).bind(tenant.id, payload.message_id)
+      .first<{ status: string; created_at: string }>().catch(() => null);
+    if (ownRow && (ownRow.status !== 'received' || ownRow.created_at !== claimCreatedAt)) {
+      return;
+    }
     if (debounceMs > 0) {
       const { results } = await env.DB.prepare(
         `SELECT external_event_id, created_at, status, payload_json FROM webhook_events
           WHERE provider='meta_messenger' AND tenant_id=? AND status='received'
             AND external_event_id != ? ORDER BY created_at ASC LIMIT 50`,
       ).bind(tenant.id, payload.message_id).all<{external_event_id:string;created_at:string;status:string;payload_json:string}>().catch(()=>({results:[] as never[]}));
-      const siblings = results.map(r=>({row:r,p:parseMessengerQueuePayload(r.payload_json)})).filter(x=>x.p && x.p.psid===payload.psid && x.p.transport===payload.transport);
+      const claimMs = new Date(claimCreatedAt).getTime();
+      const siblings = results.map(r=>({row:r,p:parseMessengerQueuePayload(r.payload_json)}))
+        .filter(x=>x.p && x.p.psid===payload.psid && x.p.transport===payload.transport)
+        // Solo la ráfaga cercana al debounce; un received viejo/atorado
+        // no se pega a un mensaje nuevo sin relación.
+        .filter(x=>Number.isNaN(claimMs) || Math.abs(new Date(x.row.created_at).getTime() - claimMs) <= debounceMs + 2000);
       if (siblings.length) {
         coalesced = siblings.map(x=>x.row);
-        const texts = [payload.text, ...siblings.map(x=>x.p!.text)].filter(Boolean);
+        const ordered = [
+          { text: payload.text, created_at: claimCreatedAt },
+          ...siblings.map(x=>({ text: x.p!.text, created_at: x.row.created_at })),
+        ].sort((a,b)=>a.created_at.localeCompare(b.created_at));
+        const texts = ordered.map(x=>x.text).filter(Boolean);
         effectivePayload = { ...payload, text: texts.join('\n'), has_attachment: payload.has_attachment || siblings.some(x=>x.p!.has_attachment) || undefined, timestamp: Math.max(payload.timestamp, ...siblings.map(x=>x.p!.timestamp)) };
       }
     }
