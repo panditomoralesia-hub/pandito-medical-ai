@@ -557,8 +557,7 @@ export async function processResultReminders(env: IntegrationEnv): Promise<{ sen
         const provider = await loadMessengerProvider(env, String(row.tenant_id), row.messenger_psid);
         ok = (await sendMessengerViaTransport(env, { tenantId: String(row.tenant_id), transport: provider.active, psid: row.messenger_psid, text, lastInboundAt: typeof last?.at === 'string' ? last.at : null, idempotencyKey: `result-reminder-${row.id}` })).status === 'sent' || ok;
       }
-      await env.DB.prepare('UPDATE lab_results SET reminder_sent_at=?,updated_at=? WHERE id=?').bind(nowIso(), nowIso(), row.id).run();
-      if (ok) sent++; else failed++;
+      if (ok) { await env.DB.prepare('UPDATE lab_results SET reminder_sent_at=?,updated_at=? WHERE id=?').bind(nowIso(), nowIso(), row.id).run(); sent++; } else failed++;
     }
   } catch { failed++; }
   return { sent, failed };
