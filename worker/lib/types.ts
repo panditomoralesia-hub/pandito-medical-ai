@@ -74,6 +74,16 @@ export interface Env {
   /** Tope diario de llamadas DeepSeek por tenant (default 500). */
   DEEPSEEK_DAILY_CALL_CAP?: string;
   /**
+   * Motor cognitivo Inés 2.0 (worker/cognitive/production.ts):
+   * espejo de IntegrationEnv en worker/integrations/types.ts.
+   * unknown a propósito, igual que APP_ENV/DEMO_MODE ahí: en runtime
+   * una var puede llegar booleana/numérica y solo los strings exactos
+   * 'shadow'/'on' (trim, sin importar mayúsculas) lo activan.
+   * Ausente o cualquier otro valor = off (legacy tal cual); en
+   * wrangler.jsonc va 'off' hasta autorizar shadow/on.
+   */
+  INES_COGNITIVE_MODE?: unknown;
+  /**
    * Retención/ARCO (worker/integrations/retention.ts): 'false' =
    * dry-run diario de conteos (valor en wrangler.jsonc), 'true' =
    * purga real en ventana del cron. Ausente/otro valor = inerte.

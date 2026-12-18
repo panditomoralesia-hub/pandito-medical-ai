@@ -38,6 +38,14 @@ export interface IntegrationEnv {
    * Ausente/inválido = 500 prudente; "0" = cero llamadas.
    */
   DEEPSEEK_DAILY_CALL_CAP?: string;
+  /**
+   * Motor cognitivo Inés 2.0 (worker/cognitive/production.ts):
+   * unknown a propósito, igual que APP_ENV/DEMO_MODE; solo los strings
+   * exactos 'shadow' (interpreta/decide sin ejecutar ni responder,
+   * contesta legacy) u 'on' (responde el motor cognitivo) lo activan.
+   * Ausente o cualquier otro valor = off (legacy tal cual).
+   */
+  INES_COGNITIVE_MODE?: unknown;
   // Meta Messenger
   META_PAGE_ACCESS_TOKEN?: string;
   META_APP_SECRET?: string;

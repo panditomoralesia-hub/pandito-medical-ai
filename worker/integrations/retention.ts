@@ -15,10 +15,11 @@
  *     seguridad, docs/SECURITY-PRIVACY.md §6).
  *   - Webhook_events terminales (payload con texto/PSID): 12 meses,
  *     mismo criterio que conversaciones/auditoría.
- *   - Tablas nuevas (migraciones 0003-0009: provider_identities,
+ *   - Tablas nuevas (migraciones 0003-0010: provider_identities,
  *     user_invitations, lab_results, lab_result_access_logs,
  *     booking_intakes, crm_cases, ai_turns, ai_model_calls,
- *     ops_incidents): SOLO conteo dry-run en dryRunOnlyCounts, con
+ *     ops_incidents, cognitive_conversations, cognitive_turns):
+ *     SOLO conteo dry-run en dryRunOnlyCounts, con
  *     el corte análogo más conservador. Sin plazo legal definido
  *     para ellas, NUNCA se purgan aquí ni con la purga activada;
  *     el conteo es visibilidad para definir esa política.
@@ -115,7 +116,7 @@ export interface RetentionCutoffs {
 }
 
 /**
- * Conteos de tablas nuevas (0003-0009): visibilidad dry-run, sin
+ * Conteos de tablas nuevas (0003-0010): visibilidad dry-run, sin
  * purga jamás en este módulo. Van aparte de counts/total para que
  * un total de purga nunca incluya registros que no se tocaron.
  */
@@ -129,6 +130,8 @@ export interface RetentionDryRunOnlyCounts {
   aiTurns: number;
   aiModelCalls: number;
   opsIncidents: number;
+  cognitiveConversations: number;
+  cognitiveTurns: number;
 }
 
 export interface RetentionReport {
@@ -175,6 +178,8 @@ const EMPTY_DRY_RUN_ONLY_COUNTS: RetentionDryRunOnlyCounts = {
   aiTurns: 0,
   aiModelCalls: 0,
   opsIncidents: 0,
+  cognitiveConversations: 0,
+  cognitiveTurns: 0,
 };
 
 const ACTIVE_APPOINTMENT_STATUSES =
@@ -452,7 +457,7 @@ function buildPredicates(cut: RetentionCutoffs, tenantId: string | null) {
       },
       tenant('p.'),
     ),
-    // ---- Tablas nuevas (0003-0009): SOLO conteo, nunca purga ----
+    // ---- Tablas nuevas (0003-0010): SOLO conteo, nunca purga ----
     // Corte análogo conservador por tabla; terminales donde aplica y
     // fecha ilegible nunca cuenta como vencida (before()).
     providerIdentities: join(
@@ -527,6 +532,21 @@ function buildPredicates(cut: RetentionCutoffs, tenantId: string | null) {
       { where: `oi.status = 'resolved'`, binds: [] },
       before('COALESCE(oi.resolved_at, oi.last_seen_at)', cut.audit),
       tenant('oi.'),
+    ),
+    cognitiveConversations: join(
+      // Memoria de Inés 2.0 sin texto crudo/contacto: corte de
+      // conversaciones (12 meses) y sin mensaje reciente, como
+      // booking_intakes/crm_cases.
+      { where: '1 = 1', binds: [] },
+      before('cog.updated_at', cut.conversations),
+      noRecentMessage('cog.tenant_id', 'cog.conversation_id'),
+      tenant('cog.'),
+    ),
+    cognitiveTurns: join(
+      // Bitácora por códigos, como ai_turns: corte de auditoría.
+      { where: '1 = 1', binds: [] },
+      before('ct.created_at', cut.audit),
+      tenant('ct.'),
     ),
   };
 }
@@ -703,6 +723,8 @@ function dryRunOnlyCategories(
     { key: 'aiTurns', table: 'ai_turns', alias: 'at', idCol: 'at.id', orderBy: 'at.started_at, at.id', predicate: p.aiTurns },
     { key: 'aiModelCalls', table: 'ai_model_calls', alias: 'amc', idCol: 'amc.id', orderBy: 'amc.started_at, amc.id', predicate: p.aiModelCalls },
     { key: 'opsIncidents', table: 'ops_incidents', alias: 'oi', idCol: 'oi.id', orderBy: 'oi.last_seen_at, oi.id', predicate: p.opsIncidents },
+    { key: 'cognitiveConversations', table: 'cognitive_conversations', alias: 'cog', idCol: 'cog.conversation_id', orderBy: 'cog.updated_at, cog.conversation_id', predicate: p.cognitiveConversations },
+    { key: 'cognitiveTurns', table: 'cognitive_turns', alias: 'ct', idCol: 'ct.id', orderBy: 'ct.created_at, ct.id', predicate: p.cognitiveTurns },
   ];
 }
 

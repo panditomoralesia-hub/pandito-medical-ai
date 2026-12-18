@@ -115,13 +115,71 @@ const HANDLE_DESCARTADO = 'gineco' + 'integraldelamujer';
 const PAGE_ID_CORRECTO = '1121622451045438';
 
 describe('QA esquema D1 (cierre)', () => {
-  it('migraciones exactas: 0001-0009 + seed-demo', () => {
+  it('migraciones exactas: 0001-0010 + seed-demo', () => {
     expect(sqlFiles()).toEqual([
       '0001_init.sql', '0002_fixes.sql',
       '0003_zernio_provider_identities.sql', '0004_user_invitations.sql',
       '0005_lab_results.sql', '0006_booking_intakes.sql',
       '0007_conversation_display_name.sql', '0008_crm_cases.sql',
-      '0009_ines_segunda_oleada.sql', 'seed-demo.sql',
+      '0009_ines_segunda_oleada.sql', '0010_ines_cognitive_engine.sql',
+      'seed-demo.sql',
+    ]);
+  });
+
+  // 0010 Inés 2.0: contrato propio, sin mezclarlo en los conteos
+  // históricos de arriba (acotados a 0001-0003 a propósito). Llaves:
+  // PK compuesta (tenant, conversación) en memoria e id en turnos;
+  // FK tenant/conversación con CASCADE en ambas; solo códigos y JSON
+  // acotado, sin columnas de texto crudo ni contacto.
+  it('0010 cognitivo: tablas, llaves, FK, índices y CHECK exactos', () => {
+    const cogSql = readMig('0010_ines_cognitive_engine.sql');
+    const cog = tables(cogSql);
+    expect([...cog.keys()].sort()).toEqual([
+      'cognitive_conversations', 'cognitive_turns',
+    ]);
+    const conv = cog.get('cognitive_conversations') ?? '';
+    const turns = cog.get('cognitive_turns') ?? '';
+    expect([...columnNames(conv)].sort()).toEqual([
+      'conversation_id', 'created_at', 'memory_json', 'snapshot_json',
+      'state', 'tenant_id', 'updated_at',
+    ]);
+    expect([...columnNames(turns)].sort()).toEqual([
+      'action', 'conversation_id', 'created_at', 'id', 'intent',
+      'outcome', 'tenant_id',
+    ]);
+    // Sin texto crudo ni contacto: eso sigue en mensajes/intake.
+    for (const body of [conv, turns]) {
+      const cols = [...columnNames(body)];
+      expect(cols.filter((c) =>
+        ['body', 'name', 'full_name', 'phone', 'email', 'psid'].includes(c),
+      )).toEqual([]);
+      expect(/tenant_id\s+TEXT NOT NULL REFERENCES tenants\(id\) ON DELETE CASCADE/
+        .test(body)).toBe(true);
+      expect(/conversation_id\s+TEXT NOT NULL REFERENCES conversations\(id\) ON DELETE CASCADE/
+        .test(body)).toBe(true);
+    }
+    expect(/PRIMARY KEY \(tenant_id, conversation_id\)/.test(conv)).toBe(true);
+    expect(/^\s{2}id TEXT PRIMARY KEY,/m.test(turns)).toBe(true);
+    // Códigos acotados (minúsculas/guion bajo), nunca texto libre.
+    for (const col of ['state']) {
+      expect(compact(conv)).toContain(
+        `length(${col}) BETWEEN 1 AND 64 AND ${col} NOT GLOB '*[^a-z_]*'`);
+    }
+    for (const col of ['intent', 'action', 'outcome']) {
+      expect(compact(turns)).toContain(
+        `length(${col}) BETWEEN 1 AND 64 AND ${col} NOT GLOB '*[^a-z_]*'`);
+    }
+    // JSON válido y acotado en memoria y snapshot.
+    expect(compact(conv)).toContain(
+      'json_valid(memory_json) AND length(memory_json) <= 65536');
+    expect(compact(conv)).toContain(
+      'snapshot_json IS NULL OR (json_valid(snapshot_json) AND length(snapshot_json) <= 65536)');
+    const indexes = [...cogSql.matchAll(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS ([a-z0-9_]+)/g)]
+      .map((m) => m[1]).sort();
+    expect(indexes).toEqual([
+      'idx_cognitive_conversations_tenant_updated',
+      'idx_cognitive_turns_conversation_created',
+      'idx_cognitive_turns_tenant_created',
     ]);
   });
 

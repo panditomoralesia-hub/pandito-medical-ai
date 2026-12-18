@@ -1,5 +1,5 @@
 /**
- * Retención: tablas nuevas (migraciones 0003-0009) se CUENTAN en
+ * Retención: tablas nuevas (migraciones 0003-0010) se CUENTAN en
  * dry-run (dryRunOnlyCounts, corte análogo conservador, lote acotado)
  * pero NUNCA se purgan, ni con RETENTION_PURGE_ENABLED='true': sin
  * plazo legal definido no hay borrado. Tabla ausente = conteo 0
@@ -46,6 +46,7 @@ const MIGRATIONS = [
   '0004_user_invitations.sql', '0005_lab_results.sql',
   '0006_booking_intakes.sql', '0007_conversation_display_name.sql',
   '0008_crm_cases.sql', '0009_ines_segunda_oleada.sql',
+  '0010_ines_cognitive_engine.sql',
 ];
 
 function makeDb(migrations = MIGRATIONS) {
@@ -152,6 +153,41 @@ function seedNewTables(db: ReturnType<typeof makeDb>) {
   incident('inc-resolved-old', 'resolved', OLD, OLD);
   incident('inc-open-old', 'open', null, OLD);
   incident('inc-resolved-recent', 'resolved', RECENT, RECENT);
+
+  // Inés 2.0 (0010): memoria vieja sin mensaje reciente cuenta;
+  // reciente no; vieja con mensaje reciente no (conversación viva);
+  // de otro tenant no (modo tenant). Turnos: viejo cuenta, reciente
+  // y de otro tenant no. Solo códigos, sin texto ni contacto.
+  const cogConv = (id: string, tenant: string) =>
+    db.insert(
+      `INSERT INTO conversations (id, tenant_id, channel, external_id, status, ai_enabled, ai_paused, unread_count, last_message_at, created_at, updated_at)
+       VALUES (?, ?, 'messenger', ?, 'open', 1, 0, 0, ?, ?, ?)`,
+      id, tenant, `psid-${id}`, RECENT, RECENT, RECENT);
+  cogConv('conv-cog-old', 'tenant-1');
+  cogConv('conv-cog-recent', 'tenant-1');
+  cogConv('conv-cog-live', 'tenant-1');
+  cogConv('conv-cog-other', 'tenant-2');
+  const cog = (tenant: string, conv: string, updated: string) =>
+    db.insert(
+      `INSERT INTO cognitive_conversations (tenant_id, conversation_id, state, memory_json, snapshot_json, created_at, updated_at)
+       VALUES (?, ?, 'idle', '{}', NULL, ?, ?)`,
+      tenant, conv, updated, updated);
+  cog('tenant-1', 'conv-cog-old', OLD);
+  cog('tenant-1', 'conv-cog-recent', RECENT);
+  cog('tenant-1', 'conv-cog-live', OLD);
+  cog('tenant-2', 'conv-cog-other', OLD);
+  db.insert(
+    `INSERT INTO messages (id, tenant_id, conversation_id, channel, direction, sender_type, body, created_at)
+     VALUES ('msg-cog-live', 'tenant-1', 'conv-cog-live', 'messenger', 'inbound', 'patient', 'ficticio', ?)`,
+    RECENT);
+  const cogTurn = (id: string, tenant: string, conv: string, at: string) =>
+    db.insert(
+      `INSERT INTO cognitive_turns (id, tenant_id, conversation_id, intent, action, outcome, created_at)
+       VALUES (?, ?, ?, 'greeting', 'answer_admin', 'shadow', ?)`,
+      id, tenant, conv, at);
+  cogTurn('cog-turn-old', 'tenant-1', 'conv-cog-old', OLD);
+  cogTurn('cog-turn-recent', 'tenant-1', 'conv-cog-recent', RECENT);
+  cogTurn('cog-turn-other', 'tenant-2', 'conv-cog-other', OLD);
 }
 
 const envWith = (db: ReturnType<typeof makeDb>, extra: Record<string, unknown> = {}): RetentionEnv =>
@@ -167,11 +203,14 @@ const EXPECTED = {
   aiTurns: 1,
   aiModelCalls: 1,
   opsIncidents: 1,
+  cognitiveConversations: 1,
+  cognitiveTurns: 1,
 };
 const NEW_TABLES = [
   'provider_identities', 'user_invitations', 'lab_results',
   'lab_result_access_logs', 'booking_intakes', 'crm_cases',
   'ai_turns', 'ai_model_calls', 'ops_incidents',
+  'cognitive_conversations', 'cognitive_turns',
 ];
 
 describe('retención: conteo dry-run de tablas nuevas, sin purga', () => {
@@ -185,7 +224,7 @@ describe('retención: conteo dry-run de tablas nuevas, sin purga', () => {
     );
     expect(report.mode).toBe('dry_run');
     expect(report.dryRunOnlyCounts).toEqual(EXPECTED);
-    expect(report.dryRunOnlyTotal).toBe(11);
+    expect(report.dryRunOnlyTotal).toBe(13);
     expect(report.dryRunOnlyUnavailable).toEqual([]);
     // El total purgable no incluye lo solo-contado.
     expect(report.total).toBe(

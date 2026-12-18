@@ -55,7 +55,10 @@
  *   allowlist: nunca se omite ni se exporta en silencio.
  * - Se excluyen sesiones, rate_limits, webhook_events, external_busy_slots,
  *   notification_jobs y notification_logs (efímeros, derivados o con riesgo
- *   de replay/reenvío). No incluye objetos MEDIA ni secretos del Worker.
+ *   de replay/reenvío), y cognitive_conversations (estado derivado de
+ *   Inés 2.0: tras restaurar arranca vacío, sin horarios ofrecidos
+ *   caducos; cognitive_turns sí entra, como ai_turns, solo códigos).
+ *   No incluye objetos MEDIA ni secretos del Worker.
  * - Credenciales redactadas antes de cifrar: password_hash/MFA de usuarios
  *   (usuarios inactivos, reset obligatorio), manage_token_hash de citas,
  *   encrypted_config de integraciones y encrypted_tokens de Google
@@ -147,7 +150,7 @@ export interface BackupTableSpec {
   optional?: boolean;
 }
 
-/** Orden FK de exportación/restauración. Columnas exactas 0001-0006. */
+/** Orden FK de exportación/restauración. Columnas exactas 0001-0010. */
 export const BACKUP_TABLE_SPECS: readonly BackupTableSpec[] = [
   { name: 'tenants', columns: ['id', 'slug', 'name', 'status', 'timezone', 'locale', 'currency', 'is_demo', 'created_at', 'updated_at'], orderBy: ['id'] },
   { name: 'roles', columns: ['id', 'name', 'description', 'permissions_json', 'created_at', 'updated_at'], orderBy: ['id'] },
@@ -178,6 +181,7 @@ export const BACKUP_TABLE_SPECS: readonly BackupTableSpec[] = [
   { name: 'crm_cases', columns: ['tenant_id', 'conversation_id', 'stage_override', 'tags_json', 'assigned_user_id', 'follow_up_at', 'notes', 'created_at', 'updated_at'], orderBy: ['tenant_id', 'conversation_id'], optional: true },
   { name: 'ai_turns', columns: ['id','tenant_id','turn_key_hash','local_date','channel','transport','started_at','finished_at','route','assistant_status','outcome','fallback_reason','error_code','model_calls','tool_calls','total_ms','model_ms_total','send_status'], orderBy: ['id'], optional: true },
   { name: 'ai_model_calls', columns: ['id','tenant_id','turn_id','round','started_at','duration_ms','model_requested','model_reported','reasoning_effort','http_status','finish_reason','outcome','error_code','prompt_tokens','cache_hit_tokens','cache_miss_tokens','completion_tokens','reasoning_tokens','total_tokens','usage_status','cost_microusd','pricing_version','cost_status'], orderBy: ['id'], optional: true },
+  { name: 'cognitive_turns', columns: ['id', 'tenant_id', 'conversation_id', 'intent', 'action', 'outcome', 'created_at'], orderBy: ['id'], optional: true },
   { name: 'google_calendar_connections', columns: ['id', 'tenant_id', 'doctor_id', 'calendar_id', 'encrypted_tokens', 'scopes', 'status', 'last_sync_at', 'created_at', 'updated_at'], orderBy: ['id'], optional: true },
 ] as const;
 
@@ -191,6 +195,7 @@ export const BACKUP_EXCLUDED_TABLES = [
   { name: 'lab_result_access_logs', reason: 'auditoría de acceso; minimización' },
   { name: 'notification_logs', reason: 'minimización; destinatarios no esenciales' },
   { name: 'ops_incidents', reason: 'incidentes operativos efímeros' },
+  { name: 'cognitive_conversations', reason: 'estado cognitivo derivado; arranca vacío tras restaurar' },
 ] as const;
 
 export type BackupScalar =

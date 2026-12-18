@@ -194,6 +194,10 @@ import {
   tenantTimezone,
   type IntegrationEnv,
 } from './types';
+import {
+  resolveInesCognitiveMode,
+  runCognitiveProduction,
+} from '../cognitive/production';
 
 /**
  * Modelo por defecto si DEEPSEEK_MODEL no se fija: `deepseek-flash`
@@ -9694,6 +9698,75 @@ export async function runAssistant(
       ? ctx.aiSettings
       : await loadAiSettings(env, ctx.tenantId),
   );
+  // Inés 2.0 cognitivo (INES_COGNITIVE_MODE): hook mínimo DESPUÉS de
+  // los guardrails actuales de emergencia/clínico/results/humano/
+  // llegada/rechazo, que mandan antes en cualquier modo. off (default)
+  // no llama nada y legacy sigue tal cual; shadow interpreta/decide
+  // sin ejecutar ni responder y legacy contesta; on responde el motor
+  // cognitivo. Intérprete null o cualquier fallo de integración =
+  // null aquí y legacy atiende el turno completo.
+  if (resolveInesCognitiveMode(env) !== 'off') {
+    const cognitive = await runCognitiveProduction(
+      env,
+      { ...ctx, aiSettings: settings },
+      userText,
+      history,
+      {
+        executeTool,
+        loadAiSettings,
+        collectCollected: () =>
+          collectedWithKnownPatient(env, ctx, userText, history),
+        reserveCall: async () =>
+          (await reserveDeepSeekDailyCall(env, ctx.tenantId)).allowed,
+        resolveModel: resolveDeepSeekModel,
+        sanitizeText: sanitizeTextForDeepSeek,
+        adminAnswer: () => {
+          if (isPrivacyNoticeQuestion(userText, history)) {
+            return privacyNoticeExplanationReply(null, false, false);
+          }
+          if (isRedMedicaDefinitionQuestion(userText, history)) {
+            return RED_MEDICA_EXPLANATION;
+          }
+          if (
+            isVacationClosureTenantSlug(ctx.tenantSlug) &&
+            isVacationClosureQuestion(
+              userText,
+              localDateOf(new Date(), tenantTimezone(env)),
+            )
+          ) {
+            return VACATION_CLOSURE_NOTICE;
+          }
+          if (
+            mentionsConsultaSola(userText) &&
+            isConfirmedClinicOffer(settings, effectiveMainOffer(settings))
+          ) {
+            return 'La consulta sola cuesta $1,000 MXN 😊 El detalle y la agenda de esa opción están por confirmar con el consultorio, así que no le agendo el chequeo en su lugar.';
+          }
+          const multiInfo = deterministicMultiInfoReply(userText, settings, {
+            allowSingle: true,
+          });
+          if (multiInfo) return multiInfo;
+          if (isStudyPreparationQuestion(userText)) {
+            return STUDY_REQUIREMENTS_REPLY;
+          }
+          return deterministicAdminReply(userText, history, false) ?? undefined;
+        },
+        ensureHold: (flow, collected) =>
+          ensureMessengerAppointmentHold(env, ctx, flow, collected),
+        queueHuman: () => markHumanQueueWithoutPausing(env, ctx),
+      },
+    );
+    if (cognitive?.handled && cognitive.reply) {
+      return {
+        reply: cognitive.reply,
+        status: 'ok',
+        toolsUsed: cognitive.toolsUsed,
+        transferredToHuman: cognitive.transferredToHuman,
+        needsHumanQueue: cognitive.needsHumanQueue,
+      };
+    }
+    // shadow o fallback legacy: sigue el flujo de siempre.
+  }
   const link = bookingUrl(env, ctx.tenantSlug);
   const normalizedUser = normalizeForGuardrail(userText);
   const lastAssistant = [...history].reverse().find((h) => h.role === 'assistant');
