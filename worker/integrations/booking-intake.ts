@@ -57,6 +57,8 @@ export interface BookingIntakeEvent {
   slotTime?: string | null;
   slotLabel?: string | null;
   privacyConfirmed?: boolean;
+  /** Rechazo/frustración: limpia slot+privacidad+pregunta, conserva datos. */
+  clearSlot?: boolean;
   pendingQuestion?: IntakePendingQuestion;
   phase?: BookingIntakeState['phase'];
   /** Campos que la paciente corrigió explícitamente: sí sobrescriben. */
@@ -187,6 +189,16 @@ export function applyBookingIntakeEvent(
   if (event.privacyConfirmed && !slotChangedFromPrevious && !next.privacyConfirmedAt) {
     next.privacyConfirmedAt = now.toISOString();
     next.sources.privacy = source;
+  }
+  if (event.clearSlot) {
+    next.slotDate = null;
+    next.slotTime = null;
+    next.slotLabel = null;
+    next.privacyConfirmedAt = null;
+    next.pendingQuestion = null;
+    delete next.sources.slot;
+    delete next.sources.privacy;
+    if (next.phase === 'awaiting_confirmation') next.phase = 'collecting';
   }
   if (event.pendingQuestion !== undefined) {
     next.pendingQuestion = event.pendingQuestion;

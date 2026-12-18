@@ -82,6 +82,7 @@ import {
   isWeekendScheduleQuestion,
   isRedMedicaDefinitionQuestion,
   isBookingDeferralSignal,
+  isBookingRejectionFrustrationSignal,
   isPureSocialMessage,
   isSocialAssistantReply,
   isThanksOrFarewellOnly,
@@ -822,6 +823,7 @@ async function processEvent(
             mentionsConsultaSola(text) ||
             isPackageAvailabilityQuestion(text) ||
             isBookingDeferralSignal(text) ||
+            isBookingRejectionFrustrationSignal(text) ||
             isThanksOrFarewellOnly(text) ||
             isWeekendScheduleQuestion(text) ||
             isRedMedicaDefinitionQuestion(text) ||
@@ -2482,9 +2484,35 @@ webhooksRouter.post('/zernio/messenger', async (c) => {
   const platform =
     zapierString(message.platform) ?? zapierString(account.platform);
   const direction = zapierString(message.direction)?.toLowerCase();
+  // Humano externo también cuando el evento llega como
+  // message.received pero el origen es la Página (Business Suite /
+  // Page Inbox, Lucy 2026-12-17: Pandito intervino y el evento no se
+  // reconoció, Inés siguió contestando). Solo variantes con
+  // evidencia en este repo: sender = page_id (eco Meta, la página
+  // nunca es la paciente), is_echo/from_page/is_page_message y
+  // sender_type page/human (puentes Zapier/Pabbly). Sin inventar
+  // payload: fromMe/authorType no tienen evidencia aquí y no se usan.
+  const senderIdValue =
+    zapierString(sender.id) ?? zapierString(message.senderId) ??
+    zapierString(message.from);
+  const senderTypeValue = zapierString(
+    message.sender_type ?? message.senderType ??
+      payload.sender_type ?? payload.senderType,
+  )?.toLowerCase();
+  const fromPageFlag = zapierTruthy(
+    message.is_echo ?? message.isEcho ?? message.from_page ??
+      message.fromPage ?? message.is_page_message ??
+      payload.is_echo ?? payload.isEcho ?? payload.from_page,
+  );
+  const pageOrigin =
+    Boolean(pageId && senderIdValue === pageId) ||
+    fromPageFlag ||
+    senderTypeValue === 'page' ||
+    senderTypeValue === 'human';
   const externalHumanEvent =
     eventName === 'message.sent' ||
-    direction === 'outgoing' || direction === 'outbound' || direction === 'sent';
+    direction === 'outgoing' || direction === 'outbound' || direction === 'sent' ||
+    pageOrigin;
   if (eventName !== 'message.received' && !externalHumanEvent) {
     return c.json({ ok: true, ignored: eventName || 'unknown_event', replied: false }, 202);
   }
@@ -2639,11 +2667,13 @@ webhooksRouter.post('/zernio/messenger', async (c) => {
         `SELECT id FROM messages
           WHERE tenant_id = ? AND conversation_id = ? AND direction = 'outbound'
             AND ((? IS NOT NULL AND external_message_id = ?)
+                 OR external_message_id = ?
                  OR (body = ? AND created_at >= ?))
           LIMIT 1`,
       ).bind(
         tenant.id, conv.id,
         platformMessageId ?? null, platformMessageId ?? null,
+        messageId,
         text ?? '', new Date(Date.now() - 15 * 60 * 1000).toISOString(),
       ).first<{ id: string }>().catch(() => null);
       if (own) return c.json({ ok: true, ignored: 'own_echo', replied: false }, 202);
@@ -2663,6 +2693,13 @@ webhooksRouter.post('/zernio/messenger', async (c) => {
                 last_message_at = ?, updated_at = ?
           WHERE id = ? AND tenant_id = ?`,
       ).bind(nowIso(), nowIso(), conv.id, tenant.id).run();
+      // Motivo/hora de pausa (migración 0009) para el watchdog de
+      // auto-resume; si las columnas aún no existen, la pausa
+      // principal ya quedó y esto es best-effort.
+      await c.env.DB.prepare(
+        `UPDATE conversations SET pause_reason = 'external_human', paused_at = ?
+          WHERE id = ? AND tenant_id = ?`,
+      ).bind(nowIso(), conv.id, tenant.id).run().catch(() => undefined);
       return c.json({ ok: true, external_human: true, duplicate: (inserted.meta.changes ?? 0) === 0, replied: false }, 202);
     }
     const inserted = await c.env.DB.prepare(

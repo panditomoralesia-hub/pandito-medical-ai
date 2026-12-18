@@ -466,3 +466,88 @@ describe('Zernio v2 Standard Webhooks', () => {
     expect(old.status).toBe(401);
   });
 });
+
+describe('Zernio humano externo (Lucy 2026-12-17)', () => {
+  it('message.received con sender=página pausa con external_human; eco propio no pausa', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const db = new RealD1();
+    // Columnas de la migración 0009 ya en producción.
+    db.raw.exec(
+      'ALTER TABLE conversations ADD COLUMN pause_reason TEXT;' +
+      'ALTER TABLE conversations ADD COLUMN paused_at TEXT;',
+    );
+    db.setProvider({ active: 'zernio', shadow: [] });
+    const human = event({
+      id: 'evt_human_page',
+      message: {
+        id: 'msg_human_1', conversationId: 'conv_zernio_1',
+        platformMessageId: 'mid.human-1',
+        text: 'Espérame tantito, le reviso su caso.',
+        attachments: [], sender: { id: PAGE_ID },
+        recipient: { id: PSID },
+        createdAt: new Date().toISOString(),
+      },
+    });
+    const res = await postZernio(makeEnv(db), human);
+    expect(res.status).toBe(202);
+    expect(await res.json()).toMatchObject({ external_human: true, replied: false });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(
+      db.one('SELECT ai_paused, status, pause_reason, paused_at FROM conversations'),
+    ).toMatchObject({ ai_paused: 1, status: 'open', pause_reason: 'external_human' });
+    expect(
+      db.one('SELECT paused_at FROM conversations')?.paused_at,
+    ).toBeTruthy();
+    expect(
+      db.one(`SELECT sender_type FROM messages WHERE direction='outbound'`),
+    ).toMatchObject({ sender_type: 'human' });
+
+    // Eco propio de Inés (mismo cuerpo reciente / mid ya guardado):
+    // no se registra como humano ni cambia la pausa.
+    db.raw.prepare(
+      `INSERT INTO messages (id, tenant_id, conversation_id, channel, direction, sender_type, external_message_id, body, metadata_json, status, created_at)
+       SELECT 'msg-own', tenant_id, id, 'messenger', 'outbound', 'ai', 'mid.own-1', 'Respuesta de Inés sintética', '{}', 'sent', ?
+       FROM conversations`,
+    ).run(new Date().toISOString());
+    const echo = event({
+      id: 'evt_own_echo',
+      event: 'message.sent',
+      message: {
+        id: 'msg_own_echo', conversationId: 'conv_zernio_1',
+        platformMessageId: 'mid.own-1',
+        text: 'Respuesta de Inés sintética',
+        attachments: [], sender: { id: PAGE_ID },
+        recipient: { id: PSID },
+        createdAt: new Date().toISOString(),
+      },
+    });
+    const echoRes = await postZernio(makeEnv(db), echo);
+    expect(await echoRes.json()).toMatchObject({ ignored: 'own_echo', replied: false });
+    expect(
+      db.one(`SELECT COUNT(*) AS n FROM messages WHERE sender_type='human'`)?.n,
+    ).toBe(1);
+  });
+
+  it('variante sender_type human / is_echo también pausa sin responder', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const db = new RealD1();
+    db.setProvider({ active: 'zernio', shadow: [] });
+    const human = event({
+      id: 'evt_human_type',
+      message: {
+        id: 'msg_human_2', conversationId: 'conv_zernio_1',
+        platformMessageId: 'mid.human-2',
+        text: 'Le atiendo yo directamente.',
+        attachments: [], sender: { id: PSID }, sender_type: 'human',
+        is_echo: true,
+        createdAt: new Date().toISOString(),
+      },
+    });
+    const res = await postZernio(makeEnv(db), human);
+    expect(await res.json()).toMatchObject({ external_human: true, replied: false });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(db.one('SELECT ai_paused FROM conversations')).toMatchObject({ ai_paused: 1 });
+  });
+});

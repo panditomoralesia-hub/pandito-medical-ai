@@ -230,6 +230,25 @@ export function decideConversationTurn(
   if (context.humanPaused) return finish({ ...base, intent: 'human', stage: 'human_queue', action: 'pause_for_human', requiresHuman: true,
     reply: '', reasonCodes: ['humano_externo_manda'] });
 
+  // Rechazo/frustración de agendar (Lucy 2026-12-17): manda antes
+  // que gracias, confusión, diferir y confirmación. «Ya no puedo
+  // ir» es cancelación de cita real y sigue su ruta abajo.
+  const rejectionFrustration =
+    !/\b(ya )?no (puedo|podre|voy a poder) (ir|asistir|venir)\b/.test(t) &&
+    !/\bno quiero la consulta sola\b/.test(t) &&
+    (/\bno entonces ya no\b/.test(t) ||
+      /\bya no\b.{0,25}\b(muchas gracias|gracias)\b/.test(t) ||
+      /^(mejor )?ya no( muchas gracias| gracias)?$/.test(t) ||
+      /\bmejor ya no\b/.test(t) ||
+      /\b(ya no|mejor ya no) (quiero|quisiera|necesito|voy a)? ?(la cita|agendar|apartar|reservar)\b/.test(t) ||
+      /\bse supon(e|ia) (que|k)\b.{0,45}\b(me )?(habian|avian|habia|avia|tenian|tenia)\b.{0,45}\b(cita|horario|dia|hora|disponible|lugar)\b/.test(t) ||
+      /\b(me dijeron|me habian dicho)\b.{0,60}\b(disponible|habia lugar|tenian el dia|tenian la hora|quedo la cita)\b/.test(t));
+  if (rejectionFrustration) {
+    return finish({ ...base, intent: 'human', stage: 'human_queue', action: 'pause_for_human', requiresHuman: true,
+      reply: 'Disculpe 🙏 Tiene razón en molestarse: hubo una confusión con la disponibilidad y no debí seguirle ofreciendo ese horario. No le confirmo ninguna cita por aquí; le paso con una persona del equipo para que le ayude directamente. Gracias por su paciencia.',
+      reasonCodes: ['rechazo_frustracion_humano', 'nunca_confirmar_tras_rechazo'] });
+  }
+
   if (has(t, /\b(resultados?|biopsia|vph|nic|estudio|analisis|laboratorio)\b/)
     && has(t, /\b(ya estan|que significa|salio|positivo|negativo|interpret|revisar|mandar|enviar|adjunto|foto|pdf)\b/)) {
     return finish({ ...base, intent: 'results', stage: 'human_queue', action: 'queue_human', requiresHuman: true,
@@ -481,7 +500,7 @@ export const SIMULATOR_CASES: SimulatorCase[] = [
 
   c('cierre-01','No insistir','Gracias','Gracias','thanks','close_politely',undefined,undefined,['agendar']),
   c('cierre-02','No insistir','Checo y aviso','Checo mis horarios y te aviso','defer','close_politely',active({ slotLabel: 'lunes 4 de enero 5:20 p.m.' }),['Cuando revise me avisa'],['nombre','5:20']),
-  c('cierre-03','No insistir','Adiós','Adiós','thanks','close_politely'),
+  c('cierre-03','No insistir','Rechazo Lucy ya no gracias','No entonces ya no muchas gracias. Se supone k me avían dado la cita x k tenían el dia y la hora disponible','human','pause_for_human',active(completeFacts),['Disculpe','persona del equipo'],['¿Confirmo su cita','Responda Sí']),
   c('cierre-04','No insistir','Déjeme checar','Déjeme checar y le aviso','defer','close_politely',active({ slotLabel: 'lunes 6:00 p.m.' }),['Cuando revise me avisa'],['nombre completo']),
   c('cierre-05','No insistir','Solo ubicación','¿Dónde están?','info','answer_info',undefined,undefined,['agendar']),
   c('cierre-06','No insistir','Solo incluye','¿Qué incluye?','info','answer_info',undefined,undefined,['agendar']),

@@ -587,6 +587,83 @@ export function isBookingDeferralSignal(userText: string): boolean {
   );
 }
 
+
+/**
+ * Rechazo/frustración de agendar (Lucy 2026-12-17 22:19 CST):
+ * «No entonces ya no muchas gracias ....... Se supone k me avían
+ * dado la cita x k tenían el dia y la hora disponible» y Inés pidió
+ * confirmar ese horario. Esta señal manda ANTES que gracias/
+ * despedida, confusión, hold, continuación, modelo y confirmación:
+ * disculpa + humano con pausa, nunca «¿Confirmo…? Responda Sí».
+ * No es cancelación de cita real («ya no puedo ir» sigue su ruta),
+ * ni síntoma («ya no sangro»), ni dato faltante («no tengo correo»),
+ * ni rechazo de un servicio con alternativa («no quiero la consulta
+ * sola, quiero el paquete»).
+ */
+export function isBookingRejectionFrustrationSignal(userText: string): boolean {
+  const t = normalizeForGuardrail(userText)
+    .replace(/\bavian\b/g, 'habian')
+    .replace(/\bavia\b/g, 'habia')
+    .replace(/\bk\b/g, 'que')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!t) return false;
+  // Cita real que no puede atender / cancelación explícita: su ruta.
+  if (
+    /\b(ya )?no (puedo|podre|voy a poder) (ir|asistir|venir)\b/.test(t) ||
+    /\b(quiero|quisiera|necesito) (cancelar|anular)\b/.test(t) ||
+    /\bno (quiero|quisiera) cancelar\b/.test(t) ||
+    /\bno quiero la consulta sola\b/.test(t)
+  ) {
+    return false;
+  }
+  return (
+    /\bno entonces ya no\b/.test(t) ||
+    /\bya no\b[^.!?\n]{0,25}\b(muchas gracias|gracias)\b/.test(t) ||
+    /^(mejor )?ya no( muchas gracias| gracias)?[.! ]*$/.test(t) ||
+    /\bmejor ya no\b/.test(t) ||
+    /\b(ya no|mejor ya no) (quiero|quisiera|necesito|voy a)? ?(la cita|agendar|apartar|reservar|seguir agendando|seguir con la cita)\b/.test(t) ||
+    /\bse supon(e|ia) que\b[^.!?\n]{0,45}\b(me )?(habian|habia|tenian|tenia)\b[^.!?\n]{0,45}\b(cita|horario|dia|hora|disponible|lugar)\b/.test(t) ||
+    /\bse supon(e|ia) que me (habian|habia) (dado|apartado|agendado|confirmado) la cita\b/.test(t) ||
+    // Queja por disponibilidad/confusión: le dijeron que había lugar
+    // y luego no, o le cambiaron el horario sin explicarle.
+    /\b(me dijeron|me habian dicho|segun (ustedes|me dijeron))\b[^.!?\n]{0,60}\b(disponible|habia lugar|tenian el dia|tenian la hora|quedo la cita|me apartaron)\b/.test(t) ||
+    /\bprimero me dicen que si\b[^.!?\n]{0,60}\b(luego|despues|ahora)\b[^.!?\n]{0,30}\bque no\b/.test(t) ||
+    /\b(que confusion|que confuso|estoy frustrada|estoy frustrado|que coraje|no es justo)\b[^.!?\n]{0,60}\b(cita|horario|disponible|lugar|agendar)\b/.test(t) ||
+    /\b(cita|horario|disponible|lugar)\b[^.!?\n]{0,40}\b(que confusion|estoy frustrada|estoy frustrado)\b/.test(t)
+  );
+}
+
+/**
+ * 🤨/😠 tras rechazo o confusión de horario: frustración, no una
+ * invitación a seguir ofreciendo alternativas. Sin ese contexto un
+ * emoji suelto no escala (puede ser reacción a otra cosa).
+ */
+export function isFrustrationEmojiAfterRejection(
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+): boolean {
+  const trimmed = userText.trim();
+  if (!/^[🤨😠😡🙄😤\s]+$/u.test(trimmed) || !/[🤨😠😡🙄😤]/u.test(trimmed)) {
+    return false;
+  }
+  return history.some(
+    (turn) =>
+      (turn.role === 'user' &&
+        (isBookingRejectionFrustrationSignal(turn.content) ||
+          isBookingConfusionSignal(turn.content))) ||
+      (turn.role === 'assistant' &&
+        /acaba de ocuparse|ya no esta disponible|ya no se lo puedo apartar/.test(
+          normalizeForGuardrail(turn.content),
+        )),
+  );
+}
+
+export const BOOKING_REJECTION_REPLY =
+  'Disculpe 🙏 Tiene razón en molestarse: hubo una confusión con la disponibilidad y no debí seguirle ofreciendo ese horario. No le confirmo ninguna cita por aquí; le paso con una persona del equipo para que le ayude directamente. Gracias por su paciencia.';
+export const BOOKING_REJECTION_FAILURE_REPLY =
+  'Disculpe 🙏 Tiene razón en molestarse: hubo una confusión con la disponibilidad y no debí seguirle ofreciendo ese horario. No le confirmo ninguna cita por aquí; no pude pasarla con una persona ahorita, pero su mensaje queda para que el equipo lo revise.';
+
 /**
  * Freno determinista a derivaciones innecesarias: transfer_to_human
  * pausa la IA y la conversación queda esperando humano, así que solo
@@ -598,6 +675,7 @@ export function isBookingDeferralSignal(userText: string): boolean {
 export function transferToHumanAllowed(userText: string): boolean {
   return (
     isExplicitHumanRequest(userText) ||
+    isBookingRejectionFrustrationSignal(userText) ||
     clinicArrivalSignal(userText) === 'arrived'
   );
 }
@@ -2193,6 +2271,14 @@ export function bookingFlowState(
   let slotRejected = false;
   turns.forEach((turn, index) => {
     if (turn.role === 'user') {
+      if (isBookingRejectionFrustrationSignal(turn.content)) {
+        // Rechazo/frustración: el slot en curso muere aquí; ni una
+        // hora mencionada en la queja («la cita del viernes a las
+        // 8») lo revive ni el intake durable lo resucita después.
+        slotHolder.current = null; slotRejected = true;
+        pendingHumanOffer = null; pendingOfferedSlots = [];
+        return;
+      }
       const choice = parseNaturalSlotChoice(turn.content, todayLocal);
       if (choice) {
         slotHolder.current = choice;
@@ -2238,7 +2324,7 @@ export function bookingFlowState(
       return;
     }
     const annotated = parseAssistantAnnotatedSlot(turn.content, todayLocal);
-    if (annotated) slotHolder.current = annotated;
+    if (annotated && !slotRejected) slotHolder.current = annotated;
     if (
       /\b(cita quedo reservada|cita quedo agendada|su cita quedo|cita cancelada)\b/.test(
         normalizeForGuardrail(turn.content),
@@ -2398,6 +2484,9 @@ export function bookingContinuationFallback(
   // «Checo y te aviso»: no hay continuación que pedir; cualquier
   // fallback que pida el dato faltante presiona (2026-12-17).
   if (isBookingDeferralSignal(userText)) return null;
+  // Rechazo/frustración: ninguna continuación pide datos ni confirma.
+  if (isBookingRejectionFrustrationSignal(userText)) return null;
+  if (isFrustrationEmojiAfterRejection(userText, history)) return null;
   const state = bookingFlowState(history, userText, collected, todayLocal);
   if (isPrivacyNoticeQuestion(userText, history)) {
     return privacyNoticeExplanationReply(state.slotLabel);
@@ -2618,6 +2707,7 @@ export function bookingConfusionReply(
   collected?: BookingCollectedState | null,
   todayLocal?: string,
 ): string | null {
+  if (isBookingRejectionFrustrationSignal(userText)) return null;
   if (!isBookingConfusionSignal(userText)) return null;
   const today =
     todayLocal ?? localDateOf(new Date(), 'America/Mexico_City');
@@ -2699,6 +2789,13 @@ export async function contextualFallbackMessage(
   // clave): nunca pedir correo a quien ya está esperando ahí. El
   // webhook la enruta como determinista para que el acuse de
   // derivación sí salga (transferredToHuman).
+  if (
+    isBookingRejectionFrustrationSignal(userText) ||
+    isFrustrationEmojiAfterRejection(userText, history)
+  ) {
+    return (await deterministicBookingRejectionReply(env, ctx, userText, history))
+      .reply;
+  }
   const arrivalSignal = clinicArrivalSignal(userText);
   if (arrivalSignal) {
     return (await deterministicClinicArrivalReply(env, ctx, arrivalSignal))
@@ -5687,7 +5784,11 @@ async function collectedWithKnownPatient(
               : !flow.privacyConfirmed
                 ? 'confirmation'
                 : null;
+  const rejectionClear =
+    isBookingRejectionFrustrationSignal(userText) ||
+    isFrustrationEmojiAfterRejection(userText, history);
   const intake = applyBookingIntakeEvent(durable, {
+    clearSlot: rejectionClear,
     fullName: scanned.fullName,
     phone: scanned.phone,
     email: scanned.email,
@@ -5697,7 +5798,11 @@ async function collectedWithKnownPatient(
     slotTime: flow.slotTime,
     slotLabel: flow.slotLabel,
     privacyConfirmed: flow.privacyConfirmed,
-    pendingQuestion: flow.active ? pendingQuestion : durable.pendingQuestion,
+    pendingQuestion: rejectionClear
+      ? null
+      : flow.active
+        ? pendingQuestion
+        : durable.pendingQuestion,
     phase:
       bookedOrCancelled && !flow.active
         ? 'booked'
@@ -8416,6 +8521,17 @@ async function deterministicHumanTransferReply(
         .bind(nowIso(), ctx.conversationId, ctx.tenantId)
         .run();
       transferred = (result.meta.changes ?? 0) > 0;
+      if (transferred) {
+        // Motivo de pausa si la migración 0009 ya corrió; sin esas
+        // columnas la pausa principal ya quedó y esto es best-effort.
+        await env.DB.prepare(
+          `UPDATE conversations SET pause_reason = 'human_transfer', paused_at = ?
+            WHERE id = ? AND tenant_id = ?`,
+        )
+          .bind(nowIso(), ctx.conversationId, ctx.tenantId)
+          .run()
+          .catch(() => undefined);
+      }
     } catch (err) {
       console.error('[deepseek] derivar a humano falló:', errorName(err));
       transferred = false;
@@ -8438,6 +8554,74 @@ async function deterministicHumanTransferReply(
         toolsUsed: [],
         transferredToHuman: false,
       };
+}
+
+
+/**
+ * Rechazo/frustración (Lucy 2026-12-17): disculpa + humano con
+ * pausa. Limpia el slot/intake muerto (collectedWithKnownPatient ya
+ * persiste clearSlot conservando nombre/teléfono/correo) y libera
+ * solo holds pendientes propios; una cita real registrada NO se
+ * cancela ni se mueve por esta ruta.
+ */
+async function deterministicBookingRejectionReply(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+): Promise<AssistantReply> {
+  const collected = await collectedWithKnownPatient(
+    env,
+    ctx,
+    userText,
+    history,
+  ).catch(() => null);
+  try {
+    const { results } = await env.DB.prepare(
+      `SELECT a.id FROM appointments a JOIN patients p ON p.id = a.patient_id
+        WHERE a.tenant_id = ? AND a.status = 'pending'
+          AND a.internal_notes LIKE '${APPOINTMENT_HOLD_MARKER_PREFIX}%'
+          AND a.starts_at > ?
+          AND ((? IS NOT NULL AND p.messenger_psid = ?)
+               OR (? IS NOT NULL AND lower(p.email) = ?)
+               OR (? IS NOT NULL AND p.phone = ?))
+        LIMIT 5`,
+    )
+      .bind(
+        ctx.tenantId,
+        new Date().toISOString(),
+        ctx.psid ?? null,
+        ctx.psid ?? null,
+        collected?.email ?? null,
+        collected?.email ?? null,
+        collected?.phone ?? null,
+        collected?.phone ?? null,
+      )
+      .all<{ id: string }>();
+    for (const row of results ?? []) {
+      await releaseAppointmentHold(env.DB, ctx.tenantId, row.id).catch(
+        () => undefined,
+      );
+    }
+  } catch {
+    // Liberar el hold es limpieza; si D1 falla, el hold vence solo y
+    // la derivación a humano no se cae por esto.
+  }
+  const upcoming = await findOwnUpcomingAppointments(env, ctx).catch(
+    () => [],
+  );
+  if (upcoming.length > 0) {
+    return deterministicHumanTransferReply(env, ctx, {
+      success:
+        'Disculpe 🙏 Tiene razón en molestarse por la confusión. Su cita ya registrada no la cancelo ni la muevo por aquí; le paso con una persona del equipo para que le ayude directamente. Gracias por su paciencia.',
+      failure:
+        'Disculpe 🙏 Tiene razón en molestarse por la confusión. Su cita ya registrada no la cancelo ni la muevo por aquí; no pude pasarla con una persona ahorita, pero su mensaje queda para que el equipo lo revise.',
+    });
+  }
+  return deterministicHumanTransferReply(env, ctx, {
+    success: BOOKING_REJECTION_REPLY,
+    failure: BOOKING_REJECTION_FAILURE_REPLY,
+  });
 }
 
 /**
@@ -9213,6 +9397,7 @@ async function deterministicFinalBookingReply(
   collected: Awaited<ReturnType<typeof collectedWithKnownPatient>> | null,
   settings: AiSettings | null,
 ): Promise<AssistantReply | null> {
+  if (isBookingRejectionFrustrationSignal(userText)) return null;
   if (!isAffirmativeBookingAcceptance(userText)) return null;
   if (!flow.active || !flow.slotDate || !flow.slotTime || !collected) return null;
   if (
@@ -9374,6 +9559,16 @@ export async function runAssistant(
       toolsUsed: [],
       transferredToHuman: false,
     };
+  }
+  // Rechazo/frustración de agendar (Lucy 2026-12-17): antes que
+  // llegada, humano, diferir, resultados, adjunto, clínico, lista,
+  // confusión, hold, gracias, continuación, modelo y confirmación.
+  // Solo emergencia (arriba) manda más.
+  if (
+    isBookingRejectionFrustrationSignal(userText) ||
+    isFrustrationEmojiAfterRejection(userText, history)
+  ) {
+    return deterministicBookingRejectionReply(env, ctx, userText, history);
   }
   // Resultados/adjunto de estudio: acuse determinista + cola humana
   // sin pausar, cero DeepSeek. Va antes del clínico genérico para
