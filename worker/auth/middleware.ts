@@ -32,7 +32,7 @@
  *   (@demo.panditomedical.ai) fuera de un despliegue demo explícito
  *   (DEMO_MODE='true' o APP_ENV='demo', sin señal negativa explícita)
  *   se revoca (fila borrada + cookie limpia + auditoría) y responde 401,
- *   en vez de sobrevivir hasta su expiración de 7 días.
+ *   en vez de sobrevivir hasta su expiración.
  * - requireSameOrigin (CSRF, REVIEW-4 M4): exportado para que el coordinador
  *   lo monte SOLO en mutaciones de /api/auth y /api/admin (no en webhooks ni
  *   en la reserva pública, que son cross-origin por diseño), p. ej.:
@@ -50,6 +50,7 @@ import {
   deleteSession,
   getSessionUser,
   readSessionCookie,
+  setSessionCookie,
 } from './session';
 
 export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
@@ -60,7 +61,8 @@ export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
   // guard demo se evalúa contra el entorno real de esta petición: en
   // demo explícito la sesión demo vive; fuera, getSessionUser la revoca
   // y audita antes de devolver null.
-  const user = await getSessionUser(c.env.DB, token, c.env);
+  const sessionInfo = { renewed: false };
+  const user = await getSessionUser(c.env.DB, token, c.env, sessionInfo);
   if (!user) {
     // Cookie muerta fuera del navegador: no seguir reenviando un token
     // inválido/expirado/revocado en cada petición.
@@ -96,6 +98,12 @@ export const requireAuth = createMiddleware<AppEnv>(async (c, next) => {
   if (rbacDenies(user.role, c.req.method, c.req.path)) {
     return jsonError(c, forbidden());
   }
+  // Renovación deslizante: si getSessionUser extendió la expiración en
+  // DB, la cookie del navegador se reemite con el Max-Age completo; sin
+  // esto el navegador tiraría su copia a los 30 días del login aunque la
+  // fila siga viva. Mismo token, mismos atributos (HttpOnly/Secure/
+  // SameSite/__Host-): no nace otra sesión ni se afloja nada.
+  if (sessionInfo.renewed && token) setSessionCookie(c, token);
   c.set('user', user);
   c.set('tenantId', user.tenantId);
   await next();

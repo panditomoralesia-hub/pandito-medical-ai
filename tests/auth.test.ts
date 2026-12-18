@@ -22,6 +22,7 @@ import {
   getSessionUser,
   hashSessionToken,
   SESSION_IDLE_SECONDS,
+  SESSION_TTL_SECONDS,
 } from '../worker/auth/session';
 import { base32Encode, generateTotp, totpUri, verifyTotp } from '../worker/auth/totp';
 import { audit, clientIp, sha256hex } from '../worker/lib/db';
@@ -98,7 +99,7 @@ class FakeD1 {
               if (!session) return null;
               const user = db.users.find((u) => u.id === session.user_id);
               if (!user) return null;
-              return { ...user, __session_expires_at: session.expires_at, __session_revoked_at: session.revoked_at ?? null, __session_last_seen_at: session.last_seen_at ?? null } as T;
+              return { ...user, __session_expires_at: session.expires_at, __session_revoked_at: session.revoked_at ?? null, __session_last_seen_at: session.last_seen_at ?? null, __session_created_at: session.created_at ?? null } as T;
             }
             if (sql.includes('INSERT INTO rate_limits')) {
               // Emula la sentencia atómica INSERT ... ON CONFLICT DO UPDATE
@@ -170,6 +171,11 @@ class FakeD1 {
             } else if (sql.includes('UPDATE sessions SET last_seen_at')) {
               const row = db.sessions.get(String(args[1]));
               if (row && !row.revoked_at) row.last_seen_at = args[0];
+              return { success: true, meta: { changes: row ? 1 : 0 } };
+            } else if (sql.includes('UPDATE sessions SET expires_at')) {
+              // Renovación deslizante: extiende la expiración de la fila viva.
+              const row = db.sessions.get(String(args[1]));
+              if (row && !row.revoked_at) row.expires_at = args[0];
               return { success: true, meta: { changes: row ? 1 : 0 } };
             } else if (sql.includes('DELETE FROM sessions')) {
               if (db.failSessionDelete) throw new Error('D1 caído en borrado de sesión');
@@ -1731,7 +1737,7 @@ describe('frente E: cuenta propia, sesiones, picker, RBAC, idle, PBKDF2 300k', (
     expect((await app.request('/api/admin/appointments', { headers: { cookie } }, env)).status).toBe(200);
   }, 60_000);
 
-  it('idle timeout: 12h sin actividad revoca; legada sin last_seen recibe gracia y toque', async () => {
+  it('idle timeout: sin actividad mayor al idle revoca; legada sin last_seen recibe gracia y toque', async () => {
     const db = await seededDb();
     const { app, env } = makeApp(db);
     const cookie = sessionCookie(await login(app, env, 'admin@clinica.example', 'ClaveReal2026!', '203.0.113.241'));
@@ -1750,5 +1756,35 @@ describe('frente E: cuenta propia, sesiones, picker, RBAC, idle, PBKDF2 300k', (
     expect((await app.request('/api/auth/me', { headers: { cookie } }, env)).status).toBe(401);
     expect([...db.sessions.values()].some((s) => s.user_id === 'user-real')).toBe(false);
     expect(db.auditLog.some((a) => a.action === 'auth.session_revoked_idle')).toBe(true);
+  }, 60_000);
+
+  it('sesión de 30 días: TTL y cookie al login, renovación deslizante al usarla', async () => {
+    const db = await seededDb();
+    const { app, env } = makeApp(db);
+    const loginRes = await login(app, env, 'admin@clinica.example', 'ClaveReal2026!', '203.0.113.251');
+    const cookie = sessionCookie(loginRes);
+    // La cookie nace con Max-Age del TTL completo (30 días).
+    expect(loginRes.headers.get('set-cookie') ?? '').toContain(`Max-Age=${SESSION_TTL_SECONDS}`);
+    const row = [...db.sessions.values()].find((s) => s.user_id === 'user-real')!;
+    const ttlMs = Date.parse(String(row.expires_at)) - Date.parse(String(row.created_at));
+    expect(ttlMs).toBeGreaterThan((SESSION_TTL_SECONDS - 120) * 1000);
+    expect(ttlMs).toBeLessThanOrEqual(SESSION_TTL_SECONDS * 1000);
+    // Recién nacida no se renueva: queda casi todo el TTL.
+    expect((await app.request('/api/auth/me', { headers: { cookie } }, env)).status).toBe(200);
+    // A media vida (queda menos del umbral) y con el toque ya vencido,
+    // usarla la extiende al TTL completo y reemite la cookie.
+    row.expires_at = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
+    row.last_seen_at = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    const me = await app.request('/api/auth/me', { headers: { cookie } }, env);
+    expect(me.status).toBe(200);
+    const remaining = Date.parse(String(row.expires_at)) - Date.now();
+    expect(remaining).toBeGreaterThan((SESSION_TTL_SECONDS - 300) * 1000);
+    expect(me.headers.get('set-cookie') ?? '').toContain(`Max-Age=${SESSION_TTL_SECONDS}`);
+    // Y sigue siendo revocable: logout la mata igual que antes.
+    const out = await app.request('/api/auth/logout', {
+      method: 'POST', headers: { cookie },
+    }, env);
+    expect(out.status).toBe(200);
+    expect((await app.request('/api/auth/me', { headers: { cookie } }, env)).status).toBe(401);
   }, 60_000);
 });

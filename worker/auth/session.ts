@@ -5,7 +5,7 @@
  * - Token aleatorio de 32 bytes (base64url, 43 chars) solo vive en la cookie.
  * - En DB se guarda SHA-256(token) en sessions.token_hash: si la DB se filtra,
  *   los tokens no son reutilizables.
- * - Cookie HttpOnly + Secure + SameSite=Lax, Path=/, 7 días, con prefijo
+ * - Cookie HttpOnly + Secure + SameSite=Lax, Path=/, 30 días, con prefijo
  *   __Host- (__Host-pm_session): el navegador solo la acepta sin Domain,
  *   con Secure y Path=/, así un subdominio no puede fijar/sombrear la
  *   cookie de sesión del host principal (cookie tossing/fijación).
@@ -22,10 +22,15 @@
  *   emitir/limpiar se intenta borrar también la legacy host-only
  *   (best-effort: variantes Domain/Path pueden quedar en el navegador,
  *   pero inertes porque jamás se leen).
- * - Expiración absoluta 7 días desde el login (sin sliding renewal en MVP).
- * - Idle timeout 12 h (SESSION_IDLE_SECONDS): last_seen_at se toca como
- *   máximo cada 5 min al resolver la sesión; sin actividad en 12 h la
- *   fila se borra y audita, aunque no haya vencido el TTL absoluto.
+ * - Expiración deslizante de 30 días (SESSION_TTL_SECONDS): nace con
+ *   30 días y, al usarla cuando le queda menos del umbral de renovación
+ *   (SESSION_RENEW_THRESHOLD_SECONDS), su expires_at se extiende al TTL
+ *   completo desde ese uso y requireAuth reemite la cookie con Max-Age
+ *   nuevo. Tope absoluto de 90 días desde created_at
+ *   (SESSION_ABSOLUTE_MAX_SECONDS): ni el uso continuo vive más.
+ * - Idle timeout 30 días (SESSION_IDLE_SECONDS): last_seen_at se toca como
+ *   máximo cada 5 min al resolver la sesión; sin actividad en 30 días la
+ *   fila se borra y audita, aunque no haya vencido el TTL.
  *   Sesiones legadas con last_seen_at NULL reciben gracia única (se les
  *   pone ahora) para no expulsar a todo el mundo al desplegar esto.
  * - Logout borra la fila: revocación inmediata real. La persona puede
@@ -44,7 +49,7 @@
  *   rotación al activar/desactivar MFA (que revoca todas las demás).
  * - Guard demo fail-closed (REVIEW-TENANT T2): una sesión de cuenta
  *   demo fuera de un despliegue demo explícito se revoca (se borra la
- *   fila) y se audita, en vez de sobrevivir 7 días tras voltear
+ *   fila) y se audita, en vez de sobrevivir a su expiración tras voltear
  *   APP_ENV/DEMO_MODE. El guard se evalúa SIEMPRE: omitir el env no lo
  *   apaga, se trata como despliegue no-demo (fail-closed), así un
  *   caller sin middleware que olvide pasarlo no deja pasar la sesión
@@ -61,9 +66,13 @@ import { mfaState } from './mfa';
 export const SESSION_COOKIE = '__Host-pm_session';
 /** Nombre anterior al prefijo __Host-: solo borrado best-effort, nunca lectura. */
 export const LEGACY_SESSION_COOKIE = 'pm_session';
-export const SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
 /** Sin actividad (last_seen_at) durante este tiempo, la sesión muere. */
-export const SESSION_IDLE_SECONDS = 12 * 60 * 60;
+export const SESSION_IDLE_SECONDS = 30 * 24 * 60 * 60;
+/** Tope absoluto desde created_at: la renovación deslizante no pasa de aquí. */
+export const SESSION_ABSOLUTE_MAX_SECONDS = 90 * 24 * 60 * 60;
+/** Al usarla, si a la sesión le queda menos que esto, se renueva al TTL completo. */
+export const SESSION_RENEW_THRESHOLD_SECONDS = 15 * 24 * 60 * 60;
 /** last_seen_at se actualiza como máximo una vez por este intervalo. */
 export const SESSION_TOUCH_THROTTLE_SECONDS = 5 * 60;
 
@@ -219,6 +228,7 @@ export async function getSessionUser(
   db: D1Database,
   token: string | undefined | null,
   env?: DemoGuardEnv,
+  sessionInfo?: { renewed: boolean },
 ): Promise<AuthUser | null> {
   if (!token || token.length < 20 || token.length > 200 || !/^[A-Za-z0-9_-]+$/.test(token)) {
     return null;
@@ -229,7 +239,7 @@ export async function getSessionUser(
       // Columnas explícitas: password_hash/mfa_secret jamás se cargan al
       // resolver una sesión (mínimo privilegio en cada petición).
       `SELECT s.expires_at AS __session_expires_at, s.revoked_at AS __session_revoked_at,
-              s.last_seen_at AS __session_last_seen_at,
+              s.last_seen_at AS __session_last_seen_at, s.created_at AS __session_created_at,
               u.id, u.tenant_id, u.email, u.role, u.is_active, u.mfa_enabled
          FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = ?`,
@@ -307,6 +317,40 @@ export async function getSessionUser(
     });
     return null;
   }
+  // Tope absoluto: ni la renovación deslizante ni una fila manipulada
+  // viven más de SESSION_ABSOLUTE_MAX_SECONDS desde created_at.
+  // created_at NULL = fila legada: gracia única, el tope corre desde
+  // ahora (mismo criterio que last_seen_at NULL). Columna ausente
+  // (undefined, proyecciones viejas): no se puede juzgar, no se toca.
+  // Valor presente ilegible o en el futuro lejano = fila corrupta:
+  // fail-closed, igual que expires_at.
+  const createdRaw = row.__session_created_at;
+  let createdMs: number | null = null;
+  if (createdRaw !== undefined) {
+    const nowForCap = Date.now();
+    createdMs =
+      createdRaw === null
+        ? nowForCap
+        : typeof createdRaw === 'string'
+          ? Date.parse(createdRaw)
+          : Number.NaN;
+    if (
+      !Number.isFinite(createdMs) ||
+      createdMs > nowForCap + 5 * 60 * 1000 ||
+      nowForCap - createdMs >= SESSION_ABSOLUTE_MAX_SECONDS * 1000
+    ) {
+      if (!(await tryDeleteSessionByHash(db, tokenHash))) return null;
+      await audit(db, {
+        tenantId: user.tenantId,
+        userId: user.id,
+        action: 'auth.session_revoked_absolute',
+        entityType: 'user',
+        entityId: user.id,
+        metadata: { reason: 'absolute_max', max_seconds: SESSION_ABSOLUTE_MAX_SECONDS },
+      });
+      return null;
+    }
+  }
   // Idle timeout: sin actividad en SESSION_IDLE_SECONDS la sesión se
   // revoca aunque el TTL absoluto siga vivo (computadora compartida
   // olvidada con el panel abierto). last_seen_at NULL = sesión legada
@@ -343,7 +387,7 @@ export async function getSessionUser(
     // Toque acotado: como máximo un UPDATE por ventana de throttle y
     // solo sobre la fila viva (revoked_at IS NULL: nunca resucitar).
     // Best-effort: si D1 falla, la sesión sigue esta vez y se reintenta
-    // en la próxima petición (el idle tiene 12 h de margen).
+    // en la próxima petición (el idle tiene 30 días de margen).
     if (lastSeenMs === null || nowMs - lastSeenMs >= SESSION_TOUCH_THROTTLE_SECONDS * 1000) {
       try {
         await db
@@ -354,6 +398,34 @@ export async function getSessionUser(
           .run();
       } catch (err) {
         console.error('[auth] tocar last_seen_at falló:', safeErrorName(err));
+      }
+      // Renovación deslizante: si a la sesión le queda menos del umbral,
+      // su expiración se extiende al TTL completo desde ahora, sin pasar
+      // del tope absoluto desde created_at. Mismo UPDATE acotado y
+      // best-effort que el toque; sessionInfo.renewed le dice a
+      // requireAuth que reemita la cookie con Max-Age nuevo, para que el
+      // navegador también renueve su copia.
+      const renewedUntilMs = Math.min(
+        nowMs + SESSION_TTL_SECONDS * 1000,
+        createdMs !== null
+          ? createdMs + SESSION_ABSOLUTE_MAX_SECONDS * 1000
+          : Number.POSITIVE_INFINITY,
+      );
+      if (
+        expiresMs - nowMs < SESSION_RENEW_THRESHOLD_SECONDS * 1000 &&
+        renewedUntilMs > expiresMs + 60 * 1000
+      ) {
+        try {
+          const renewal = await db
+            .prepare(
+              'UPDATE sessions SET expires_at = ? WHERE token_hash = ? AND revoked_at IS NULL',
+            )
+            .bind(new Date(renewedUntilMs).toISOString(), tokenHash)
+            .run();
+          if ((renewal.meta?.changes ?? 1) > 0 && sessionInfo) sessionInfo.renewed = true;
+        } catch (err) {
+          console.error('[auth] renovación de sesión falló:', safeErrorName(err));
+        }
       }
     }
   }
