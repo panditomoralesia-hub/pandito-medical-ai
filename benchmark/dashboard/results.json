@@ -149,5 +149,35 @@
       "1 error de red en ficticia-014 turno 5: runner cargo la reserva completa, detuvo la corrida y la conversacion se repitio completa en un ledger separado."
     ],
     "limit": "Este runner mide al modelo DeepSeek con el SYSTEM_PROMPT del benchmark, no al motor completo Ines 2.1 con tools de agenda. Sin catalogo real en el prompt, el modelo deriva precios/detalles a humano en vez de inventarlos."
+  },
+  "learningCycle": {
+    "status": "activo_sin_despliegue",
+    "scope": "falla real anonimizada (solo codigos) -> variaciones sinteticas -> examen permanente cognitivo vs legacy simulado -> comparacion shadow",
+    "registryRecords": 4,
+    "categories": [
+      "adjunto_tras_cita_confirmada",
+      "rechazo_tratado_como_confirmacion",
+      "saludo_tras_recordatorio_sin_contexto",
+      "posposicion_perseguida"
+    ],
+    "examConversations": 12,
+    "examTurns": 13,
+    "cognitiveRate": 1,
+    "legacySimulatedRate": 0.717948717948718,
+    "discriminatedRecordIds": [
+      "learn-0001",
+      "learn-0002",
+      "learn-0003",
+      "learn-0004"
+    ],
+    "examPassed": true,
+    "shadowActivation": {
+      "cleanConversationsRequired": "30-50",
+      "seriousErrorsAllowed": 0,
+      "maxInterpreterInvalidRate": 0.02,
+      "currentCleanConversations": 0,
+      "note": "shadow 2.1 desplegado 2026-12-18 02:02 CST aun sin trafico medido; el tablero se llena con cognitive_turns reales"
+    },
+    "note": "offline con marco semantico guionado; no mide NLP DeepSeek; no despliega ni activa modo on"
   }
 }

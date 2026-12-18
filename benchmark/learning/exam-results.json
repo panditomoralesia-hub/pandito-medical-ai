@@ -1,0 +1,16 @@
+{
+  "kind": "ines-learning-exam",
+  "registryRecords": 4,
+  "conversations": 12,
+  "turns": 13,
+  "cognitiveRate": 1,
+  "legacySimulatedRate": 0.717948717948718,
+  "discriminatedRecordIds": [
+    "learn-0001",
+    "learn-0002",
+    "learn-0003",
+    "learn-0004"
+  ],
+  "passed": true,
+  "note": "offline: marco semántico guionado en variations.ts; no mide NLP DeepSeek ni toca producción"
+}

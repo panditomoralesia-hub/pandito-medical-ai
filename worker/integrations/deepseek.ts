@@ -4405,6 +4405,85 @@ async function findOwnUpcomingAppointments(
 }
 
 /**
+ * Próxima cita YA registrada (reserved/confirmed, no holds) de quien
+ * escribe, para el acuse contextual tras un adjunto: si ya tiene su
+ * cita, Inés se lo recuerda en vez de venderle otra.
+ */
+async function findOwnBookedUpcomingAppointment(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+): Promise<Record<string, unknown> | null> {
+  if (!ctx.psid) return null;
+  const row = await env.DB.prepare(
+    `SELECT a.starts_at, a.code, a.status
+       FROM appointments a JOIN patients p ON p.id = a.patient_id
+      WHERE a.tenant_id = ? AND p.messenger_psid = ?
+        AND a.status IN ('reserved', 'confirmed', 'waiting', 'in_consultation')
+        AND a.starts_at > ?
+      ORDER BY a.starts_at ASC
+      LIMIT 1`,
+  )
+    .bind(ctx.tenantId, ctx.psid, new Date().toISOString())
+    .first<Record<string, unknown>>()
+    .catch(() => null);
+  return row ?? null;
+}
+
+/**
+ * Intervención humana reciente (caso Ana Karla 2026-12-18): si el
+ * ÚLTIMO saliente de la conversación lo envió una persona (panel o
+ * Business Suite vía puente) hace menos de 2 h —la misma ventana del
+ * auto-resume de pausa externa—, Inés no debe contestar encima aunque
+ * la pausa ya se haya liberado o el eco humano no la haya marcado:
+ * la persona sigue llevando el hilo. Un saliente de IA/sistema más
+ * nuevo, o uno humano viejo, no bloquea.
+ */
+const RECENT_HUMAN_OUTBOUND_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+export async function hasRecentHumanOutbound(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  nowMs: number = Date.now(),
+): Promise<boolean> {
+  if (!ctx.conversationId) return false;
+  const row = await env.DB.prepare(
+    `SELECT sender_type, created_at FROM messages
+      WHERE tenant_id = ? AND conversation_id = ? AND direction = 'outbound'
+      ORDER BY created_at DESC LIMIT 1`,
+  )
+    .bind(ctx.tenantId, ctx.conversationId)
+    .first<{ sender_type: string; created_at: string }>()
+    .catch(() => null);
+  if (!row || row.sender_type !== 'human') return false;
+  const at = new Date(row.created_at).getTime();
+  return (
+    Number.isFinite(at) &&
+    nowMs - at >= 0 &&
+    nowMs - at <= RECENT_HUMAN_OUTBOUND_WINDOW_MS
+  );
+}
+
+/**
+ * ¿El texto que acompaña un adjunto pide algo NUEVO (pregunta o
+ * gestión)? Sin texto, gracias, saludo o plática social NO piden
+ * nada: con cita ya confirmada son solo un acuse/cierre y nunca
+ * motivo para reiniciar la venta («¿Quiere información del paquete
+ * o agendar su chequeo?») a quien ya tiene su cita.
+ */
+export function attachmentTextAsksSomethingNew(text: string): boolean {
+  const t = normalizeForGuardrail(text ?? '');
+  if (!t.trim()) return false;
+  if (
+    isThanksOrFarewellOnly(text) ||
+    isPoliteGreetingOnly(text) ||
+    isPureSocialMessage(text)
+  ) {
+    return false;
+  }
+  return /\?|\b(cuanto|precio|costo|cuesta|donde|ubicacion|direccion|horario|cuando|incluye|disponible|puedo|quiero|necesito|agendar|agenda|cancelar|cancela|reagendar|cambiar|cambio|mover|informacion|duda|pregunta|requisitos|preparacion)\b/.test(t);
+}
+
+/**
  * Resuelve la cita a cancelar/reagendar: por folio si viene; si no,
  * la única próxima de quien escribe. Con varias, pide elegir sin
  * inventar ni cancelar la equivocada.
@@ -9630,6 +9709,36 @@ export async function runAssistant(
     }
     const clinicalAttachment = isClinicalAttachmentContext(userText, history);
     if (!clinicalAttachment) {
+      // Caso Ana Karla (2026-12-18): con su cita ya confirmada mandó
+      // captura de su propia liga de cita y el acuse genérico le
+      // reinició la venta («¿Quiere información del paquete o
+      // agendar su chequeo?»). Un adjunto que no pide nada nuevo
+      // nunca reinicia el flujo: si una persona intervino hace poco,
+      // silencio (ella lleva el hilo); si ya tiene cita próxima
+      // real, acuse corto con ESA cita; solo sin cita y sin humano
+      // reciente sigue la continuación/acuse de siempre.
+      if (!attachmentTextAsksSomethingNew(userText)) {
+        if (await hasRecentHumanOutbound(env, ctx)) {
+          return {
+            reply: '',
+            status: 'ok',
+            toolsUsed: [],
+            transferredToHuman: false,
+          };
+        }
+        const next = await findOwnBookedUpcomingAppointment(env, ctx).catch(
+          () => null,
+        );
+        if (next) {
+          return {
+            reply:
+              `Gracias 😊 Recibí su mensaje. Su cita sigue registrada para el ${formatAppointmentLocal(env, next.starts_at)}. Que tenga un excelente día.`,
+            status: 'ok',
+            toolsUsed: [],
+            transferredToHuman: false,
+          };
+        }
+      }
       const collected = await collectedWithKnownPatient(
         env,
         ctx,

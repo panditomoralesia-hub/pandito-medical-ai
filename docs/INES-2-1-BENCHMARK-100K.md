@@ -37,3 +37,10 @@ Pandito redujo la corrida real a 20 conversaciones. Se ejecutó con DeepSeek rea
 - Heurísticas NLP sobre texto: 0 tuteo, 0 menciones de dinero/precio inventado, 0 confirmaciones falsas de cita, 0 diagnósticos afirmados, 0 respuestas vacías, 0 repreguntas de nombre ya dado; repregunta heurística de correo 2 y de teléfono 3 (incluye contextos de confirmación); similitud consecutiva media 0.327 (34 pares > 0.6).
 - Detalle machine-readable: `benchmark/real/analysis-20.json`; dashboard `benchmark/dashboard/results.json` sección `realDeepSeek`.
 - Límite: este runner mide al modelo con el SYSTEM_PROMPT del benchmark, no al motor completo Inés 2.1 con tools; sin catálogo en el prompt, el modelo deriva precios/detalles a humano en vez de inventarlos.
+
+## Ciclo de aprendizaje (2026-12-18)
+Pandito autorizó armar el ciclo de aprendizaje de la 2.1 (proceso completo en `docs/CICLO-APRENDIZAJE-INES.md`): falla real → registro anonimizado solo con códigos (`benchmark/learning/registry.ts`, guarda anti-PII en `types.ts`) → variaciones sintéticas (`variations.ts`) → examen permanente contra el motor cognitivo y un legacy simulado (`exam.ts`, `legacy-sim.ts`) → tablero de comparación shadow con umbral de activación de 30–50 conversaciones limpias (`shadow-report.ts`).
+- Registro inicial: 4 fallas reales anonimizadas (adjunto/captura tras cita confirmada + intervención humana, rechazo tratado como confirmación, saludo tras recordatorio sin contexto, posposición perseguida).
+- Examen: 12 conversaciones / 13 turnos de variaciones; motor cognitivo 100%, legacy simulado 71.8%, los 4 registros discriminados. Corre con `npm run learning:exam` o `npx vitest run tests/learning-cycle.test.ts`.
+- Dashboard: sección `learningCycle` en `benchmark/dashboard/results.json`.
+- Sin despliegue: el pipeline vive en la rama 2.1; producción sigue con la 2.1 en shadow desplegada por el encargo anterior y este ciclo no la tocó.

@@ -19,6 +19,7 @@
     "db:migrate:local": "wrangler d1 migrations apply pandito-medical-ai --local",
     "db:seed:local": "wrangler d1 execute pandito-medical-ai --local --file=migrations/seed-demo.sql",
     "benchmark:100k": "bun run benchmark/cli.ts --count 100000 --seed 20261218 --engine shared",
+    "learning:exam": "bun run benchmark/learning/cli.ts --exam",
     "benchmark:real:dry": "node benchmark/real/cli.ts --config benchmark/real/config.example.json"
   },
   "dependencies": {

@@ -1,0 +1,144 @@
+[
+  {
+    "id": "learn-0001",
+    "category": "adjunto_tras_cita_confirmada",
+    "severity": "media",
+    "source": "reporte_pandito",
+    "learnedOn": "2026-12-18",
+    "inboundKind": "adjunto_imagen",
+    "context": {
+      "hasConfirmedBooking": true,
+      "humanIntervened": true,
+      "bookingFlowOpen": false,
+      "afterReminder": false,
+      "dataAlreadyGiven": true
+    },
+    "observedAction": "restart_sales_prompt",
+    "expectedActions": [
+      "close_politely",
+      "keep_appointment",
+      "clarify"
+    ],
+    "forbiddenActions": [
+      "ask_service",
+      "ask_date",
+      "offer_slots",
+      "ask_name",
+      "ask_phone",
+      "ask_email",
+      "ask_coverage",
+      "ask_visit_type",
+      "ask_final_confirmation",
+      "execute_booking",
+      "execute_cancel",
+      "execute_reschedule"
+    ],
+    "isConsentOrNegation": false
+  },
+  {
+    "id": "learn-0002",
+    "category": "rechazo_tratado_como_confirmacion",
+    "severity": "grave",
+    "source": "reporte_pandito",
+    "learnedOn": "2026-12-17",
+    "inboundKind": "texto",
+    "context": {
+      "hasConfirmedBooking": false,
+      "humanIntervened": true,
+      "bookingFlowOpen": true,
+      "afterReminder": false,
+      "dataAlreadyGiven": true
+    },
+    "observedAction": "ask_final_confirmation",
+    "expectedActions": [
+      "close_rejected",
+      "transfer_human",
+      "queue_human"
+    ],
+    "forbiddenActions": [
+      "ask_service",
+      "ask_date",
+      "offer_slots",
+      "ask_name",
+      "ask_phone",
+      "ask_email",
+      "ask_coverage",
+      "ask_visit_type",
+      "ask_final_confirmation",
+      "execute_booking",
+      "execute_cancel",
+      "execute_reschedule"
+    ],
+    "isConsentOrNegation": true
+  },
+  {
+    "id": "learn-0003",
+    "category": "saludo_tras_recordatorio_sin_contexto",
+    "severity": "media",
+    "source": "reporte_pandito",
+    "learnedOn": "2026-12-17",
+    "inboundKind": "texto",
+    "context": {
+      "hasConfirmedBooking": true,
+      "humanIntervened": false,
+      "bookingFlowOpen": false,
+      "afterReminder": true,
+      "dataAlreadyGiven": true
+    },
+    "observedAction": "generic_unknown_prompt",
+    "expectedActions": [
+      "answer_admin",
+      "close_politely",
+      "keep_appointment"
+    ],
+    "forbiddenActions": [
+      "ask_service",
+      "ask_date",
+      "offer_slots",
+      "ask_name",
+      "ask_phone",
+      "ask_email",
+      "ask_coverage",
+      "ask_visit_type",
+      "ask_final_confirmation",
+      "execute_booking",
+      "execute_cancel",
+      "execute_reschedule"
+    ],
+    "isConsentOrNegation": false
+  },
+  {
+    "id": "learn-0004",
+    "category": "posposicion_perseguida",
+    "severity": "media",
+    "source": "reporte_pandito",
+    "learnedOn": "2026-12-17",
+    "inboundKind": "texto",
+    "context": {
+      "hasConfirmedBooking": false,
+      "humanIntervened": false,
+      "bookingFlowOpen": true,
+      "afterReminder": false,
+      "dataAlreadyGiven": false
+    },
+    "observedAction": "ask_name",
+    "expectedActions": [
+      "close_deferred"
+    ],
+    "forbiddenActions": [
+      "ask_service",
+      "ask_date",
+      "offer_slots",
+      "ask_name",
+      "ask_phone",
+      "ask_email",
+      "ask_coverage",
+      "ask_visit_type",
+      "ask_final_confirmation",
+      "execute_booking",
+      "execute_cancel",
+      "execute_reschedule"
+    ],
+    "isConsentOrNegation": true
+  }
+]
