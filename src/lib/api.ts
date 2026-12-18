@@ -502,6 +502,33 @@ export interface WaitlistResult { ok: true; waitlist: { id: string; status: 'wai
 export interface AuthUser { id: string; email: string; role: Role; tenantId: string | null; name?: string | null }
 export interface Health { ok: boolean; service: string; env: string; demo: boolean; bindings: { db: boolean; media: boolean; assets: boolean } }
 
+// ---------- Invitaciones al panel (POST /api/auth/invitations) ----------
+// Contrato real (worker/routes/user-invite.ts): solo clinic_admin y
+// superadmin; clinic_admin invita doctor/receptionist a SU consultorio
+// (el servidor toma el tenant de la sesión e ignora el del cuerpo) y
+// solo superadmin puede invitar clinic_admin y debe mandar tenantId.
+// Crear una invitación revoca la pendiente previa de ese correo en el
+// consultorio y manda el enlace (72 h, un solo uso) por correo: la
+// respuesta nunca trae el token ni el enlace, solo el estado del envío.
+export type InvitableRole = 'clinic_admin' | 'doctor' | 'receptionist';
+export interface CreateInvitationInput {
+  email: string; fullName: string; role: InvitableRole;
+  /** Solo superadmin: consultorio destino. clinic_admin no lo manda. */
+  tenantId?: string;
+}
+/** email.status del servidor (SendStatus de Resend): 'sent' es el único
+ *  envío real; el resto significa que el correo NO salió aunque la
+ *  invitación sí quedó creada (HTTP 202). String abierto a propósito:
+ *  un estado futuro se muestra tal cual, nunca como enviado. */
+export type InvitationEmailStatus = 'sent' | 'failed' | 'test_logged' | 'not_configured' | 'unknown_maybe_sent' | (string & {});
+export interface CreateInvitationResult {
+  invitation: {
+    id: string; email: string; fullName: string; role: InvitableRole;
+    tenantId: string; expiresAt: string;
+  };
+  email: { status: InvitationEmailStatus; provider: string };
+}
+
 // ---------- Google Calendar (espejo opcional, /api/admin/google) ----------
 export type GoogleDoctorStatusValue = 'not_configured' | 'disconnected' | 'connected' | 'error';
 export interface GoogleDoctorStatus {
@@ -589,6 +616,12 @@ export const authApi = {
       return r;
     } catch (e) { if (gen === sessionGeneration) sessionUser = null; throw e; }
   },
+  // Invitar a una persona al panel. OJO: withAdminTenant solo propaga
+  // ?tenantId= a /api/admin/*, no a /api/auth/*; por eso el superadmin
+  // manda el tenantId en el cuerpo (la vista Equipo lo lee de la URL
+  // del panel, donde el selector ya lo dejó elegido).
+  createInvitation: (input: CreateInvitationInput) =>
+    apiPost<CreateInvitationResult>('/api/auth/invitations', input),
 };
 // Admin: respuestas genéricas a propósito (el panel define sus vistas); rutas según CONTRACT.md.
 // El tenant sale de la sesión; solo superadmin puede operar otro con ?tenantId=

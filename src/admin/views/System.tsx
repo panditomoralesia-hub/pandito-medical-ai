@@ -542,13 +542,13 @@ function AutomationsTab({ toast }: { toast: Toast }) {
 }
 
 // Variables reales del motor de plantillas (worker/integrations/templates.ts + seed).
-const TEMPLATE_VARS = ['patient_name', 'service_name', 'doctor_name', 'date', 'time', 'clinic_name', 'code', 'manage_url', 'booking_url', 'appointment_code', 'appointment_date', 'appointment_time'];
+const TEMPLATE_VARS = ['patient_name', 'service_name', 'doctor_name', 'date', 'time', 'clinic_name', 'code', 'manage_url', 'booking_url', 'appointment_code', 'appointment_date', 'appointment_time', 'reminder_label'];
 const PREVIEW_VALUES: Record<string, string> = {
   patient_name: 'Paciente Demo', service_name: 'Chequeo ginecológico completo',
   doctor_name: 'Dra. Blanca Carranza', date: 'lunes 4 de enero de 2027', time: '4:40 p.m.',
   clinic_name: 'Ginecología Integral Gto', code: 'PM-DEMO01',
   manage_url: 'el enlace seguro de tu comprobante de reserva', booking_url: 'https://ejemplo.demo/',
-  appointment_code: 'PM-DEMO01', appointment_date: 'lunes 4 de enero de 2027', appointment_time: '4:40 p.m.',
+  appointment_code: 'PM-DEMO01', appointment_date: 'lunes 4 de enero de 2027', appointment_time: '4:40 p.m.', reminder_label: 'de hoy',
 };
 // Igual que el motor (renderTemplate): variable desconocida se borra del
 // mensaje, no se queda literal. La vista previa lo refleja tal cual.

@@ -8,10 +8,15 @@
 // autoridad de permisos.
 //
 // API (backend):
-// - GET  /api/admin/results -> { results: ResultItem[] }
+// - GET  /api/admin/results -> { results: ResultItem[], truncated, limit }
+//   Solo los 100 más recientes; truncated=true avisa que hay más y que
+//   la búsqueda/filtro de esta vista solo revisan esos 100 cargados.
+//   Las candidatas vienen también con patientId ya asignado (mientras
+//   está pendiente) para poder corregir la paciente antes de aprobar.
 // - POST /api/admin/results (multipart: file, title?, patientName?,
-//   patientId?) — el helper JSON no manda FormData, así que va con fetch
-//   directo same-origin; el ?tenantId= de la URL solo se propaga para
+//   patientId?) -> result.duplicateSha256 avisa si la huella SHA-256
+//   ya existía viva en el consultorio (no bloquea; se avisa en la vista).
+//   El ?tenantId= de la URL solo se propaga para
 //   superadmin, igual que hace withAdminTenant en lib/api (un tenantId
 //   ajeno en la URL no debe romperle el panel a una usuaria normal).
 // - POST /api/admin/results/:id/match { patientId }
@@ -23,8 +28,8 @@
 //   ambos canales están utilizables; la liga permite 5 descargas.
 //   Revocar/vencer borra el archivo de R2: ya no se puede reenviar.
 import { useRef, useState } from 'react';
-import { CheckCircle2, Eye, FileUp, RotateCcw, Send, ShieldOff, UserCheck } from 'lucide-react';
-import { Alert, Badge, Button, Input, Label } from '../../components';
+import { CheckCircle2, Eye, FileUp, RotateCcw, Search, Send, ShieldOff, UserCheck, X } from 'lucide-react';
+import { Alert, Badge, Button, Input, Label, Select } from '../../components';
 import { apiGet, apiPost, errMsg, type Role } from '../../lib/api';
 import { fmtWhen, LoadState, PageHeader, useLoad, type Toast } from '../ui';
 
@@ -107,8 +112,36 @@ function tipoArchivo(r: ResultItem): string | null {
   return ext && ext.length <= 5 ? ext : null;
 }
 
-async function subirResultado(form: FormData): Promise<void> {
-  await apiPost('/api/admin/results', form);
+/** Aviso del servidor: la huella SHA-256 ya existía en el consultorio. */
+interface DuplicateSha256 {
+  count: number;
+  existingStatus?: string | null;
+  existingCreatedAt?: string | null;
+}
+interface SubidaRespuesta {
+  result?: { duplicateSha256?: DuplicateSha256 | null };
+}
+
+async function subirResultado(form: FormData): Promise<SubidaRespuesta> {
+  return apiPost<SubidaRespuesta>('/api/admin/results', form);
+}
+
+/**
+ * Confirmación dentro de la tarjeta del resultado (nada de diálogo
+ * nativo del navegador: algunos navegadores/automatizaciones lo
+ * descartan y el click parecía no hacer nada, sin error visible).
+ * Una sola a la vez; se pinta junto a los botones de su acción.
+ */
+type TipoConfirmacion = 'match' | 'approve' | 'resend' | 'revoke';
+interface ConfirmacionTarjeta {
+  resultId: string;
+  tipo: TipoConfirmacion;
+  /** Misma clave que `busy` («id:approve», «id:match:patientId»…). */
+  clave: string;
+  pregunta: string;
+  confirmarLabel: string;
+  peligro?: boolean;
+  patientId?: string;
 }
 
 /** Vencido = revocado por el barrido con la fecha de vencimiento ya
@@ -116,6 +149,78 @@ async function subirResultado(form: FormData): Promise<void> {
 function esVencido(r: ResultItem): boolean {
   return r.status === 'revoked' && Boolean(r.tokenExpiresAt)
     && Date.parse(String(r.tokenExpiresAt)) <= Date.now();
+}
+
+/**
+ * Edad del pendiente: cuánto lleva esperando confirmación/aprobación
+ * desde que se subió. Badge siempre visible en pendientes (no solo al
+ * envejecer) para que ninguno se pudra en la lista sin que se note;
+ * a partir de 3 días pasa a rojo. Sin fecha válida no se inventa edad.
+ */
+function edadPendiente(r: ResultItem): { label: string; tone: 'gold' | 'red' } | null {
+  if (r.status !== 'pending_match' && r.status !== 'pending_approval') return null;
+  const desde = r.createdAt ? Date.parse(r.createdAt) : NaN;
+  if (!Number.isFinite(desde)) return null;
+  const ms = Math.max(0, Date.now() - desde);
+  const horas = Math.floor(ms / 3_600_000);
+  const dias = Math.floor(horas / 24);
+  const label = dias >= 1
+    ? `Pendiente hace ${dias} ${dias === 1 ? 'día' : 'días'}`
+    : horas >= 1
+      ? `Pendiente hace ${horas} h`
+      : 'Pendiente hace menos de 1 h';
+  return { label, tone: dias >= 3 ? 'red' : 'gold' };
+}
+
+/** Búsqueda en cliente sin acentos ni mayúsculas («maria» halla «María»). */
+function normalizarBusqueda(v: string): string {
+  return v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/\s+/g, ' ');
+}
+
+type FiltroResultados = 'todos' | 'pendientes' | 'pending_match' | 'pending_approval' | 'approved' | 'revoked';
+const FILTRO_OPCIONES: { value: FiltroResultados; label: string }[] = [
+  { value: 'todos', label: 'Todos' },
+  { value: 'pendientes', label: 'Pendientes (confirmar o aprobar)' },
+  { value: 'pending_match', label: 'Falta confirmar paciente' },
+  { value: 'pending_approval', label: 'Pendiente de aprobación' },
+  { value: 'approved', label: 'Aprobados' },
+  { value: 'revoked', label: 'Revocados o vencidos' },
+];
+
+function pasaFiltro(r: ResultItem, filtro: FiltroResultados): boolean {
+  if (filtro === 'todos') return true;
+  if (filtro === 'pendientes') return r.status === 'pending_match' || r.status === 'pending_approval';
+  return r.status === filtro;
+}
+
+function pasaBusqueda(r: ResultItem, q: string): boolean {
+  if (!q) return true;
+  const texto = normalizarBusqueda([
+    r.title, r.originalFilename, r.patientName,
+    ...(Array.isArray(r.candidates) ? r.candidates.map((c) => c.fullName) : []),
+  ].filter(Boolean).join(' '));
+  return q.split(' ').every((palabra) => texto.includes(palabra));
+}
+
+/** Respuesta de aprobar/reenviar: `notified` manda en el toast. */
+interface AvisoRespuesta { notified?: boolean }
+type MensajeAccion = string | ((res: AvisoRespuesta) => { msg: string; ok?: boolean | 'info' });
+
+/**
+ * Toast según `notified`: aprobar/reenviar puede dejar el resultado
+ * aprobado pero SIN aviso entregado (correo/Messenger fallaron o no
+ * hay canal). Decir «aprobado»/«reenviado» a secas haría creer que la
+ * paciente ya tiene su liga; con notified=false va aviso ámbar y el
+ * siguiente paso (reintentar el reenvío). Sin el campo (servidor
+ * viejo) tampoco se promete entrega.
+ */
+function toastAviso(accionHecha: string, reintento: string): MensajeAccion {
+  return (res) => res?.notified === true
+    ? { msg: `${accionHecha} y aviso enviado a la paciente.` }
+    : {
+        msg: `${accionHecha}, pero el aviso NO se pudo enviar a la paciente. ${reintento}`,
+        ok: 'info',
+      };
 }
 
 /** URL de vista previa autenticada; ?tenantId= solo para superadmin,
@@ -134,13 +239,26 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
   // aprueba — no mostrarle un botón que siempre respondería 403.
   const puedeAprobar = role === 'doctor' || role === 'superadmin';
   const { data, error, loading, refreshing, reload } = useLoad(
-    () => apiGet<{ results: ResultItem[] }>('/api/admin/results'));
+    () => apiGet<{ results: ResultItem[]; truncated?: boolean; limit?: number }>('/api/admin/results'));
   const results = Array.isArray(data?.results) ? data.results : [];
+  // truncated del servidor manda; sin bandera (servidor viejo) no se
+  // infiere del tope: exactamente 100 podría ser la lista completa.
+  const truncated = data?.truncated === true;
+  const limiteLista = typeof data?.limit === 'number' && data.limit > 0 ? data.limit : 100;
+  const [busqueda, setBusqueda] = useState('');
+  const [filtro, setFiltro] = useState<FiltroResultados>('todos');
+  const q = normalizarBusqueda(busqueda);
+  const visibles = results.filter((r) => pasaFiltro(r, filtro) && pasaBusqueda(r, q));
+  const hayFiltroActivo = filtro !== 'todos' || q.length > 0;
 
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState('');
   const [patientName, setPatientName] = useState('');
   const [uploadError, setUploadError] = useState<string | null>(null);
+  // Aviso persistente de duplicado por huella tras subir (el toast se
+  // va; esto queda hasta elegir otro archivo o subir de nuevo).
+  const [uploadWarning, setUploadWarning] = useState<string | null>(null);
+  const [confirmacion, setConfirmacion] = useState<ConfirmacionTarjeta | null>(null);
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   // Acción en curso por resultado («id:approve», «id:match:patientId»…):
@@ -150,6 +268,7 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
   async function onUpload(e: React.FormEvent) {
     e.preventDefault();
     setUploadError(null);
+    setUploadWarning(null);
     if (!file) { setUploadError('Elige el archivo del resultado (PDF, JPG o PNG).'); return; }
     const okTipo = /^(application\/pdf|image\/jpe?g|image\/png)$/i.test(file.type)
       || /\.(pdf|jpe?g|png)$/i.test(file.name);
@@ -161,10 +280,17 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
     if (patientName.trim()) form.append('patientName', patientName.trim());
     setUploading(true);
     try {
-      await subirResultado(form);
+      const subida = await subirResultado(form);
       setFile(null); setTitle(''); setPatientName('');
       if (fileRef.current) fileRef.current.value = '';
-      toast('Resultado subido. Revisa que la paciente sea la correcta antes de aprobarlo.');
+      const dup = subida?.result?.duplicateSha256;
+      if (dup && dup.count > 0) {
+        const aviso = `Ojo: este archivo ya existía en el consultorio (huella SHA-256 idéntica a ${dup.count} resultado${dup.count === 1 ? '' : 's'} anterior${dup.count === 1 ? '' : 'es'}${dup.existingStatus ? `; el más reciente está «${etiqueta(STATUS_LABEL, dup.existingStatus)}»` : ''}${dup.existingCreatedAt ? `, subido ${fmtWhen(dup.existingCreatedAt)}` : ''}). Se subió igual: revisa si es un duplicado antes de aprobarlo.`;
+        setUploadWarning(aviso);
+        toast(aviso, 'info');
+      } else {
+        toast('Resultado subido. Revisa que la paciente sea la correcta antes de aprobarlo.');
+      }
       void reload();
     } catch (err) {
       setUploadError(errMsg(err));
@@ -173,22 +299,84 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
     }
   }
 
-  async function accion(clave: string, fn: () => Promise<unknown>, exito: string) {
+  async function accion(clave: string, fn: () => Promise<AvisoRespuesta>, exito: MensajeAccion) {
     if (busy) return;
     setBusy(clave);
     try {
-      await fn();
-      toast(exito);
+      const res = await fn();
+      // El mensaje puede depender de la respuesta (notified al
+      // aprobar/reenviar): no todo 200 significa «aviso entregado».
+      const mensaje = typeof exito === 'function' ? exito(res ?? {}) : { msg: exito };
+      toast(mensaje.msg, mensaje.ok);
       void reload();
     } catch (err) {
       toast(`No se pudo completar la acción: ${errMsg(err)}`, false);
       void reload(); // el estado real manda: puede haber cambiado en servidor
     } finally {
       setBusy(null);
+      setConfirmacion(null);
     }
   }
 
   const nombrePaciente = (r: ResultItem) => r.patientName?.trim() || 'la paciente';
+
+  function ejecutarConfirmacion(r: ResultItem, conf: ConfirmacionTarjeta) {
+    if (conf.tipo === 'match' && conf.patientId) {
+      void accion(conf.clave,
+        () => apiPost<AvisoRespuesta>(`/api/admin/results/${encodeURIComponent(r.id)}/match`, { patientId: conf.patientId }),
+        'Paciente confirmada para este resultado.');
+    } else if (conf.tipo === 'approve') {
+      void accion(conf.clave,
+        () => apiPost<AvisoRespuesta>(`/api/admin/results/${encodeURIComponent(r.id)}/approve`),
+        toastAviso('Resultado aprobado',
+          'Revisa su correo/Messenger y usa «Reenviar aviso» para intentarlo de nuevo.'));
+    } else if (conf.tipo === 'resend') {
+      void accion(conf.clave,
+        () => apiPost<AvisoRespuesta>(`/api/admin/results/${encodeURIComponent(r.id)}/resend`),
+        toastAviso('Acceso nuevo generado',
+          'La liga anterior ya no sirve: vuelve a tocar «Reenviar aviso» hasta que salga, o avísale por otro medio.'));
+    } else if (conf.tipo === 'revoke') {
+      void accion(conf.clave,
+        () => apiPost<AvisoRespuesta>(`/api/admin/results/${encodeURIComponent(r.id)}/revoke`),
+        'Acceso revocado y archivo borrado.');
+    }
+  }
+
+  /** Panel de confirmación de ESTA tarjeta, junto a su acción. */
+  function panelConfirmacion(r: ResultItem, tipos: TipoConfirmacion[]) {
+    if (!confirmacion || confirmacion.resultId !== r.id || !tipos.includes(confirmacion.tipo)) {
+      return null;
+    }
+    const conf = confirmacion;
+    const enCurso = busy === conf.clave;
+    return (
+      <div className="a-accent-bg mt-3 rounded-2xl px-4 py-3 text-sm" role="alert">
+        <p className="leading-relaxed">{conf.pregunta}</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button size="sm" variant={conf.peligro ? 'danger' : undefined}
+            className="w-full sm:w-auto" disabled={busy !== null && !enCurso}
+            loading={enCurso}
+            onClick={() => ejecutarConfirmacion(r, conf)}>
+            {conf.confirmarLabel}
+          </Button>
+          <Button size="sm" variant="ghost" className="w-full sm:w-auto"
+            disabled={enCurso} onClick={() => setConfirmacion(null)}>
+            Cancelar
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  // Huellas repetidas entre lo cargado (no revocados): badge en la
+  // tarjeta por si el aviso de la subida ya no está en pantalla. Solo
+  // revisa los cargados; el aviso autoritativo es el de la subida.
+  const huellasVivas = new Map<string, number>();
+  for (const r of results) {
+    if (r.sha256Short && r.status !== 'revoked') {
+      huellasVivas.set(r.sha256Short, (huellasVivas.get(r.sha256Short) ?? 0) + 1);
+    }
+  }
 
   return (
     <div className="mx-auto max-w-3xl">
@@ -206,7 +394,7 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
             <Label htmlFor="resultados-archivo">Archivo (PDF, JPG o PNG, máx. 15 MB)</Label>
             <Input id="resultados-archivo" ref={fileRef} type="file"
               accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
-              onChange={(e) => { setFile(e.target.files?.[0] ?? null); setUploadError(null); }} />
+              onChange={(e) => { setFile(e.target.files?.[0] ?? null); setUploadError(null); setUploadWarning(null); }} />
             {file && (
               <p className="a-muted mt-1.5 break-all text-xs">
                 {file.name}{fmtTamano(file.size) ? ` · ${fmtTamano(file.size)}` : ''}
@@ -229,6 +417,7 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
               placeholder="Ej. Laboratorios de control" />
           </div>
           {uploadError && <Alert tone="error">{uploadError}</Alert>}
+          {uploadWarning && <Alert tone="info">{uploadWarning}</Alert>}
           <Button type="submit" size="lg" className="w-full sm:w-auto" loading={uploading}>
             <FileUp className="size-5" aria-hidden /> Subir resultado
           </Button>
@@ -241,6 +430,54 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
       </section>
 
       <h2 className="mt-8 font-serif text-2xl">Resultados subidos</h2>
+
+      {data !== null && results.length > 0 && (
+        <div className="mt-4 grid gap-3">
+          {truncated && (
+            <Alert tone="info">
+              Se muestran los {limiteLista} resultados más recientes y hay más antiguos que no
+              aparecen aquí. La búsqueda y el filtro de abajo solo revisan estos {limiteLista}{' '}
+              cargados, no todo el historial.
+            </Alert>
+          )}
+          <div className="grid gap-3 sm:grid-cols-[1fr_16rem]">
+            <div>
+              <Label htmlFor="resultados-buscar">Buscar en los resultados cargados</Label>
+              <div className="relative">
+                <Search className="a-muted pointer-events-none absolute left-4 top-1/2 size-5 -translate-y-1/2" aria-hidden />
+                <Input id="resultados-buscar" type="search" autoComplete="off"
+                  className={`${busqueda ? 'pl-11 pr-14' : 'pl-11'} [&::-webkit-search-cancel-button]:hidden [&::-webkit-search-decoration]:hidden`}
+                  placeholder="Paciente, título o archivo…"
+                  value={busqueda} onChange={(e) => setBusqueda(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && busqueda) { e.preventDefault(); setBusqueda(''); }
+                  }} />
+                {busqueda && (
+                  <button type="button" onClick={() => setBusqueda('')} aria-label="Limpiar búsqueda"
+                    className="a-muted absolute right-1 top-1/2 grid size-11 -translate-y-1/2 cursor-pointer place-items-center rounded-full motion-safe:transition hover:bg-black/5 dark:hover:bg-white/10">
+                    <X className="size-5" aria-hidden />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div>
+              <Label htmlFor="resultados-filtro">Filtrar por estado</Label>
+              <Select id="resultados-filtro" value={filtro}
+                onChange={(e) => setFiltro(e.target.value as FiltroResultados)}>
+                {FILTRO_OPCIONES.map((o) => (
+                  <option key={o.value} value={o.value}>{o.label}</option>
+                ))}
+              </Select>
+            </div>
+          </div>
+          <p className="a-muted text-sm" role="status" aria-live="polite" aria-atomic="true">
+            {hayFiltroActivo
+              ? `${visibles.length} de ${results.length} resultados cargados con ese filtro${truncated ? ` (hay más antiguos fuera de los ${limiteLista} cargados)` : ''}.`
+              : `${results.length} ${results.length === 1 ? 'resultado cargado' : 'resultados cargados'}${truncated ? `, los ${limiteLista} más recientes` : ''}.`}
+          </p>
+        </div>
+      )}
+
       <div className="mt-4">
         <LoadState
           loading={loading} error={error} refreshing={refreshing} hasData={data !== null}
@@ -250,12 +487,26 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
           loadingLabel="Cargando resultados…"
           onRetry={() => void reload()}
         >
+          {visibles.length === 0 ? (
+            <div className="a-surface rounded-[28px] p-5 text-center shadow-xl sm:p-6">
+              <p className="font-serif text-lg">Ningún resultado cargado coincide</p>
+              <p className="a-muted mx-auto mt-1 max-w-md text-sm leading-relaxed">
+                Prueba con otro nombre o quita el filtro.
+                {truncated && ` Ojo: solo se buscaron los ${limiteLista} más recientes; uno más antiguo no aparecería aquí.`}
+              </p>
+              <Button variant="outline" className="mt-4"
+                onClick={() => { setBusqueda(''); setFiltro('todos'); }}>
+                Ver todos los cargados
+              </Button>
+            </div>
+          ) : (
           <ul className="grid gap-4">
-            {results.map((r) => {
+            {visibles.map((r) => {
               const candidates = Array.isArray(r.candidates) ? r.candidates : [];
               const puedeElegir = candidates.length > 0
                 && r.status !== 'approved' && r.status !== 'revoked';
               const ocupado = busy !== null && busy.startsWith(`${r.id}:`);
+              const pendiente = edadPendiente(r);
               const meta = [
                 tipoArchivo(r),
                 fmtTamano(r.sizeBytes),
@@ -286,6 +537,13 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
                         {etiqueta(MATCH_LABEL, r.matchStatus)}
                       </Badge>
                     )}
+                    {pendiente && (
+                      <Badge tone={pendiente.tone}>{pendiente.label}</Badge>
+                    )}
+                    {r.sha256Short && r.status !== 'revoked'
+                      && (huellasVivas.get(r.sha256Short) ?? 0) > 1 && (
+                      <Badge tone="gold">Posible duplicado (misma huella)</Badge>
+                    )}
                   </div>
                   <p className="mt-2 text-sm">
                     {r.patientId
@@ -315,18 +573,19 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
                               <Button size="sm" variant="outline" className="w-full sm:w-auto"
                                 disabled={ocupado}
                                 loading={busy === `${r.id}:match:${c.id}`}
-                                onClick={() => {
-                                  if (!window.confirm(`¿Confirmas que este resultado es de ${c.fullName}?`)) return;
-                                  void accion(`${r.id}:match:${c.id}`,
-                                    () => apiPost(`/api/admin/results/${encodeURIComponent(r.id)}/match`, { patientId: c.id }),
-                                    'Paciente confirmada para este resultado.');
-                                }}>
+                                onClick={() => setConfirmacion({
+                                  resultId: r.id, tipo: 'match', clave: `${r.id}:match:${c.id}`,
+                                  patientId: c.id,
+                                  pregunta: `¿Confirmas que este resultado es de ${c.fullName}?`,
+                                  confirmarLabel: 'Sí, es esta paciente',
+                                })}>
                                 <UserCheck className="size-4" aria-hidden /> Es esta paciente
                               </Button>
                             )}
                           </li>
                         ))}
                       </ul>
+                      {panelConfirmacion(r, ['match'])}
                     </div>
                   )}
 
@@ -345,20 +604,19 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
                   {r.status === 'pending_approval' && !puedeAprobar && (
                     <p className="a-muted mt-4 text-sm leading-relaxed">
                       Listo para aprobación: la doctora revisa la vista previa y aprueba el
-                      envío desde su cuenta. Administración no puede abrir el archivo.
-                      Administración no puede aprobar resultados.
+                      envío desde su cuenta. Administración no puede aprobar resultados
+                      ni abrir el archivo.
                     </p>
                   )}
                   {r.status === 'pending_approval' && puedeAprobar && (
                     <div className="mt-4">
                       <Button className="w-full sm:w-auto" disabled={ocupado || !r.patientId} title={!r.patientId?'Primero confirma a qué paciente pertenece':ocupado?'Espera a que termine la acción en curso':undefined}
                         loading={busy === `${r.id}:approve`}
-                        onClick={() => {
-                          if (!window.confirm(`¿Ya revisaste la vista previa? ¿Aprobar el envío de este resultado a ${nombrePaciente(r)}? La liga permite hasta 5 descargas y vence en 30 días.`)) return;
-                          void accion(`${r.id}:approve`,
-                            () => apiPost(`/api/admin/results/${encodeURIComponent(r.id)}/approve`),
-                            'Resultado aprobado.');
-                        }}>
+                        onClick={() => setConfirmacion({
+                          resultId: r.id, tipo: 'approve', clave: `${r.id}:approve`,
+                          pregunta: `¿Ya revisaste la vista previa? ¿Aprobar el envío de este resultado a ${nombrePaciente(r)}? La liga permite hasta 5 descargas y vence en 30 días.`,
+                          confirmarLabel: 'Sí, aprobar envío',
+                        })}>
                         <CheckCircle2 className="size-5" aria-hidden /> Aprobar envío
                       </Button>
                       {!r.patientId && (
@@ -366,31 +624,42 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
                           Primero confirma a qué paciente pertenece; sin eso no se puede aprobar.
                         </p>
                       )}
+                      {panelConfirmacion(r, ['approve'])}
+                    </div>
+                  )}
+
+                  {r.status === 'approved' && !r.notifiedAt && (
+                    <div className="mt-4">
+                      <Alert tone="info">
+                        Aprobado, pero el aviso a la paciente no consta enviado. Usa
+                        «Reenviar aviso» hasta que salga; sin ese aviso no tiene la liga ni el código.
+                      </Alert>
                     </div>
                   )}
 
                   {r.status === 'approved' && (
-                    <div className="mt-4 flex flex-wrap gap-2">
+                    <div className="mt-4">
+                    <div className="flex flex-wrap gap-2">
                       <Button variant="outline" className="flex-1 sm:flex-none" disabled={ocupado}
                         loading={busy === `${r.id}:resend`}
-                        onClick={() => {
-                          if (!window.confirm('¿Reenviar el acceso? La liga y el código anteriores dejan de servir y el contador de descargas empieza de nuevo.')) return;
-                          void accion(`${r.id}:resend`,
-                            () => apiPost(`/api/admin/results/${encodeURIComponent(r.id)}/resend`),
-                            'Aviso reenviado a la paciente.');
-                        }}>
+                        onClick={() => setConfirmacion({
+                          resultId: r.id, tipo: 'resend', clave: `${r.id}:resend`,
+                          pregunta: '¿Reenviar el acceso? La liga y el código anteriores dejan de servir y el contador de descargas empieza de nuevo.',
+                          confirmarLabel: 'Sí, reenviar aviso',
+                        })}>
                         <Send className="size-4" aria-hidden /> Reenviar aviso
                       </Button>
                       <Button variant="danger" className="flex-1 sm:flex-none" disabled={ocupado}
                         loading={busy === `${r.id}:revoke`}
-                        onClick={() => {
-                          if (!window.confirm(`¿Revocar el acceso de ${nombrePaciente(r)} a este resultado? Ya no podrá abrirlo y el archivo se borrará del almacenamiento: para mandarlo otra vez habría que subirlo de nuevo.`)) return;
-                          void accion(`${r.id}:revoke`,
-                            () => apiPost(`/api/admin/results/${encodeURIComponent(r.id)}/revoke`),
-                            'Acceso revocado y archivo borrado.');
-                        }}>
+                        onClick={() => setConfirmacion({
+                          resultId: r.id, tipo: 'revoke', clave: `${r.id}:revoke`, peligro: true,
+                          pregunta: `¿Revocar el acceso de ${nombrePaciente(r)} a este resultado? Ya no podrá abrirlo y el archivo se borrará del almacenamiento: para mandarlo otra vez habría que subirlo de nuevo.`,
+                          confirmarLabel: 'Sí, revocar acceso',
+                        })}>
                         <ShieldOff className="size-4" aria-hidden /> Revocar acceso
                       </Button>
+                    </div>
+                    {panelConfirmacion(r, ['resend', 'revoke'])}
                     </div>
                   )}
 
@@ -408,6 +677,7 @@ export default function Results({ toast, role }: { toast: Toast; role: Role }) {
               );
             })}
           </ul>
+          )}
         </LoadState>
       </div>
     </div>

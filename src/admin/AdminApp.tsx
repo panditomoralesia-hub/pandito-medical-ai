@@ -3,7 +3,7 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import {
   CalendarDays, Clock, FlaskConical, Globe, HeartPulse, KeyRound, LayoutDashboard, LogOut, Menu, MessagesSquare,
-  Moon, RefreshCw, ShieldCheck, TrendingUp, Stethoscope, Sun, Users, Wallet, WifiOff, X, Bot,
+  Moon, RefreshCw, ShieldCheck, TrendingUp, Stethoscope, Sun, UserPlus, Users, Wallet, WifiOff, X, Bot,
 } from 'lucide-react';
 import { Alert, Badge, Button, Input, Label, Spinner } from '../components';
 import { adminApi, apiDelete, apiGet, apiPost, ApiError, authApi, errMsg, type AuthUser } from '../lib/api';
@@ -24,8 +24,8 @@ import type { Toast } from './ui';
 // sessionStorage no se recarga nada y el ViewErrorBoundary lo dice tal
 // cual; recargaVistaYaIntentada solo vale true si la marca prueba que
 // la recarga automática ya ocurrió en esta sesión.
-type View = 'dashboard' | 'agenda' | 'pacientes' | 'resultados' | 'servicios' | 'horarios' | 'finanzas' | 'pagina' | 'conversaciones' | 'crm' | 'simulador' | 'sistema' | 'cuenta';
-const VIEW_IDS: View[] = ['dashboard', 'agenda', 'pacientes', 'resultados', 'conversaciones', 'crm', 'simulador', 'servicios', 'horarios', 'finanzas', 'pagina', 'sistema', 'cuenta'];
+type View = 'dashboard' | 'agenda' | 'pacientes' | 'resultados' | 'servicios' | 'horarios' | 'finanzas' | 'pagina' | 'conversaciones' | 'crm' | 'simulador' | 'sistema' | 'equipo' | 'cuenta';
+const VIEW_IDS: View[] = ['dashboard', 'agenda', 'pacientes', 'resultados', 'conversaciones', 'crm', 'simulador', 'servicios', 'horarios', 'finanzas', 'pagina', 'sistema', 'equipo', 'cuenta'];
 const CLAVE_RECARGA_VISTA = 'pandito-admin-view-chunk-reload';
 let recargaVistaYaIntentada = false;
 function lazyView<P>(id: View, load: () => Promise<{ default: ComponentType<P> }>) {
@@ -80,6 +80,7 @@ const Conversations = lazyView('conversaciones', () => import('./views/Conversat
 const Crm = lazyView('crm', () => import('./views/Crm'));
 const Simulator = lazyView('simulador', () => import('./views/Simulator'));
 const System = lazyView('sistema', () => import('./views/System'));
+const Invitations = lazyView('equipo', () => import('./views/Invitations'));
 import './admin.css';
 
 // adminOnly: solo clinic_admin/superadmin. sinRecepcion: doctor,
@@ -97,6 +98,7 @@ const NAV: { id: View; label: string; icon: typeof LayoutDashboard; adminOnly?: 
   { id: 'finanzas', label: 'Finanzas', icon: Wallet, adminOnly: true },
   { id: 'pagina', label: 'Editor de página', icon: Globe, adminOnly: true },
   { id: 'sistema', label: 'IA e integraciones', icon: Bot, adminOnly: true },
+  { id: 'equipo', label: 'Equipo e invitaciones', icon: UserPlus, adminOnly: true },
   { id: 'cuenta', label: 'Mi cuenta', icon: KeyRound },
 ];
 const ROLE_LABEL: Record<string, string> = {
@@ -117,7 +119,7 @@ interface TenantOption { id: string; slug: string; name: string; status: string;
 // red de seguridad, no la fuente de verdad de cada vista: ante la duda
 // pregunta, nunca bloquea en silencio.
 const CAMPO_EXCLUIDO_RE = /filter|filtro|buscar|search/i;
-const IDS_EXCLUIDOS = new Set(['superadmin-tenant-id', 'superadmin-tenant-select', 'hr-clinic', 'site-clinic', 'cuenta-actual', 'cuenta-nueva', 'cuenta-confirmar', 'cuenta-mfa-password', 'cuenta-mfa-code', 'admin-mfa-code']);
+const IDS_EXCLUIDOS = new Set(['superadmin-tenant-id', 'superadmin-tenant-select', 'hr-clinic', 'site-clinic', 'cuenta-actual', 'cuenta-nueva', 'cuenta-confirmar', 'cuenta-mfa-password', 'cuenta-mfa-code', 'admin-mfa-code', 'equipo-nombre', 'equipo-correo', 'equipo-correo-confirmar', 'equipo-rol']);
 const SELECTORES_CLINICA = new Set(['hr-clinic', 'site-clinic']);
 type CampoEditable = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLElement;
 function esCampoEditable(el: EventTarget | null): el is CampoEditable {
@@ -1049,6 +1051,7 @@ export default function AdminApp() {
             {activeView === 'finanzas' && isAdmin && <Finance toast={toastVista} />}
             {activeView === 'pagina' && isAdmin && <SiteEditor toast={toastVista} />}
             {activeView === 'sistema' && isAdmin && <System toast={toastVista} />}
+            {activeView === 'equipo' && isAdmin && <Invitations toast={toastVista} role={user.role} />}
             </Suspense>
             {activeView === 'cuenta' && (
               <Cuenta user={user} toast={toast}

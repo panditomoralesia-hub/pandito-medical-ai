@@ -7,9 +7,11 @@
  * DeepSeek nunca es fuente de verdad para precio, horario o cita.
  */
 
+import { validateInesDecisionWithXState } from './ines-xstate-machine';
+
 export type ConversationIntent =
   | 'emergency' | 'results' | 'clinical' | 'human' | 'cancel' | 'reschedule'
-  | 'consulta_sola' | 'info' | 'preparation' | 'booking' | 'data'
+  | 'consulta_sola' | 'info' | 'preparation' | 'booking' | 'data' | 'defer'
   | 'privacy' | 'thanks' | 'greeting' | 'confusion' | 'unknown';
 
 export type ConversationStage =
@@ -172,7 +174,15 @@ function finish(partial: Omit<ConversationDecision, 'invariantViolations' | 'req
   return {
     ...rest,
     requiresModel: partial.requiresModel ?? false,
-    invariantViolations: validateConversationReply(partial.reply, { activeFlow, action: partial.action }),
+    invariantViolations: [
+      ...validateConversationReply(partial.reply, { activeFlow, action: partial.action }),
+      // XState: la pareja etapa/acción debe ser transición permitida.
+      ...validateInesDecisionWithXState({
+        stage: partial.stage, action: partial.action,
+        canBook: partial.canBook, requiresHuman: partial.requiresHuman,
+        missingCount: partial.missing.length,
+      }),
+    ],
   };
 }
 
@@ -209,6 +219,24 @@ export function decideConversationTurn(
   if (has(t, /\b(que puedo tomar|que medicina|dosis|ibuprofeno|paracetamol|antibiotico|tengo infeccion|es normal que)\b/)) {
     return finish({ ...base, intent: 'clinical', stage: 'human_queue', action: 'queue_human', requiresHuman: true,
       reply: 'Para cuidarle bien, eso debe revisarlo la doctora o el consultorio 🙏 Ya paso su mensaje a una persona.', reasonCodes: ['clinico_sin_diagnosticar'] });
+  }
+
+  // «Checo mis horarios y te aviso» (2026-12-17): difiere, no
+  // eligió horario. Cierre amable sin presionar ni pedir datos,
+  // aunque el flujo traiga un horario anotado de antes.
+  const deferral =
+    /\b(checo|reviso|consulto|pregunto|pienso)\b[^.]{0,60}\b(y|luego|despues)\b[^.]{0,20}\b(le|te)?\s*(aviso|confirmo|escribo)\b/.test(t) ||
+    /\b(dejeme|dejame|permitame)\b[^.]{0,30}\b(checar|revisar|consultar|pensar|pensarlo)\b/.test(t) ||
+    /\b(necesito|voy a|tengo que)\b[^.]{0,30}\b(checar|revisar|consultar|pensar|pensarlo)\b/.test(t) ||
+    /\blo (pienso|consulto|reviso|checo)\b/.test(t) ||
+    /\b(luego|mas tarde|al rato|despues)\b[^.]{0,25}\b(le|te)?\s*(aviso|confirmo|escribo)\b/.test(t);
+  const explicitChoice =
+    /\b(aparteme|apartemelo|anoteme|agendeme|ese mero|me queda bien)\b/.test(t) ||
+    /\b(lunes|martes|miercoles|jueves|viernes|hoy|manana)\b[^.]{0,30}\b(4:40|5:20|6:00|6:40|7:20|8:00)\b/.test(t);
+  if (deferral && !explicitChoice) {
+    return finish({ ...base, intent: 'defer', stage: 'closed', action: 'close_politely',
+      reply: 'Claro, con gusto 😊 Cuando revise me avisa y le confirmo el horario que le acomode.',
+      reasonCodes: ['diferir_sin_presionar', 'no_asumir_horario'] });
   }
 
   const cancelNegation = has(t, /\b(no cancele|no la cancele|no quiero cancelar|claro que no|no la muevas|no reagende)\b/);
@@ -401,9 +429,9 @@ export const SIMULATOR_CASES: SimulatorCase[] = [
   c('cancel-10','Cancelar y reagendar','Cancelar otra','Cancele la cita del martes','cancel','confirm_cancel_target'),
 
   c('cierre-01','No insistir','Gracias','Gracias','thanks','close_politely',undefined,undefined,['agendar']),
-  c('cierre-02','No insistir','Muchas gracias','Muchas gracias','thanks','close_politely'),
+  c('cierre-02','No insistir','Checo y aviso','Checo mis horarios y te aviso','defer','close_politely',active({ slotLabel: 'lunes 4 de enero 5:20 p.m.' }),['Cuando revise me avisa'],['nombre','5:20']),
   c('cierre-03','No insistir','Adiós','Adiós','thanks','close_politely'),
-  c('cierre-04','No insistir','Hasta luego','Hasta luego','thanks','close_politely'),
+  c('cierre-04','No insistir','Déjeme checar','Déjeme checar y le aviso','defer','close_politely',active({ slotLabel: 'lunes 6:00 p.m.' }),['Cuando revise me avisa'],['nombre completo']),
   c('cierre-05','No insistir','Solo ubicación','¿Dónde están?','info','answer_info',undefined,undefined,['agendar']),
   c('cierre-06','No insistir','Solo incluye','¿Qué incluye?','info','answer_info',undefined,undefined,['agendar']),
   c('cierre-07','No insistir','Solo requisitos','¿Puedo ir reglando?','preparation','answer_info',undefined,undefined,['agendar']),

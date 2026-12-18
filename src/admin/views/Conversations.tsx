@@ -4,13 +4,16 @@ import {
   Search, Send, UserRound, X, Zap,
 } from 'lucide-react';
 import { Alert, Button, Input, Textarea } from '../../components';
-import { adminApi, ApiError, errMsg } from '../../lib/api';
+import { adminApi, ApiError, errMsg, fmtMoney } from '../../lib/api';
 import { fmtDay, fmtWhen, LoadState, PageHeader, useLoad, type Toast } from '../ui';
 
 // Bandeja Messenger + correo (SIN automatización WhatsApp, orden de
-// Pandito; el 956 509 1964 es solo contacto humano visible).
+// Pandito; el teléfono del consultorio es solo contacto humano).
 // La API de conversaciones no acepta búsqueda/filtros por query: devuelve
-// hasta 200 hilos y aquí se busca/filtra en cliente sobre lo cargado.
+// hasta 200 hilos (esperando persona primero) con total real del tenant y
+// truncated del servidor; aquí se busca/filtra en cliente sobre lo cargado
+// y si truncated, el aviso lo dice (conteos/búsqueda son solo de lo
+// cargado, puede haber chats más antiguos fuera de la lista).
 // La ventana de 24 h de Messenger se calcula del último mensaje ENTRANTE
 // del hilo abierto (la lista no trae ese dato, así que no se finge ahí).
 // Abrir un hilo lo marca leído por el propio GET .../messages: el
@@ -60,6 +63,13 @@ interface Conversation {
   waiting_human?: number | boolean;
   waitingSince?: string | null;
   waiting_since?: string | null;
+}
+interface ConversationsResponse {
+  conversations: Conversation[];
+  /** Total real del tenant; null/ausente = servidor sin conteo. */
+  total?: number | null;
+  /** true = la lista se recortó al tope y hay chats fuera. */
+  truncated?: boolean;
 }
 interface Message {
   id: string;
@@ -250,42 +260,141 @@ const initialsOf = (name: string) => name.trim().split(/\s+/).slice(0,2).map(x=>
 const clockOf = (iso?: string | null) => { const t=parseTime(iso); return t===null?'':new Intl.DateTimeFormat('es-MX',{timeZone:'America/Mexico_City',hour:'numeric',minute:'2-digit',hour12:true}).format(t); };
 const shortStatus = (c: Conversation) => isClosedConv(c) ? 'Cerrada' : waitingHuman(c) ? 'Esperando persona' : aiHandling(c) ? 'Inés atiende' : 'Atiende humano';
 
-// Respuestas rápidas: solo datos confirmados. Se pegan en el cuadro para
+// Respuestas rápidas en usted, sin datos fijos: precio, servicio,
+// doctora, dirección, teléfono y horario se derivan de /meta +
+// /business-hours del tenant (buildQuickReplies). Si un dato no viene
+// de la API, esa respuesta/cláusula simplemente no se ofrece: nunca se
+// rellena con el dato de otro consultorio. Se pegan en el cuadro para
 // revisarlas antes de enviar; nunca se mandan solas.
-const QUICK_REPLIES: { label: string; text: string }[] = [
-  {
-    label: 'Chequeo $1,200 · qué incluye',
-    text: 'Hola, gracias por escribirnos. Nuestro servicio principal es el chequeo ginecológico completo con la Dra. Blanca Carranza, por $1,200 MXN. Incluye consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico. Es el precio permanente. ¿Te gustaría que te ayude a agendar?',
-  },
-  {
-    label: 'Dirección y horario',
-    text: 'Estamos en Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto. La consulta es de lunes a viernes; la primera cita es a las 4:40 pm y la última a las 8:00 pm.',
-  },
-  {
-    label: 'Agendar chequeo',
-    text: 'Con gusto te ayudo a agendar tu chequeo ginecológico completo ($1,200 MXN). ¿Me compartes tu nombre completo y qué día de lunes a viernes te queda mejor? Reviso la disponibilidad y te confirmo por aquí.',
-  },
-  {
+export interface QuickReplyFacts {
+  serviceName?: string | null;
+  serviceDescription?: string | null;
+  priceCents?: number | null;
+  currency?: string | null;
+  doctorName?: string | null;
+  address?: string | null;
+  phone?: string | null;
+  /** Horario ya formateado («lunes a viernes, de 4:40 p. m. a …»). */
+  scheduleLabel?: string | null;
+  /** Días de atención («lunes a viernes») para pedir día al agendar. */
+  daysLabel?: string | null;
+}
+export interface QuickReply { label: string; text: string }
+
+const cleanFact = (v?: string | null): string | null => {
+  const t = typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '';
+  return t || null;
+};
+const sentence = (t: string): string => (/[.!?]$/.test(t) ? t : `${t}.`);
+
+export function buildQuickReplies(facts: QuickReplyFacts = {}): QuickReply[] {
+  const service = cleanFact(facts.serviceName);
+  const description = cleanFact(facts.serviceDescription);
+  const doctor = cleanFact(facts.doctorName);
+  const address = cleanFact(facts.address);
+  const phone = cleanFact(facts.phone);
+  const schedule = cleanFact(facts.scheduleLabel);
+  const days = cleanFact(facts.daysLabel);
+  const price = typeof facts.priceCents === 'number' && facts.priceCents > 0
+    ? fmtMoney(facts.priceCents) : null;
+  const currency = cleanFact(facts.currency) ?? 'MXN';
+  const priceLabel = price ? `${price} ${currency}` : null;
+  const replies: QuickReply[] = [];
+
+  if (service) {
+    replies.push({
+      label: priceLabel ? `${service} ${priceLabel} · qué incluye` : `${service} · información`,
+      text: [
+        'Hola, gracias por escribirnos.',
+        `Nuestro servicio principal es ${service}${doctor ? ` con ${doctor}` : ''}${priceLabel ? `, por ${priceLabel}` : ''}.`,
+        ...(description ? [`Incluye: ${sentence(description)}`] : []),
+        '¿Desea que le ayude a agendar?',
+      ].join(' '),
+    });
+  }
+  if (address || schedule) {
+    replies.push({
+      label: 'Dirección y horario',
+      text: [
+        ...(address ? [`Estamos en ${sentence(address)}`] : []),
+        ...(schedule ? [`Nuestro horario de atención es ${sentence(schedule)}`] : []),
+      ].join(' '),
+    });
+  }
+  replies.push({
+    label: service ? `Agendar ${service}` : 'Agendar cita',
+    text: `Con gusto le ayudo a agendar${service ? ` ${service}` : ' su cita'}${priceLabel ? ` (${priceLabel})` : ''}. ¿Me comparte su nombre completo y qué día${days ? ` de ${days}` : ''} le queda mejor? Reviso la disponibilidad y le confirmo por aquí.`,
+  });
+  replies.push({
     label: 'Reagendar o cancelar',
-    text: 'Claro, te ayudo con eso. ¿Me compartes tu nombre completo y el día y la hora de tu cita actual para localizarla?',
-  },
-  {
-    label: 'Precio y pago',
-    text: 'El chequeo ginecológico completo cuesta $1,200 MXN, precio permanente. Las formas de pago están por confirmar; en cuanto tengamos ese dato te lo compartimos por aquí.',
-  },
-  {
-    label: 'Teléfono / WhatsApp contacto',
-    text: 'Nuestro teléfono y WhatsApp de contacto directo es 956 509 1964, con la Dra. Blanca Carranza. Por ahí te atiende una persona del consultorio; la automatización de citas es solo por Messenger.',
-  },
-  {
-    label: 'Te atiende una persona',
-    text: 'Gracias por tu mensaje. Te atiende una persona del equipo; revisamos tu mensaje y te respondemos por aquí. Si es una duda clínica, la pasamos con la doctora para que te oriente correctamente.',
-  },
-];
+    text: 'Claro, le ayudo con eso. ¿Me comparte su nombre completo y el día y la hora de su cita actual para localizarla?',
+  });
+  if (service && priceLabel) {
+    replies.push({
+      label: 'Precio',
+      text: `${service} cuesta ${priceLabel}. ¿Desea que le ayude a agendar?`,
+    });
+  }
+  if (phone) {
+    replies.push({
+      label: 'Teléfono de contacto',
+      text: `Nuestro teléfono de contacto directo es ${phone}${doctor ? `, con ${doctor}` : ''}. Por ahí le atiende una persona del consultorio.`,
+    });
+  }
+  replies.push({
+    label: 'Le atiende una persona',
+    text: 'Gracias por su mensaje. Le atiende una persona del equipo; revisamos su mensaje y le respondemos por aquí. Si es una duda clínica, la pasamos con el equipo médico para que le oriente.',
+  });
+  return replies;
+}
+
+interface MetaClinic { id?: string; address?: string | null; city?: string | null; phone?: string | null; isActive?: number | boolean; is_active?: number | boolean }
+interface MetaDoctor { id?: string; clinicId?: string | null; fullName?: string | null; full_name?: string | null; isActive?: number | boolean; is_active?: number | boolean }
+interface MetaService { id?: string; clinicId?: string | null; doctorId?: string | null; name?: string | null; description?: string | null; priceCents?: number | null; price_cents?: number | null; currency?: string | null; isActive?: number | boolean; is_active?: number | boolean }
+interface BusinessHour { clinicId?: string | null; doctorId?: string | null; dayOfWeek?: number; day_of_week?: number; openTime?: string; open_time?: string; closeTime?: string; close_time?: string; isActive?: number | boolean; is_active?: number | boolean }
+
+const isActiveRow = (r: { isActive?: number | boolean; is_active?: number | boolean }): boolean =>
+  flag(r.isActive ?? r.is_active) !== false;
+const DAY_NAMES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+const timeLabel = (hhmm?: string): string | null => {
+  const m = /^(\d{1,2}):(\d{2})/.exec(hhmm ?? '');
+  if (!m) return null;
+  const h = Number(m[1]); const min = m[2];
+  if (h > 23 || Number(min) > 59) return null;
+  const suffix = h < 12 ? 'a. m.' : 'p. m.';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}:${min} ${suffix}`;
+};
+/** Agrupa días consecutivos con el mismo bloque («lunes a viernes, de
+ *  4:40 p. m. a 8:40 p. m.»); bloques distintos se listan por día. */
+export function scheduleLabels(hours: BusinessHour[]): { scheduleLabel: string | null; daysLabel: string | null } {
+  const blocks = hours
+    .filter(isActiveRow)
+    .map((h) => ({
+      day: h.dayOfWeek ?? h.day_of_week,
+      open: timeLabel(h.openTime ?? h.open_time),
+      close: timeLabel(h.closeTime ?? h.close_time),
+    }))
+    .filter((b): b is { day: number; open: string; close: string } =>
+      typeof b.day === 'number' && b.day >= 0 && b.day <= 6 && !!b.open && !!b.close)
+    .sort((a, b) => a.day - b.day || a.open.localeCompare(b.open));
+  if (!blocks.length) return { scheduleLabel: null, daysLabel: null };
+  const days = [...new Set(blocks.map((b) => b.day))].sort((a, b) => a - b);
+  const consecutive = days.every((d, i) => i === 0 || d === days[i - 1] + 1);
+  const daysLabel = days.length === 1 ? DAY_NAMES[days[0]]
+    : consecutive && days.length > 2 ? `${DAY_NAMES[days[0]]} a ${DAY_NAMES[days[days.length - 1]]}`
+    : days.map((d) => DAY_NAMES[d]).join(', ').replace(/, ([^,]*)$/, ' y $1');
+  const sameBlock = blocks.every((b) => b.open === blocks[0].open && b.close === blocks[0].close)
+    && blocks.length === days.length;
+  const scheduleLabel = sameBlock
+    ? `${daysLabel}, de ${blocks[0].open} a ${blocks[0].close}`
+    : blocks.map((b) => `${DAY_NAMES[b.day]} de ${b.open} a ${b.close}`).join('; ');
+  return { scheduleLabel, daysLabel };
+}
 
 export default function Conversations({ toast }: { toast: Toast }) {
   const { data, error, loading, reload, setData } = useLoad(
-    () => adminApi.conversations<{ conversations: Conversation[] }>());
+    () => adminApi.conversations<ConversationsResponse>());
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mobileThread, setMobileThread] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -321,6 +430,10 @@ export default function Conversations({ toast }: { toast: Toast }) {
   // está apagada en Sistema. null = sin dato (rol sin acceso admin).
   const [aiMotor, setAiMotor] = useState<{ configured: boolean; enabled: boolean; mode: string; model: string } | null>(null);
   const [lastNotice, setLastNotice] = useState<{ conversationId: string; delivery?: string; sent?: boolean; detail: string } | null>(null);
+  // Hechos del tenant para respuestas rápidas (sin datos fijos): sin
+  // respuesta de la API quedan solo las genéricas en usted.
+  const [quickFacts, setQuickFacts] = useState<QuickReplyFacts>({});
+  const quickReplies = useMemo(() => buildQuickReplies(quickFacts), [quickFacts]);
   // Auto-refresco: encendido por defecto, pausable a mano. lastUpdatedAt
   // es cuándo el PANEL leyó bien la lista por última vez (no una conexión
   // con Messenger). autoError guarda el último fallo sin toast repetido.
@@ -379,6 +492,12 @@ export default function Conversations({ toast }: { toast: Toast }) {
   }, [data]);
 
   const conversations = useMemo(() => data?.conversations ?? [], [data]);
+  // Total/truncated mandan del servidor; sin campo (servidor viejo) el
+  // total se desconoce y el recorte solo es posible al llenar el tope.
+  const totalConversations = typeof data?.total === 'number' && Number.isFinite(data.total)
+    ? Math.max(data.total, conversations.length) : null;
+  const listTruncated = data?.truncated ?? conversations.length >= 200;
+  const listTruncationKnown = typeof data?.truncated === 'boolean';
   const selected = conversations.find((c) => c.id === selectedId) ?? null;
 
   // Conteos honestos sobre los hilos CARGADOS (tope 200 de la API): las
@@ -517,10 +636,45 @@ export default function Conversations({ toast }: { toast: Toast }) {
     setConfigStale(!ok && configKnownRef.current);
   }
   useEffect(() => { void loadChannelConfig(); }, []);
+  useEffect(() => {
+    let vivo = true;
+    void (async () => {
+      const [metaR, hoursR] = await Promise.allSettled([
+        adminApi.meta<{ clinics?: MetaClinic[]; doctors?: MetaDoctor[]; services?: MetaService[] }>(),
+        adminApi.businessHours<{ businessHours?: BusinessHour[] }>(),
+      ]);
+      if (!vivo) return;
+      const meta = metaR.status === 'fulfilled' ? metaR.value : null;
+      const service = (meta?.services ?? []).find(isActiveRow) ?? null;
+      const doctor = (meta?.doctors ?? []).find(
+        (d) => isActiveRow(d) && (!service?.doctorId || d.id === service.doctorId),
+      ) ?? null;
+      const clinic = (meta?.clinics ?? []).find(
+        (cl) => isActiveRow(cl) && (!service?.clinicId || cl.id === service.clinicId),
+      ) ?? null;
+      const hours = hoursR.status === 'fulfilled' ? (hoursR.value.businessHours ?? []) : [];
+      const ownHours = clinic?.id
+        ? hours.filter((h) => !h.clinicId || h.clinicId === clinic.id)
+        : hours;
+      setQuickFacts({
+        serviceName: service?.name ?? null,
+        serviceDescription: service?.description ?? null,
+        priceCents: service?.priceCents ?? service?.price_cents ?? null,
+        currency: service?.currency ?? null,
+        doctorName: doctor?.fullName ?? doctor?.full_name ?? null,
+        address: [clinic?.address, clinic?.city].filter(Boolean).join(', ') || null,
+        phone: clinic?.phone ?? null,
+        ...scheduleLabels(ownHours),
+      });
+    })();
+    return () => { vivo = false; };
+  }, []);
 
   function patchConversation(id: string, patch: Partial<Conversation>) {
+    // total/truncated del servidor se conservan: parchear un hilo no
+    // cambia cuántos chats hay ni si la lista venía recortada.
     setData((prev) => prev
-      ? { conversations: prev.conversations.map((c) => (c.id === id ? { ...c, ...patch } : c)) }
+      ? { ...prev, conversations: prev.conversations.map((c) => (c.id === id ? { ...c, ...patch } : c)) }
       : prev);
   }
 
@@ -625,7 +779,7 @@ export default function Conversations({ toast }: { toast: Toast }) {
     setRefreshing(true);
     try {
       const [r] = await Promise.all([
-        adminApi.conversations<{ conversations: Conversation[] }>(),
+        adminApi.conversations<ConversationsResponse>(),
         loadChannelConfig(),
       ]);
       setData(r);
@@ -662,7 +816,7 @@ export default function Conversations({ toast }: { toast: Toast }) {
     setAutoRefreshing(true);
     const mutationAtStart = mutationSeqRef.current;
     try {
-      const r = await adminApi.conversations<{ conversations: Conversation[] }>();
+      const r = await adminApi.conversations<ConversationsResponse>();
       // Si mientras leía la persona envió o pausó/reactivó la IA, esta
       // lista es anterior a ese parche: se descarta y el siguiente ciclo
       // trae la fresca. No se cuenta como fallo ni se mueve el sello.
@@ -959,7 +1113,14 @@ export default function Conversations({ toast }: { toast: Toast }) {
               <div className="mt-2 flex gap-1.5 overflow-x-auto pb-1" role="group" aria-label="Filtrar conversaciones">
                 {FILTERS.map(f=><button key={f.id} type="button" aria-pressed={filter===f.id} onClick={()=>setFilter(f.id)} className={`wa-chip ${filter===f.id?'wa-chip-on':''}`}>{f.label} · {f.count}</button>)}
               </div>
-              <p className="a-muted mt-1 text-[11px]">{filtered.length} de {conversations.length} chats cargados{conversations.length>=200?' · tope 200, puede haber más antiguos':''}</p>
+              <p className="a-muted mt-1 text-[11px]">{filtered.length} de {conversations.length} chats cargados{totalConversations!==null?` · ${totalConversations} en total`:''}</p>
+              {listTruncated && (
+                <p role="status" className="mt-1 rounded-lg bg-amber-50 px-2 py-1.5 text-[11px] font-semibold text-amber-900">
+                  {listTruncationKnown && totalConversations!==null
+                    ? `Lista recortada: se cargaron ${conversations.length} de ${totalConversations} chats (esperando persona primero). La búsqueda, los filtros y los conteos son solo de los cargados; puede haber chats más antiguos fuera de la lista.`
+                    : 'La lista llegó al tope de 200 chats cargados y puede haber más antiguos fuera de ella; la búsqueda, los filtros y los conteos son solo de los cargados.'}
+                </p>
+              )}
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto">
               {filtered.length===0 ? <div className="px-5 py-10 text-center"><p className="font-serif text-lg">Ningún chat coincide</p><Button size="sm" variant="outline" className="mt-4" onClick={()=>{setQuery('');setFilter('all');}}>Ver todas</Button></div> :
@@ -1030,7 +1191,7 @@ export default function Conversations({ toast }: { toast: Toast }) {
               <footer className="wa-composer">
                 {lastNotice?.conversationId===selected.id && <Alert tone={lastNotice.sent?'success':lastNotice.delivery==='queued_test'||lastNotice.delivery==='accepted_by_zapier'||lastNotice.delivery==='accepted_by_zernio'?'info':'error'} className="mb-2">{lastNotice.detail}</Alert>}
                 <div className="mb-2 flex gap-1.5 overflow-x-auto pb-1" aria-label="Respuestas rápidas">
-                  {QUICK_REPLIES.map(q=><button key={q.label} type="button" title={isClosed?'Conversación cerrada: no se puede responder':sending?'Espera a que termine el envío':undefined} disabled={sending||isClosed} onClick={()=>insertQuickReply(q.text)} className="wa-chip shrink-0 disabled:opacity-50"><Zap className="size-3.5" />{q.label}</button>)}
+                  {quickReplies.map(q=><button key={q.label} type="button" title={isClosed?'Conversación cerrada: no se puede responder':sending?'Espera a que termine el envío':undefined} disabled={sending||isClosed} onClick={()=>insertQuickReply(q.text)} className="wa-chip shrink-0 disabled:opacity-50"><Zap className="size-3.5" />{q.label}</button>)}
                 </div>
                 <div className="flex items-end gap-2">
                   <Textarea ref={textareaRef} className="wa-input max-h-[110px] flex-1" rows={2} value={reply} disabled={isClosed} aria-label="Responder como persona" placeholder={isClosed?'Conversación cerrada':'Escribe un mensaje…'} onChange={(e)=>setReply(e.target.value)} onKeyDown={(e)=>{if(e.key==='Enter'&&(e.metaKey||e.ctrlKey))void send();}} />
