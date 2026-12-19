@@ -69,12 +69,12 @@ describe('Punto 2: tenant real sin textos demo ni negación de correo', () => {
     // Disclaimer conserva horario/pago/contacto y afirma los avisos.
     expect(site.disclaimer).toContain('primera cita 4:40 pm');
     expect(site.disclaimer).toContain('Formas de pago por confirmar');
-    expect(site.disclaimer).toMatch(/confirmación y (?:tus )?recordatorios te llegan por correo y por Messenger/i);
+    expect(site.disclaimer).toMatch(/confirmación y sus recordatorios le llegan por correo y por Messenger/i);
     // FAQ de confirmación: respuesta vigente completa.
     const confirmFaq = site.faq.find(f => /confirmación o recordatorio/i.test(f.question));
     expect(confirmFaq?.answer).toBe(CONFIRMACION_REAL);
     expect(confirmFaq?.answer).toMatch(/correo electrónico \(obligatorio\)/);
-    expect(confirmFaq?.answer).toMatch(/recordatorios de las 9:00 a\. m\. del día de tu cita y 2 h antes/);
+    expect(confirmFaq?.answer).toMatch(/recordatorios de las 9:00 a\. m\. del día de su cita y 2 h antes/);
     expect(confirmFaq?.answer).toMatch(/Messenger cuando ese canal está vinculado/);
     // FAQ de agendar conserva el flujo y ya no niega el correo.
     const agendar = site.faq.find(f => f.question === '¿Cómo agendo?');

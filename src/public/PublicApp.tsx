@@ -300,7 +300,7 @@ function SitePage() {
         <div className="flex shrink-0 items-center gap-2">
           {site.whatsapp && <a href={whatsappHref(site.whatsapp)} target="_blank" rel="noreferrer" aria-label={`WhatsApp del consultorio: ${site.whatsapp}`}
             className="grid size-11 place-items-center rounded-full border border-[var(--site-accent)] bg-white/80 text-[var(--site-accent-strong)] transition hover:bg-[var(--site-accent-tint)] sm:hidden"><MessageCircle className="size-5" /></a>}
-          <span className="hidden sm:inline-flex"><Button className="site-cta-btn" disabled={apiDown} onClick={() => openBooking(star?.id)}><CalendarCheck2 className="size-4 shrink-0" /> Agenda tu cita</Button></span>
+          <span className="hidden sm:inline-flex"><Button className="site-cta-btn" disabled={apiDown} onClick={() => openBooking(star?.id)}><CalendarCheck2 className="size-4 shrink-0" /> Agende su cita</Button></span>
           <button className="grid size-11 cursor-pointer place-items-center rounded-full bg-[var(--site-primary-tint)] text-[var(--site-primary-strong)] lg:hidden"
             aria-label={menuOpen ? 'Cerrar menú' : 'Abrir menú'} aria-expanded={menuOpen} aria-controls="menu-movil" onClick={() => setMenuOpen(!menuOpen)}>
             {menuOpen ? <X className="size-5" /> : <Menu className="size-5" />}</button>
@@ -310,12 +310,12 @@ function SitePage() {
         {NAV.map(([href, label]) => <a key={href} href={href} onClick={() => setMenuOpen(false)}
           className="block rounded-2xl px-4 py-3 font-medium text-ink/80 transition hover:bg-[var(--site-soft)]">{label}</a>)}
         <Button className="site-cta-btn mt-2 w-full" size="lg" disabled={apiDown} onClick={() => { setMenuOpen(false); openBooking(star?.id); }}>
-          <CalendarCheck2 className="size-5 shrink-0" /> Agenda tu cita</Button>
+          <CalendarCheck2 className="size-5 shrink-0" /> Agende su cita</Button>
       </nav>}
     </header>
 
     {apiDown && <div className="mx-auto max-w-6xl px-4 pt-4 sm:px-6">
-      <Alert tone="info"><strong>Agenda no disponible por el momento:</strong> el servicio de citas no respondió, así que la reserva en línea está desactivada. Puedes explorar la página e intentarlo de nuevo en unos minutos.</Alert></div>}
+      <Alert tone="info"><strong>Agenda no disponible por el momento:</strong> el servicio de citas no respondió, así que la reserva en línea está desactivada. Puede explorar la página e intentarlo de nuevo en unos minutos.</Alert></div>}
 
     {/* Solo las secciones van en el landmark principal: header y footer fuera. */}
     <main id="contenido" tabIndex={-1}>
@@ -347,11 +347,11 @@ function SitePage() {
           </p>}
           <p className="fade-up-3 mt-4 max-w-xl text-lg leading-relaxed text-ink/80">
             {doctorName ? <>Con la <strong className="font-semibold text-ink">{doctorName}</strong>{doctorTitle ? ` (${doctorTitle})` : ''}. </> : ''}
-            Todo tu chequeo en una sola cita: elige tu horario en línea en unos pasos, sin filas y sin llamadas.
+            Todo su chequeo en una sola cita: elija su horario en línea en unos pasos, sin filas y sin llamadas.
           </p>
           <div className="fade-up-3 mt-6 flex flex-col gap-3 sm:flex-row sm:flex-wrap">
             <Button size="lg" className="site-cta-btn w-full text-base shadow-[0_18px_36px_-14px_color-mix(in_srgb,var(--site-primary)_70%,transparent)] sm:w-auto" disabled={apiDown} onClick={() => openBooking(star?.id)}>
-              <CalendarCheck2 className="size-5 shrink-0" /> {site.heroCta || 'Agenda tu cita'}{starPrice ? ` · ${starPrice}` : ''}</Button>
+              <CalendarCheck2 className="size-5 shrink-0" /> {site.heroCta || 'Agende su cita'}{starPrice ? ` · ${starPrice}` : ''}</Button>
             {site.messengerUrl
               ? <a href={site.messengerUrl} target="_blank" rel="noreferrer"
                   className="site-btn-outline site-cta-btn inline-flex min-h-[52px] w-full items-center justify-center gap-2 rounded-full border px-7 font-semibold transition sm:w-auto">
@@ -373,7 +373,7 @@ function SitePage() {
             </ul>
           </div>}
           <ul className="fade-up-3 mt-5 flex flex-wrap gap-x-5 gap-y-2 text-sm font-medium text-ink/80">
-            {['Precio permanente, sin sorpresas', 'Al confirmar ves tu código de cita en pantalla', 'Cancela o reagenda con tu enlace seguro'].map(t =>
+            {['Precio permanente, sin sorpresas', 'Al confirmar ve su código de cita en pantalla', 'Cancele o reagende con su enlace seguro'].map(t =>
               <li key={t} className="flex items-center gap-1.5"><ShieldCheck className="size-4 shrink-0 text-[var(--site-accent-strong)]" />{t}</li>)}
           </ul>
           {site.whatsapp && <p className="fade-up-3 mt-4"><a href={whatsappHref(site.whatsapp)} target="_blank" rel="noreferrer" aria-label={`WhatsApp del consultorio: ${site.whatsapp}`}
@@ -381,13 +381,13 @@ function SitePage() {
           {site.availabilityDemo !== false && <p className="fade-up-3 mt-4 max-w-xl rounded-2xl border border-[var(--site-accent-tint)] bg-white/85 px-4 py-3 text-[13px] leading-relaxed text-ink/80" role="note">
             {!showDemo ? <>
               <strong className="font-semibold text-[var(--site-accent-strong)]">Disponibilidad en línea:</strong>{' '}
-              puede no reflejar citas agendadas fuera de esta página, así que el horario que elijas queda sujeto a
-              confirmación del consultorio. Tu confirmación y tus recordatorios te llegan por correo y por Messenger
+              puede no reflejar citas agendadas fuera de esta página, así que el horario que elija queda sujeto a
+              confirmación del consultorio. Su confirmación y sus recordatorios le llegan por correo y por Messenger
               cuando ese canal está vinculado.
             </> : <>
               <strong className="font-semibold text-[var(--site-accent-strong)]">Disponibilidad de ejemplo (demo):</strong>{' '}
               los horarios mostrados aún no reflejan las citas ya agendadas en el consultorio. La disponibilidad real se
-              mostrará al conectar el espejo de Google Calendar; mientras tanto, el horario que elijas quedará sujeto a confirmación.
+              mostrará al conectar el espejo de Google Calendar; mientras tanto, el horario que elija quedará sujeto a confirmación.
             </>}
           </p>}
           {site.disclaimer && <p className="fade-up-3 mt-4 max-w-xl text-[13px] leading-relaxed text-ink/75 [overflow-wrap:anywhere]"><RichText text={site.disclaimer} /></p>}
@@ -402,7 +402,7 @@ function SitePage() {
             <div aria-hidden className="absolute -right-10 -top-10 size-36 rounded-full bg-[var(--site-accent-tint)] opacity-70 blur-2xl" />
             <div className="relative">
               <DoctorPhoto photoUrl={site.doctorPhotoUrl} doctorName={doctorName} />
-              <p className="mt-5 text-center font-serif text-[30px] font-semibold leading-tight">{doctorName || 'Tu doctora'}</p>
+              <p className="mt-5 text-center font-serif text-[30px] font-semibold leading-tight">{doctorName || 'Su doctora'}</p>
               {doctorTitle && <p className="mt-1 text-center text-sm font-semibold uppercase tracking-[.14em] text-[var(--site-accent-strong)]">{doctorTitle} · {site.clinicName}</p>}
               <div className="mx-auto mt-5 h-px w-24 bg-gradient-to-r from-transparent via-gold-soft to-transparent" />
               {scheduleLine && <div className="mt-5 rounded-3xl border border-[var(--site-accent-tint)] bg-white/85 p-4">
@@ -424,12 +424,12 @@ function SitePage() {
     </section>
 
     {/* ---------- Cómo funciona ---------- */}
-    <section aria-label="Cómo agendar tu cita" className="relative border-y border-[#eeddc9] bg-white/70 py-10">
+    <section aria-label="Cómo agendar su cita" className="relative border-y border-[#eeddc9] bg-white/70 py-10">
       <div className="site-reveal mx-auto grid max-w-6xl gap-6 px-4 sm:grid-cols-3 sm:px-6">
         {[
-          ['1', 'Elige tu horario', scheduleLine || 'Consulta los horarios disponibles en línea.'],
-          ['2', 'Deja tus datos', 'Nombre y contacto, sin crear cuenta.'],
-          ['3', 'Recibe tu código de cita', `Al confirmar lo ves en pantalla, con tu enlace seguro para cancelar o reagendar.${!showDemo ? ' Tu confirmación y tus recordatorios te llegan por correo y por Messenger cuando ese canal está vinculado.' : site.availabilityDemo !== false ? ' Mientras la disponibilidad sea de ejemplo, los avisos por correo o Messenger están en prueba y aún no se envían.' : ''}`],
+          ['1', 'Elija su horario', scheduleLine || 'Consulte los horarios disponibles en línea.'],
+          ['2', 'Deje sus datos', 'Nombre y contacto, sin crear cuenta.'],
+          ['3', 'Reciba su código de cita', `Al confirmar lo ve en pantalla, con su enlace seguro para cancelar o reagendar.${!showDemo ? ' Su confirmación y sus recordatorios le llegan por correo y por Messenger cuando ese canal está vinculado.' : site.availabilityDemo !== false ? ' Mientras la disponibilidad sea de ejemplo, los avisos por correo o Messenger están en prueba y aún no se envían.' : ''}`],
         ].map(([n, t, d]) => <div key={n} className="flex gap-4">
           <span aria-hidden className="grid size-12 shrink-0 place-items-center rounded-t-full rounded-b-2xl border border-[#e7d3ae] bg-gradient-to-br from-white to-[#f7efe3] font-serif text-[22px] font-semibold italic text-[var(--site-primary-strong)] shadow-sm">{n}</span>
           <span><span className="block font-serif text-[22px] font-semibold leading-snug">{t}</span>
@@ -442,7 +442,7 @@ function SitePage() {
     <section id="doctora" className="scroll-mt-24 bg-white/60 py-16 sm:py-20">
       <div className="site-reveal mx-auto grid max-w-6xl gap-12 px-4 sm:px-6 lg:grid-cols-2">
         <div>
-          <SectionHead eyebrow="Conócela" title={doctorName ? `Hola, soy ${doctorName}` : 'Tu doctora'} />
+          <SectionHead eyebrow="Conócela" title={doctorName ? `Hola, soy ${doctorName}` : 'Su doctora'} />
           <p className="site-dropcap mt-5 text-lg leading-relaxed text-ink/80">{site.about || 'Información por confirmar.'}</p>
           {doctorTitle && <p className="mt-4 flex items-center gap-2 font-semibold text-[var(--site-accent-strong)]"><Stethoscope className="size-5 shrink-0" /> {doctorTitle} · {site.clinicName}</p>}
           <Button className="site-cta-btn mt-7" variant="secondary" disabled={apiDown} onClick={() => openBooking(star?.id)}>Agendar consulta con ella</Button>
@@ -461,7 +461,7 @@ function SitePage() {
     {/* ---------- Qué incluye el chequeo (antes «Especialidades») ---------- */}
     <section id="especialidades" className="scroll-mt-24 py-16 sm:py-20">
       <div className="site-reveal mx-auto max-w-6xl px-4 sm:px-6">
-        <SectionHead center eyebrow={star?.duration ? `Todo en una sola cita de ${star.duration} minutos` : 'Todo en una sola cita'} title="Qué incluye tu chequeo" />
+        <SectionHead center eyebrow={star?.duration ? `Todo en una sola cita de ${star.duration} minutos` : 'Todo en una sola cita'} title="Qué incluye su chequeo" />
         {includeCards.length === 0
           ? <div className="mx-auto mt-10 max-w-xl text-center"><p className="text-ink/80">Lo que incluye el chequeo: información por confirmar.</p>
             <Button className="site-cta-btn mt-4" variant="secondary" disabled={apiDown} onClick={() => openBooking(star?.id)}>Agendar el chequeo</Button></div>
@@ -471,12 +471,12 @@ function SitePage() {
                 <Card key={s} className="group p-6 transition duration-300 motion-safe:hover:-translate-y-1 site-card-hover">
                   <span className="grid size-12 place-items-center rounded-t-full rounded-b-2xl bg-gradient-to-br from-[var(--site-primary-tint)] to-[var(--site-accent-tint)] text-[var(--site-primary-strong)] ring-1 ring-gold-soft/40 transition motion-safe:group-hover:scale-110"><Icon className="size-6" /></span>
                   <h3 className="mt-4 font-serif text-[24px] font-semibold leading-snug">{s}</h3>
-                  <p className="mt-1 flex items-center gap-1.5 text-sm font-medium text-ink/80"><Check className="size-4 shrink-0 text-[var(--site-accent-strong)]" /> Incluido en tu chequeo{starPrice ? ` de ${starPrice}` : ''}</p>
+                  <p className="mt-1 flex items-center gap-1.5 text-sm font-medium text-ink/80"><Check className="size-4 shrink-0 text-[var(--site-accent-strong)]" /> Incluido en su chequeo{starPrice ? ` de ${starPrice}` : ''}</p>
                 </Card>); })}
             </div>
             <div className="mt-8 text-center">
               <Button size="lg" className="site-cta-btn w-full text-base sm:w-auto" disabled={apiDown} onClick={() => openBooking(star?.id)}>
-                <CalendarCheck2 className="size-5 shrink-0" /> {site.heroCta || 'Agenda tu cita'}{starPrice ? ` · ${starPrice} MXN` : ''}</Button>
+                <CalendarCheck2 className="size-5 shrink-0" /> {site.heroCta || 'Agende su cita'}{starPrice ? ` · ${starPrice} MXN` : ''}</Button>
             </div>
           </>}
       </div>
@@ -486,7 +486,7 @@ function SitePage() {
     <section id="servicios" className="scroll-mt-24 bg-gradient-to-b from-[var(--site-soft)] to-[#fffaf7] py-16 sm:py-20">
       <div className="site-reveal mx-auto max-w-6xl px-4 sm:px-6">
         <SectionHead center eyebrow="Consulta y estudios" title="Servicios" />
-        <p className="mx-auto mt-3 max-w-xl text-center text-ink/80">Elige un servicio y reserva tu horario en línea. El precio que ves es el precio permanente del chequeo.</p>
+        <p className="mx-auto mt-3 max-w-xl text-center text-ink/80">Elija un servicio y reserve su horario en línea. El precio que ve es el precio permanente del chequeo.</p>
         {site.services.length === 0
           ? <div className="mt-10 text-center"><p className="text-ink/80">Servicios: información por confirmar.</p>
               <p className="mt-4 flex flex-wrap justify-center gap-2 text-sm">
@@ -562,7 +562,7 @@ function SitePage() {
                 const url = site.mapUrl || clinic?.mapUrl || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(site.address)}`;
                 window.open(url, '_blank', 'noopener,noreferrer');
               }}><MapPin className="size-4 shrink-0" /> Cómo llegar</Button>}
-              <Button className="site-cta-btn" disabled={apiDown} onClick={() => openBooking(star?.id)}>Agenda tu cita</Button>
+              <Button className="site-cta-btn" disabled={apiDown} onClick={() => openBooking(star?.id)}>Agende su cita</Button>
             </div>
           </div>
         </Card>
@@ -580,7 +580,7 @@ function SitePage() {
             </li>)}
           </ul> : <p className="mt-5 text-ink/80">Horarios por confirmar.</p>}
           {daySlots.length > 0 && weekday && <p className="mt-3 text-sm text-ink/80">La última cita inicia a las {daySlots[daySlots.length - 1]} y termina a las {fmtHour(weekday.ranges[0].close)}.</p>}
-          <p className="mt-4 flex items-center gap-2 text-sm text-ink/80"><Clock className="size-4 shrink-0 text-[var(--site-primary-strong)]" /> Puedes iniciar tu reserva en línea a cualquier hora; la consulta es en el horario de arriba.</p>
+          <p className="mt-4 flex items-center gap-2 text-sm text-ink/80"><Clock className="size-4 shrink-0 text-[var(--site-primary-strong)]" /> Puede iniciar su reserva en línea a cualquier hora; la consulta es en el horario de arriba.</p>
         </Card>
       </div>
     </section>
@@ -588,7 +588,7 @@ function SitePage() {
     {/* ---------- FAQ ---------- */}
     <section id="faq" className="scroll-mt-24 bg-white/60 py-16 sm:py-20">
       <div className="site-reveal mx-auto max-w-3xl px-4 sm:px-6">
-        <SectionHead center eyebrow="Resolvemos tus dudas" title="Preguntas frecuentes" />
+        <SectionHead center eyebrow="Resolvemos sus dudas" title="Preguntas frecuentes" />
         {site.faq.length === 0 && <div className="mt-10 text-center"><p className="text-ink/80">Preguntas frecuentes: información por confirmar.</p>
           <a className="mt-3 inline-flex min-h-11 items-center font-semibold text-[var(--site-primary-strong)] hover:underline" href="#contacto">Ir a contacto</a></div>}
         <div className="mt-10 space-y-3">
@@ -610,7 +610,7 @@ function SitePage() {
         </div>
         <div className="mt-8 text-center">
           <Button size="lg" className="site-cta-btn w-full text-base sm:w-auto" disabled={apiDown} onClick={() => openBooking(star?.id)}>
-            <CalendarCheck2 className="size-5 shrink-0" /> {site.heroCta || 'Agenda tu cita'}{starPrice ? ` · ${starPrice} MXN` : ''}</Button>
+            <CalendarCheck2 className="size-5 shrink-0" /> {site.heroCta || 'Agende su cita'}{starPrice ? ` · ${starPrice} MXN` : ''}</Button>
         </div>
       </div>
     </section>
@@ -627,12 +627,12 @@ function SitePage() {
           </svg>
           <div className="relative">
             <Flower2 className="mx-auto size-10 text-[var(--site-primary-tint)]" />
-            <h2 className="mx-auto mt-4 max-w-2xl font-serif text-[40px] font-semibold leading-tight sm:text-[54px]">Da el primer paso para cuidarte</h2>
-            <p className="mx-auto mt-4 max-w-xl text-lg text-white">Agenda tu chequeo{starPrice ? ` de ${starPrice} MXN` : ''} en línea en unos pasos{site.phone || site.whatsapp || site.messengerUrl ? ', llámanos o escríbenos por los canales de abajo' : ''}. Te atendemos con calidez y confidencialidad.</p>
+            <h2 className="mx-auto mt-4 max-w-2xl font-serif text-[40px] font-semibold leading-tight sm:text-[54px]">Dé el primer paso para cuidarse</h2>
+            <p className="mx-auto mt-4 max-w-xl text-lg text-white">Agende su chequeo{starPrice ? ` de ${starPrice} MXN` : ''} en línea en unos pasos{site.phone || site.whatsapp || site.messengerUrl ? ', llámenos o escríbanos por los canales de abajo' : ''}. Le atendemos con calidez y confidencialidad.</p>
             {site.address && <p className="mx-auto mt-3 flex max-w-xl items-center justify-center gap-1.5 text-[15px] text-white"><MapPin className="size-4 shrink-0" />{site.address}</p>}
             {scheduleLine && <p className="mt-1.5 text-[15px] font-medium text-white">{scheduleLine}</p>}
             <div className="mt-8 flex flex-wrap justify-center gap-3">
-              <Button size="lg" variant="gold" className="site-cta-btn w-full text-base sm:w-auto" disabled={apiDown} onClick={() => openBooking(star?.id)}><CalendarCheck2 className="size-5 shrink-0" /> Agenda tu cita</Button>
+              <Button size="lg" variant="gold" className="site-cta-btn w-full text-base sm:w-auto" disabled={apiDown} onClick={() => openBooking(star?.id)}><CalendarCheck2 className="size-5 shrink-0" /> Agende su cita</Button>
               {site.phone && <a href={phoneHref(site.phone)} aria-label={`Llamar al consultorio: ${site.phone}`}
                 className="site-cta-btn inline-flex min-h-[52px] items-center justify-center gap-2 rounded-full border border-white/60 px-7 font-semibold transition hover:bg-white/10"><Phone className="size-5 shrink-0" /> {site.phone}</a>}
               {site.whatsapp && <a href={whatsappHref(site.whatsapp)} target="_blank" rel="noreferrer" aria-label={`WhatsApp del consultorio: ${site.whatsapp}`}
@@ -642,8 +642,8 @@ function SitePage() {
               {site.email && <a href={`mailto:${site.email}`}
                 className="site-cta-btn inline-flex min-h-[52px] max-w-full items-center justify-center gap-2 break-all rounded-full border border-white/60 px-5 text-sm font-semibold transition hover:bg-white/10 sm:px-7 sm:text-base"><Mail className="size-5 shrink-0" /> {site.email}</a>}
             </div>
-            <p className="mx-auto mt-6 max-w-xl text-sm leading-relaxed text-white">{site.phone || site.whatsapp ? 'El teléfono y WhatsApp son contacto directo con el consultorio; la' : 'La'} confirmación y los recordatorios de tu cita llegan por correo y por Messenger cuando ese canal está vinculado{showDemo && site.availabilityDemo !== false ? ' — mientras la disponibilidad sea de ejemplo, esa automatización está en prueba y aún no envía mensajes reales' : ''}.</p>
-            {site.messengerUrl && esGinecologiaIntegral && <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-white">Si escribes por Messenger puede atenderte <strong>«Inés», nuestra asistente automatizada</strong>: no es una persona ni personal médico, solo ayuda con información y citas. Puedes pedir hablar con una persona en cualquier momento. No compartas diagnósticos ni estudios por el chat.</p>}
+            <p className="mx-auto mt-6 max-w-xl text-sm leading-relaxed text-white">{site.phone || site.whatsapp ? 'El teléfono y WhatsApp son contacto directo con el consultorio; la' : 'La'} confirmación y los recordatorios de su cita llegan por correo y por Messenger cuando ese canal está vinculado{showDemo && site.availabilityDemo !== false ? ' — mientras la disponibilidad sea de ejemplo, esa automatización está en prueba y aún no envía mensajes reales' : ''}.</p>
+            {site.messengerUrl && esGinecologiaIntegral && <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-white">Si escribe por Messenger puede atenderle <strong>«Inés», nuestra asistente automatizada</strong>: no es una persona ni personal médico, solo ayuda con información y citas. Puede pedir hablar con una persona en cualquier momento. No comparta diagnósticos ni estudios por el chat.</p>}
           </div>
         </div>
       </div>
@@ -693,14 +693,14 @@ function SitePage() {
       style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}>
       <div className="flex items-stretch gap-2">
         <Button size="lg" className="site-cta-btn min-w-0 flex-1 px-3! text-[15px]" disabled={apiDown} onClick={() => openBooking(star?.id)}>
-          <CalendarCheck2 className="size-5 shrink-0" /> {apiDown ? 'Agenda no disponible por el momento' : `${site.heroCta || 'Agenda tu cita'}${starPrice ? ` · ${starPrice}` : ''}`}</Button>
+          <CalendarCheck2 className="size-5 shrink-0" /> {apiDown ? 'Agenda no disponible por el momento' : `${site.heroCta || 'Agende su cita'}${starPrice ? ` · ${starPrice}` : ''}`}</Button>
         {site.whatsapp && <a href={whatsappHref(site.whatsapp)} target="_blank" rel="noreferrer" aria-label={`WhatsApp del consultorio: ${site.whatsapp}`}
           className="grid w-[52px] shrink-0 place-items-center rounded-full border border-[var(--site-accent)] bg-white text-[var(--site-accent-strong)]"><MessageCircle className="size-6" /></a>}
       </div>
     </div>
 
     <Modal open={booking.open} onClose={closeBooking}
-      title={(() => { const s = site.services.find(sv => sv.id === booking.serviceId) ?? star; return s ? `Agenda: ${s.name}` : 'Agenda tu cita'; })()} wide>
+      title={(() => { const s = site.services.find(sv => sv.id === booking.serviceId) ?? star; return s ? `Agenda: ${s.name}` : 'Agende su cita'; })()} wide>
       {booking.open && <BookingFlow key={`${booking.serviceId ?? 'any'}-${booking.direct ? 'direct' : 'normal'}`} site={site} apiDown={apiDown}
         initialServiceId={booking.serviceId} initialStep={booking.direct && booking.serviceId ? 2 : 0}
         onClose={closeBooking} />}

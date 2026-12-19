@@ -188,9 +188,40 @@ describe('QA pública: ?reservar=1 cableado', () => {
     expect(publicApp).toMatch(/setBooking\(\{ open: true, serviceId: valid, direct: true \}\)/);
   });
 
+  it('trato de usted en toda la pública: ningún texto visible en tú (decisión Pandito 2026-12-19)', () => {
+    // La página de reserva y la de gestión hablan como Inés: de usted.
+    // Se revisan las frases en tú que existían; la primera persona de la
+    // paciente («mi cita», «Anotarme») y los comentarios internos no cuentan.
+    const enTu = [
+      'Tus datos', 'Antes de tu cita', 'tu cita', 'tus datos', 'tu servicio',
+      'Escribe tu nombre', 'Escribe un correo', 'Escribe un teléfono',
+      'Elige cómo es tu atención', 'Agenda tu cita', 'Agenda tu chequeo',
+      '¿Qué servicio necesitas?', 'Elige fecha y hora', 'Elige tu horario',
+      'Deja tus datos', 'Recibe tu código', 'Qué incluye tu chequeo',
+      'Resolvemos tus dudas', 'Puedes explorar', 'Puedes iniciar',
+      'Puedes llamar', 'Puedes pedir', 'Si escribes por Messenger',
+      'Si necesitas', '¿Necesitas cambiar', 'Elige tu nuevo horario',
+      'Tu cita fue cancelada', 'Tu cita quedó', 'No haberte hecho lavado',
+      'déjanos tus datos', 'Déjanos tus datos', 'contáctanos', 'Contáctanos',
+      'gestionar tu cita', 'registrar tu cita', 'día de tu cita',
+      'primero escribiste', 'primero escribes', 'te llegan', 'te pide',
+      'Elige un servicio', 'Elige consultorio', 'Elige un horario',
+      'Elige la fecha', 'Elige la hora', 'Prueba con otra fecha',
+      'Vuelve pronto', 'no lo compartas', 'Cargando tu cita',
+    ];
+    for (const [nombre, fuente] of [['BookingFlow.tsx', bookingFlow], ['ManageView.tsx', manageView], ['PublicApp.tsx', publicApp]] as const) {
+      for (const frase of enTu) {
+        expect(fuente.includes(frase), `${nombre} volvió a tú: «${frase}»`).toBe(false);
+      }
+    }
+    expect(bookingFlow).toContain('Sus datos');
+    expect(bookingFlow).toContain('Antes de su cita, recuerde');
+    expect(manageView).toContain('Su cita');
+  });
+
   it('entra directo a fecha y hora (paso 2) y al cerrar limpia la query', () => {
     expect(publicApp).toMatch(/initialStep=\{booking\.direct && booking\.serviceId \? 2 : 0\}/);
-    expect(bookingFlow).toMatch(/const STEPS = \['Servicio', 'Consultorio', 'Fecha y hora', 'Tus datos', 'Confirmar'\]/);
+    expect(bookingFlow).toMatch(/const STEPS = \['Servicio', 'Consultorio', 'Fecha y hora', 'Sus datos', 'Confirmar'\]/);
     expect(bookingFlow).toMatch(
       /useState\(validInitial && site\.clinics\.length && site\.doctors\.length \? initialStep : 0\)/,
     );
@@ -299,7 +330,7 @@ describe('QA pública: sin vigencia / escasez / datos descartados; WhatsApp solo
       'Estos horarios son de ejemplo: todavía no reflejan las citas ya agendadas en el calendario del consultorio.',
     );
     expect(bookingFlow).toContain(
-      'La disponibilidad real se confirmará al conectar ese calendario; mientras tanto, el horario que elijas quedará sujeto a confirmación.',
+      'La disponibilidad real se confirmará al conectar ese calendario; mientras tanto, el horario que elija quedará sujeto a confirmación.',
     );
     // FAQ: la misma honestidad, no una disponibilidad real disfrazada:
     // demo + ejemplo hasta conectar el espejo + sujeto a confirmación.
@@ -937,7 +968,7 @@ describe('cierre API pública: clínica validada, aislamiento y errores', () => 
       expect(db.batches).toEqual([]);
     }
     // La UI lo dice igual de claro (etiqueta *, nota y validación).
-    expect(bookingFlow).toContain('Es obligatorio para registrar tu cita, aunque prefieras avisos por Messenger.');
+    expect(bookingFlow).toContain('Es obligatorio para registrar su cita, aunque prefiera avisos por Messenger.');
     expect(bookingFlow).toContain("const emailRequired = !waitlistMode || channel !== 'messenger';");
     expect(bookingFlow).toContain("waitlistMode && channel === 'messenger' ? ' (opcional)' : ' *'");
   });
@@ -2204,8 +2235,8 @@ describe('QA pública: textos honestos (mapa, pago, URLs) y tokens dorado/beige'
     // al menos una negación explícita de pago anticipado/en línea en el
     // flujo, y las formas de pago/anticipo declarados por confirmar.
     const todoPublico = files.map((f) => f.text).join('\n');
-    expect(todoPublico).toMatch(/sin pago anticipado|sin pago en línea|no pagas en línea/i);
-    expect(bookingFlow).toMatch(/Aquí no pagas en línea\.|Sin pago en línea\./);
+    expect(todoPublico).toMatch(/sin pago anticipado|sin pago en línea|no paga en línea/i);
+    expect(bookingFlow).toMatch(/Aquí no paga en línea\.|Sin pago en línea\./);
     expect(data).toMatch(/formas de pago[^'\n]*por confirmar/i);
     expect(data).toMatch(/anticipo están por confirmar|sin pago anticipado/i);
     // Invariante: ninguna línea de src/public habla de pagar/apartar si no
@@ -2214,7 +2245,7 @@ describe('QA pública: textos honestos (mapa, pago, URLs) y tokens dorado/beige'
     for (const f of files) {
       f.text.split('\n').forEach((line, i) => {
         if (!/\b(pag\w+|anticipo\w*|apart\w+)\b/i.test(line)) return;
-        if (/sin pago|no pagas en línea|formas de pago[^'\n]*por confirmar|anticipo están por confirmar/i.test(line)) return;
+        if (/sin pago|no paga en línea|formas de pago[^'\n]*por confirmar|anticipo están por confirmar/i.test(line)) return;
         afirmativas.push(`${f.rel}:${i + 1} ${line.trim().slice(0, 160)}`);
       });
     }
@@ -2290,7 +2321,7 @@ describe('QA pública: textos honestos (mapa, pago, URLs) y tokens dorado/beige'
     // Excepción deliberada y acotada: tras reservar, el enlace seguro SÍ se
     // muestra crudo para guardarlo/copiarlo, etiquetado, una sola vez y
     // reconstruido solo same-origin /manage/… (nunca el manageUrl ajeno).
-    expect(bookingFlow).toContain('Enlace seguro para gestionar tu cita');
+    expect(bookingFlow).toContain('Enlace seguro para gestionar su cita');
     expect(bookingFlow.match(/break-all[^>]*>\{manage\}<\/p>/g) ?? []).toHaveLength(1);
     expect(bookingFlow).toMatch(/if \(u\.origin === location\.origin && u\.pathname\.startsWith\('\/manage\/'\)\) manage = u\.href;/);
     expect(bookingFlow).toMatch(/manage = `\$\{location\.origin\}\/manage\/\$\{encodeURIComponent\(result\.manageToken\)\}`/);

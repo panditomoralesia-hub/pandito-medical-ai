@@ -266,11 +266,11 @@ const FALLBACK_FAQ: FaqItem[] = [
   { question: '¿Cuánto cuesta la consulta sola?', answer: 'La consulta sola cuesta $1,000 MXN. El paquete promoción / chequeo ginecológico completo cuesta $1,200 MXN e incluye consulta, Papanicolaou, ultrasonido pélvico, ultrasonido endovaginal, revisión de mamas, detección de cáncer cérvico uterino y detección de cáncer ovárico. El detalle y la agenda de la consulta sola se confirman con el consultorio.' },
   { question: '¿Cuál es el horario de consulta?', answer: 'Lunes a viernes, con 6 lugares al día de 40 minutos: primera cita 4:40 p.m. y última 8:00 p.m.' },
   { question: '¿Dónde está el consultorio?', answer: 'Ginecología Integral Gto está en Plaza de la Paz número 20, consultorio 14, segundo piso, Col. Centro, Guanajuato, Gto.' },
-  { question: '¿Cómo agendo mi cita?', answer: 'Usa el botón de agenda de esta página, elige el chequeo, el día y un horario, deja tus datos y confirma. La cita queda registrada cuando la pantalla muestra tu constancia con el código de cita y el enlace seguro para verla, cancelarla o reagendarla; guarda esa constancia. En esta demo la disponibilidad es de ejemplo hasta conectar el espejo de Google Calendar, así que el horario queda sujeto a confirmación del consultorio.' },
-  { question: '¿Me llegarán confirmación o recordatorios?', answer: 'En esta demo no se promete confirmación ni recordatorio: la automatización por correo electrónico y Messenger está en prueba y aún no envía mensajes reales. Messenger solo se vincula si primero escribes a la página de Facebook del consultorio; sin ese paso no podemos enviarte avisos por ahí. Guarda la constancia que se muestra en pantalla al reservar. El teléfono y WhatsApp del consultorio (956 509 1964) son solo contacto directo, no un canal de recordatorios.' },
+  { question: '¿Cómo agendo mi cita?', answer: 'Use el botón de agenda de esta página, elija el chequeo, el día y un horario, deje sus datos y confirme. La cita queda registrada cuando la pantalla muestra su constancia con el código de cita y el enlace seguro para verla, cancelarla o reagendarla; guarde esa constancia. En esta demo la disponibilidad es de ejemplo hasta conectar el espejo de Google Calendar, así que el horario queda sujeto a confirmación del consultorio.' },
+  { question: '¿Me llegarán confirmación o recordatorios?', answer: 'En esta demo no se promete confirmación ni recordatorio: la automatización por correo electrónico y Messenger está en prueba y aún no envía mensajes reales. Messenger solo se vincula si primero escribe a la página de Facebook del consultorio; sin ese paso no podemos enviarle avisos por ahí. Guarde la constancia que se muestra en pantalla al reservar. El teléfono y WhatsApp del consultorio (956 509 1964) son solo contacto directo, no un canal de recordatorios.' },
   { question: '¿Qué formas de pago aceptan?', answer: 'Las formas de pago y si se requiere anticipo están por confirmar. Pregunta al consultorio antes de agendar para recibir el dato correcto.' },
   { question: '¿Qué hago si es una emergencia?', answer: 'Llama al 911 o acude de inmediato al servicio de urgencias más cercano. Los canales de contacto de esta página no atienden emergencias.' },
-  { question: '¿Cuál es el teléfono o WhatsApp del consultorio?', answer: '956 509 1964, de la Dra. Blanca Carranza. Puedes llamar o escribir por WhatsApp para contacto directo con el consultorio.' },
+  { question: '¿Cuál es el teléfono o WhatsApp del consultorio?', answer: '956 509 1964, de la Dra. Blanca Carranza. Puede llamar o escribir por WhatsApp para contacto directo con el consultorio.' },
 ];
 /**
  * FALLBACK_FAQ con el contacto ya normalizado: si settings quitó el
@@ -285,12 +285,12 @@ const fallbackFaqForContact = (phone: string, whatsapp: string): FaqItem[] =>
     if (f.question === '¿Cuál es el teléfono o WhatsApp del consultorio?') {
       const answer = phone && whatsapp
         ? phone === whatsapp
-          ? `${phone}, de la Dra. Blanca Carranza. Puedes llamar o escribir por WhatsApp para contacto directo con el consultorio.`
-          : `Teléfono: ${phone}. WhatsApp: ${whatsapp}. Puedes llamar o escribir por WhatsApp para contacto directo con el consultorio.`
+          ? `${phone}, de la Dra. Blanca Carranza. Puede llamar o escribir por WhatsApp para contacto directo con el consultorio.`
+          : `Teléfono: ${phone}. WhatsApp: ${whatsapp}. Puede llamar o escribir por WhatsApp para contacto directo con el consultorio.`
         : phone
-          ? `Teléfono: ${phone}. WhatsApp por confirmar. Puedes llamar para contacto directo con el consultorio.`
+          ? `Teléfono: ${phone}. WhatsApp por confirmar. Puede llamar para contacto directo con el consultorio.`
           : whatsapp
-            ? `Teléfono por confirmar. WhatsApp: ${whatsapp}. Puedes escribir por WhatsApp para contacto directo con el consultorio.`
+            ? `Teléfono por confirmar. WhatsApp: ${whatsapp}. Puede escribir por WhatsApp para contacto directo con el consultorio.`
             : 'Teléfono y WhatsApp por confirmar.';
       return { ...f, answer };
     }
@@ -313,10 +313,10 @@ const fallbackFaqForContact = (phone: string, whatsapp: string): FaqItem[] =>
     return f;
   });
 const FALLBACK_PRIVACY = [
-  'Esta es una demostración de la plataforma, no el aviso de privacidad definitivo del consultorio. El aviso completo (borrador pendiente de revisión legal) está en la página de Privacidad enlazada al pie de esta página, junto con los Términos y la página para eliminar tus datos.',
-  'En resumen: tus datos de contacto y de cita se usan solo para gestionar tu cita y enviarte avisos por el canal que elijas. Intervienen, según la integración activa, Cloudflare (alojamiento y base de datos), Meta (Messenger), Zernio (puente de transporte de Messenger, vía actual de Ginecología Integral Gto), Resend (correo), DeepSeek (asistente automatizada) y Google Calendar (espejo opcional de agenda, que puede copiar tu nombre, contacto y servicio al calendario de la profesional). No es expediente clínico: no envíes diagnósticos ni estudios por formularios o mensajes.',
-  'Si escribes por Messenger a Ginecología Integral Gto puede atenderte «Inés», una asistente automatizada (no es una persona ni personal médico); puedes pedir hablar con una persona en cualquier momento.',
-  'Plazos previstos en el borrador: contacto y citas se revisan para borrado o anonimización a los 24 meses de tu última cita; conversaciones y avisos, a los 12 meses; lista de espera, hasta atenderla, cancelarla o 6 meses.',
+  'Esta es una demostración de la plataforma, no el aviso de privacidad definitivo del consultorio. El aviso completo (borrador pendiente de revisión legal) está en la página de Privacidad enlazada al pie de esta página, junto con los Términos y la página para eliminar sus datos.',
+  'En resumen: sus datos de contacto y de cita se usan solo para gestionar su cita y enviarle avisos por el canal que elija. Intervienen, según la integración activa, Cloudflare (alojamiento y base de datos), Meta (Messenger), Zernio (puente de transporte de Messenger, vía actual de Ginecología Integral Gto), Resend (correo), DeepSeek (asistente automatizada) y Google Calendar (espejo opcional de agenda, que puede copiar su nombre, contacto y servicio al calendario de la profesional). No es expediente clínico: no envíe diagnósticos ni estudios por formularios o mensajes.',
+  'Si escribe por Messenger a Ginecología Integral Gto puede atenderle «Inés», una asistente automatizada (no es una persona ni personal médico); puede pedir hablar con una persona en cualquier momento.',
+  'Plazos previstos en el borrador: contacto y citas se revisan para borrado o anonimización a los 24 meses de su última cita; conversaciones y avisos, a los 12 meses; lista de espera, hasta atenderla, cancelarla o 6 meses.',
   'Derechos ARCO (acceso, rectificación, cancelación y oposición) de Ginecología Integral Gto: ginecologiaintegralgto@gmail.com.',
 ].join('\n\n');
 /**
@@ -328,13 +328,13 @@ const FALLBACK_PRIVACY = [
  */
 const FALLBACK_PRIVACY_REAL = FALLBACK_PRIVACY.replace(
   /^[\s\S]*?\n\n/,
-  'Resumen de privacidad del consultorio. El aviso completo (borrador pendiente de revisión legal) está en la página de Privacidad enlazada al pie de esta página, junto con los Términos y la página para eliminar tus datos.\n\n',
+  'Resumen de privacidad del consultorio. El aviso completo (borrador pendiente de revisión legal) está en la página de Privacidad enlazada al pie de esta página, junto con los Términos y la página para eliminar sus datos.\n\n',
 );
 /** Confirmación real vigente: correo obligatorio + Messenger vinculado. */
 export const CONFIRMACION_REAL =
-  'Sí. Al agendar te pedimos tu correo electrónico (obligatorio) y ahí te llegan la confirmación y los recordatorios de las 9:00 a. m. del día de tu cita y 2 h antes; también te llegan por Messenger cuando ese canal está vinculado, es decir, si primero escribiste a la página de Facebook del consultorio. Guarda también la constancia que se muestra en pantalla, con tu código de cita y tu enlace seguro.';
+  'Sí. Al agendar le pedimos su correo electrónico (obligatorio) y ahí le llegan la confirmación y los recordatorios de las 9:00 a. m. del día de su cita y 2 h antes; también le llegan por Messenger cuando ese canal está vinculado, es decir, si primero escribió a la página de Facebook del consultorio. Guarde también la constancia que se muestra en pantalla, con su código de cita y su enlace seguro.';
 const AFIRMACION_AVISOS =
-  'Tu confirmación y tus recordatorios te llegan por correo y por Messenger cuando ese canal está vinculado.';
+  'Su confirmación y sus recordatorios le llegan por correo y por Messenger cuando ese canal está vinculado.';
 /**
  * Frases de la etapa demo que contradicen la operación real (tenant
  * is_demo=0 con correo/Messenger activos): etiqueta demo, disponibilidad

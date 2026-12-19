@@ -890,6 +890,6 @@ describe('QA contacto: teléfono autorizado, solo contacto visible', () => {
     expect(deadLinks, `Enlaces de contacto vacíos en otro tenant:\n${deadLinks.join('\n')}`).toEqual([]);
     // Frase condicional: sin teléfono/WhatsApp (otro tenant) no se afirma
     // contacto directo; con contacto, la automatización sigue correo/Messenger.
-    expect(publicApp).toMatch(/\{site\.phone \|\| site\.whatsapp \? 'El teléfono y WhatsApp son contacto directo con el consultorio; la' : 'La'\} confirmación y los recordatorios de tu cita llegan por correo y por Messenger cuando ese canal está vinculado/);
+    expect(publicApp).toMatch(/\{site\.phone \|\| site\.whatsapp \? 'El teléfono y WhatsApp son contacto directo con el consultorio; la' : 'La'\} confirmación y los recordatorios de su cita llegan por correo y por Messenger cuando ese canal está vinculado/);
   });
 });

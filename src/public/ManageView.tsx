@@ -266,7 +266,7 @@ export default function ManageView({ token }: { token: string }) {
     if (busyRef.current) return;
     busyRef.current = 'cancel';
     setBusy('cancel'); setCancelError('');
-    try { await publicApi.cancelManage(token); setConfirmCancel(false); setNotice('Tu cita fue cancelada. Esperamos verte pronto.'); await load(); focusNotice(); }
+    try { await publicApi.cancelManage(token); setConfirmCancel(false); setNotice('Su cita fue cancelada. Esperamos verle pronto.'); await load(); focusNotice(); }
     catch (e) { setCancelError(errMsg(e)); } // visible dentro del modal, no detrás
     finally { busyRef.current = ''; setBusy(''); }
   }
@@ -277,7 +277,7 @@ export default function ManageView({ token }: { token: string }) {
     try {
       await publicApi.rescheduleManage(token, slot.startAt);
       suppressReturnFocus.current = true;
-      setRescheduling(false); setNotice(`¡Listo! Tu cita quedó reagendada para el ${fmtDateTime(slot.startAt)}.`);
+      setRescheduling(false); setNotice(`¡Listo! Su cita quedó reagendada para el ${fmtDateTime(slot.startAt)}.`);
       await load(); focusNotice();
     } catch (e) {
       // El horario pudo ocuparse: se deselecciona para no confirmar el
@@ -303,10 +303,10 @@ export default function ManageView({ token }: { token: string }) {
       <a href={homeHref} className="mb-6 inline-flex min-h-11 items-center gap-2 text-sm font-semibold text-[var(--site-primary-strong,#8a4b58)] underline decoration-current/40 underline-offset-4 hover:decoration-current sm:mb-8"><ArrowLeft className="size-4 shrink-0" aria-hidden /> Volver al inicio</a>
       <div className="mb-8 text-center">
         <span aria-hidden className="mx-auto mb-4 grid size-14 place-items-center rounded-full bg-[var(--site-soft,#f6e8ea)] text-[var(--site-primary-strong,#8a4b58)] sm:size-16"><Flower2 className="size-7 sm:size-8" /></span>
-        <h1 className="font-serif text-[34px] leading-tight sm:text-4xl">Tu cita</h1>
+        <h1 className="font-serif text-[34px] leading-tight sm:text-4xl">Su cita</h1>
         {/* ink/75 (≈6.5:1): ink/65 quedaba justo en AA sobre soft y el
             fallback #a55e6a de enlace daba 4.45:1 sobre el fondo página. */}
-        <p className="mt-2 flex items-center justify-center gap-1.5 text-sm leading-snug text-ink/75"><ShieldCheck className="size-4 shrink-0 text-[var(--site-primary-strong,#8a4b58)]" aria-hidden /> <span className="text-balance">Enlace seguro y personal — no lo compartas</span></p>
+        <p className="mt-2 flex items-center justify-center gap-1.5 text-sm leading-snug text-ink/75"><ShieldCheck className="size-4 shrink-0 text-[var(--site-primary-strong,#8a4b58)]" aria-hidden /> <span className="text-balance">Enlace seguro y personal — no lo comparta</span></p>
         {(contactAddress || contactEmail) && <p className="mt-1.5 text-sm leading-relaxed text-ink/75 [overflow-wrap:anywhere]">
           {contactAddress}{contactAddress && contactEmail ? ' · ' : ''}
           {contactEmail && <a className="inline-flex min-h-11 max-w-full items-center font-semibold text-[var(--site-primary-strong,#8a4b58)] underline decoration-current/40 underline-offset-4 [overflow-wrap:anywhere] hover:decoration-current" href={`mailto:${contactEmail}`}>{contactEmail}</a>}</p>}
@@ -316,11 +316,11 @@ export default function ManageView({ token }: { token: string }) {
             {contactWhatsapp && <a className="inline-flex min-h-11 items-center gap-1.5 px-1 font-semibold text-[var(--site-primary-strong,#8a4b58)] underline decoration-current/40 underline-offset-4 hover:decoration-current" href={whatsappHref(contactWhatsapp)} target="_blank" rel="noreferrer" aria-label={`WhatsApp del consultorio: ${contactWhatsapp}`}><MessageCircle className="size-4 shrink-0" aria-hidden /> WhatsApp {contactWhatsapp}</a>}
           </p>
           {/* ink/75: el ink/60 anterior daba ~4.1:1 en texto chico (<AA). */}
-          <p className="mx-auto max-w-md text-xs leading-relaxed text-ink/75">Teléfono y WhatsApp: solo contacto directo. Los avisos de tu cita llegan por correo o Messenger{showDemoBanner ? '; en esta demo esa automatización está en prueba y aún no envía mensajes reales' : ''}.</p>
+          <p className="mx-auto max-w-md text-xs leading-relaxed text-ink/75">Teléfono y WhatsApp: solo contacto directo. Los avisos de su cita llegan por correo o Messenger{showDemoBanner ? '; en esta demo esa automatización está en prueba y aún no envía mensajes reales' : ''}.</p>
         </>}
       </div>
 
-      {loading ? <Spinner label="Cargando tu cita…" />
+      {loading ? <Spinner label="Cargando su cita…" />
         : error && !data ? <div className="space-y-4">
             <EmptyState title="No encontramos su cita" description={`${error} Revise que el enlace esté completo, sin recortes. Si ya no funciona, por seguridad no podemos mostrar su cita sin un enlace válido: escríbanos por Messenger o pida que le reenviemos su confirmación por correo con un enlace vigente, y con gusto le ayudamos a cancelar o reagendar.${contactPhone ? ` También puede contactarnos al ${contactPhone}` : ''}${contactEmail ? `${contactPhone ? ' o' : ' También puede escribirnos'} a ${contactEmail}` : ''}${contactPhone || contactEmail ? '.' : ''}`}
               action={<div className="flex w-[calc(100vw-5rem)] max-w-xs flex-col gap-3 min-[420px]:w-auto min-[420px]:max-w-none min-[420px]:flex-row"><Button variant="outline" className="w-full hover:brightness-95 min-[420px]:w-auto" style={SITE_BTN_OUTLINE} onClick={() => void load()}><RefreshCw className="size-4 shrink-0" aria-hidden /> Reintentar</Button>
@@ -362,15 +362,15 @@ export default function ManageView({ token }: { token: string }) {
               {scheduleText}
               {demoAvailability !== false && (realTenant
                 ? <>{' '}<strong className="font-semibold">Disponibilidad en línea:</strong>{' '}
-                    puede no reflejar citas agendadas fuera de esta página; tu horario queda sujeto a confirmación
-                    del consultorio. Tus avisos te llegan por correo y por Messenger cuando ese canal está vinculado.</>
+                    puede no reflejar citas agendadas fuera de esta página; su horario queda sujeto a confirmación
+                    del consultorio. Sus avisos le llegan por correo y por Messenger cuando ese canal está vinculado.</>
                 : <>{' '}<strong className="font-semibold">Disponibilidad de ejemplo (demo):</strong>{' '}
                     los horarios mostrados aún no reflejan las citas ya agendadas en el consultorio. La disponibilidad
-                    real se mostrará al conectar el espejo de Google Calendar; mientras tanto, tu horario queda sujeto
+                    real se mostrará al conectar el espejo de Google Calendar; mientras tanto, su horario queda sujeto
                     a confirmación.</>)}
             </p>
 
-            {cancelled ? <Alert tone="info">Esta cita está cancelada, así que ya no se puede reagendar. Si necesitas otra, agenda una nueva cuando quieras.
+            {cancelled ? <Alert tone="info">Esta cita está cancelada, así que ya no se puede reagendar. Si necesita otra, agende una nueva cuando quiera.
                 <Button size="sm" className="mt-3 block w-full hover:brightness-95 sm:ml-3 sm:mt-0 sm:inline-flex sm:w-auto" onClick={() => { location.href = bookingHref; }}>Agendar nueva cita</Button></Alert>
               : appt.status === 'completed' ? <Alert tone="info">Esta cita quedó registrada como completada, así que ya no se puede cancelar ni reagendar.
                   <Button size="sm" className="mt-3 block w-full hover:brightness-95 sm:ml-3 sm:mt-0 sm:inline-flex sm:w-auto" onClick={() => { location.href = bookingHref; }}>Agendar otra cita</Button></Alert>
@@ -379,10 +379,10 @@ export default function ManageView({ token }: { token: string }) {
               : past ? <Alert tone="info">Esta cita ya pasó, así que ya no se puede cancelar ni reagendar en línea.
                   <Button size="sm" className="mt-3 block w-full hover:brightness-95 sm:ml-3 sm:mt-0 sm:inline-flex sm:w-auto" onClick={() => { location.href = bookingHref; }}>Agendar otra cita</Button></Alert>
               : !canModify ? <Alert tone="info">Esta cita está en un estado que ya no permite cancelar ni reagendar en línea ({STATUS_LABEL[appt.status] ?? appt.status}).
-                {(contactPhone || contactEmail) && <> Si necesitas ayuda, contáctanos{contactPhone && <> al <a className="font-semibold underline underline-offset-2" href={phoneHref(contactPhone)}>{contactPhone}</a></>}{contactEmail && <> o a <a className="break-all font-semibold underline underline-offset-2" href={`mailto:${contactEmail}`}>{contactEmail}</a></>}.</>}
+                {(contactPhone || contactEmail) && <> Si necesita ayuda, contáctenos{contactPhone && <> al <a className="font-semibold underline underline-offset-2" href={phoneHref(contactPhone)}>{contactPhone}</a></>}{contactEmail && <> o a <a className="break-all font-semibold underline underline-offset-2" href={`mailto:${contactEmail}`}>{contactEmail}</a></>}.</>}
                 <Button size="sm" className="mt-3 block w-full hover:brightness-95 sm:ml-3 sm:mt-0 sm:inline-flex sm:w-auto" onClick={() => { location.href = bookingHref; }}>Agendar otra cita</Button></Alert>
               : canModify && !rescheduling && <div ref={actionsRef}>
-                  <h2 className="mb-3 font-serif text-xl leading-snug">¿Necesitas cambiar tu cita?</h2>
+                  <h2 className="mb-3 font-serif text-xl leading-snug">¿Necesita cambiar su cita?</h2>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <Button size="lg" className="w-full hover:brightness-95" onClick={() => setRescheduling(true)}><CalendarDays className="size-5 shrink-0" aria-hidden /> Reagendar</Button>
                     {/* Borde red-700 (antes red-200, ~1.4:1: el botón casi
@@ -391,27 +391,27 @@ export default function ManageView({ token }: { token: string }) {
                     <Button size="lg" variant="outline" className="w-full border-red-700 bg-white text-red-700 hover:bg-red-50" onClick={() => { setCancelError(''); setConfirmCancel(true); }}>
                       <CalendarX2 className="size-5 shrink-0" aria-hidden /> Cancelar cita</Button>
                   </div>
-                  <p className="mt-3 text-sm leading-relaxed text-ink/75">Al reagendar eliges un horario nuevo antes de confirmar; tu horario actual se libera solo cuando confirmas el cambio. Cancelar te pide confirmación antes de liberar tu horario.</p>
+                  <p className="mt-3 text-sm leading-relaxed text-ink/75">Al reagendar elige un horario nuevo antes de confirmar; su horario actual se libera solo cuando confirma el cambio. Cancelar le pide confirmación antes de liberar su horario.</p>
                 </div>}
 
             {rescheduling && canModify && <Card className="p-4 sm:p-6">
-              <h2 ref={rescheduleTitleRef} tabIndex={-1} className="font-serif text-[22px] leading-snug sm:text-2xl">Elige tu nuevo horario</h2>
+              <h2 ref={rescheduleTitleRef} tabIndex={-1} className="font-serif text-[22px] leading-snug sm:text-2xl">Elija su nuevo horario</h2>
               <p className="mt-2 text-sm leading-relaxed text-ink/80">
-                Tu horario actual es el <strong className="capitalize">{fmtDateTime(appt.startAt)}</strong>.
-                Todavía no cambia nada: el cambio se hace solo cuando confirmas el horario nuevo.
+                Su horario actual es el <strong className="capitalize">{fmtDateTime(appt.startAt)}</strong>.
+                Todavía no cambia nada: el cambio se hace solo cuando confirma el horario nuevo.
               </p>
               <p className="mt-3 rounded-2xl border border-[color-mix(in_srgb,var(--site-accent-strong,#7a5aa0)_35%,white)] bg-[var(--site-soft,#f6e8ea)] px-4 py-3 text-sm leading-relaxed text-ink/80" role="note">
                 {demoAvailability !== false && (realTenant
                   ? <><strong className="font-semibold">Disponibilidad en línea:</strong>{' '}
-                      puede no reflejar citas agendadas fuera de esta página; tu nuevo horario quedará sujeto a
+                      puede no reflejar citas agendadas fuera de esta página; su nuevo horario quedará sujeto a
                       confirmación del consultorio.{' '}</>
                   : <><strong className="font-semibold">Disponibilidad de ejemplo (demo):</strong>{' '}
                       estos horarios aún no reflejan las citas ya agendadas en el consultorio. La disponibilidad real se
-                      mostrará al conectar el espejo de Google Calendar; mientras tanto, tu nuevo horario quedará sujeto
+                      mostrará al conectar el espejo de Google Calendar; mientras tanto, su nuevo horario quedará sujeto
                       a confirmación.{' '}</>)}
                 {scheduleText}
               </p>
-              <h3 className="mt-5 text-sm font-semibold">1. Elige la fecha</h3>
+              <h3 className="mt-5 text-sm font-semibold">1. Elija la fecha</h3>
               {/* py-2/px-2: el outline de foco (3px + halo) no se recorta
                   contra el overflow de la tira; scroll-px alinea el snap. */}
               <div className="-mx-2 mt-1 flex snap-x scroll-px-2 gap-2 overflow-x-auto px-2 py-2" role="group" aria-label="Fecha del nuevo horario">
@@ -438,9 +438,9 @@ export default function ManageView({ token }: { token: string }) {
                       : <span aria-hidden className="text-[10px] leading-tight">&nbsp;</span>}
                 </button>; })}
               </div>
-              <p className="text-xs leading-relaxed text-ink/75">Desliza para ver los próximos 14 días. Los días con borde punteado no tienen consulta.</p>
+              <p className="text-xs leading-relaxed text-ink/75">Deslice para ver los próximos 14 días. Los días con borde punteado no tienen consulta.</p>
               <p className="mt-3 text-sm font-medium capitalize text-ink/80">{days.find(d => d.date === date)?.label} · hora de Ciudad de México</p>
-              <h3 className="mt-4 text-sm font-semibold">2. Elige la hora</h3>
+              <h3 className="mt-4 text-sm font-semibold">2. Elija la hora</h3>
               {/* Anuncio para lector de pantalla al cambiar de fecha: el
                   resultado (cargando/error/sin horarios/N opciones) no
                   debe depender de recorrer la tarjeta. */}
@@ -452,10 +452,10 @@ export default function ManageView({ token }: { token: string }) {
               </p>
               {slotsLoading ? <Spinner label="Buscando horarios…" />
                 : slotsError ? <div className="mt-3 space-y-3">
-                    <Alert>{slotsError} No pudimos confirmar ningún cambio: revisa tu cita arriba antes de intentarlo de nuevo.
-                      {(contactPhone || contactEmail) && <> Si el problema sigue, contáctanos{contactPhone && <> al <a className="font-semibold underline underline-offset-2" href={phoneHref(contactPhone)}>{contactPhone}</a></>}{contactEmail && <> o a <a className="break-all font-semibold underline underline-offset-2" href={`mailto:${contactEmail}`}>{contactEmail}</a></>}.</>}</Alert>
+                    <Alert>{slotsError} No pudimos confirmar ningún cambio: revise su cita arriba antes de intentarlo de nuevo.
+                      {(contactPhone || contactEmail) && <> Si el problema sigue, contáctenos{contactPhone && <> al <a className="font-semibold underline underline-offset-2" href={phoneHref(contactPhone)}>{contactPhone}</a></>}{contactEmail && <> o a <a className="break-all font-semibold underline underline-offset-2" href={`mailto:${contactEmail}`}>{contactEmail}</a></>}.</>}</Alert>
                     <Button variant="outline" className="w-full hover:brightness-95 min-[420px]:w-auto" style={SITE_BTN_OUTLINE} onClick={() => void loadSlots()}><RefreshCw className="size-4 shrink-0" aria-hidden /> Reintentar</Button></div>
-                : slots.length === 0 ? <div className="mt-3"><EmptyState title="Sin horarios este día" description="Prueba con otra fecha de los próximos 14 días, o vuelve y conserva tu horario actual." /></div>
+                : slots.length === 0 ? <div className="mt-3"><EmptyState title="Sin horarios este día" description="Pruebe con otra fecha de los próximos 14 días, o vuelva y conserve su horario actual." /></div>
                 : <div className="mt-3 grid grid-cols-3 gap-2 sm:grid-cols-4" role="group" aria-label="Hora del nuevo horario">
                     {slots.map(s => { const selected = slot?.startAt === s.startAt; return <button key={s.startAt} type="button" disabled={!!busy}
                       onClick={() => setSlot(s)} aria-pressed={selected}
@@ -468,8 +468,8 @@ export default function ManageView({ token }: { token: string }) {
                   </div>}
               <p id="reschedule-summary" className="mt-4 rounded-2xl bg-[var(--site-soft,#f6e8ea)] px-4 py-3 text-sm leading-relaxed text-ink/80" aria-live="polite">
                 {slot
-                  ? <>Nuevo horario elegido: <strong className="capitalize">{fmtDateTime(slot.startAt)}</strong>. Al confirmar, tu cita se mueve a ese horario y el actual se libera.</>
-                  : 'Aún no eliges hora. Elige una para poder confirmar; mientras tanto tu cita sigue en su horario actual.'}
+                  ? <>Nuevo horario elegido: <strong className="capitalize">{fmtDateTime(slot.startAt)}</strong>. Al confirmar, su cita se mueve a ese horario y el actual se libera.</>
+                  : 'Aún no elige hora. Elija una para poder confirmar; mientras tanto su cita sigue en su horario actual.'}
               </p>
               {/* Apilados a 320px: lado a lado, «Confirmar nuevo horario»
                   (nowrap) desbordaba la tarjeta. */}
@@ -488,7 +488,7 @@ export default function ManageView({ token }: { token: string }) {
       </nav>
     </main>
 
-    <Modal open={confirmCancel} onClose={() => { if (!busy) setConfirmCancel(false); }} title="¿Cancelar tu cita?">
+    <Modal open={confirmCancel} onClose={() => { if (!busy) setConfirmCancel(false); }} title="¿Cancelar su cita?">
       {appt && <dl className="space-y-1.5 rounded-2xl bg-[var(--site-soft,#f6e8ea)] px-4 py-3 text-sm leading-relaxed text-ink/85">
         <div className="flex flex-wrap gap-x-2"><dt className="font-semibold">Horario:</dt>
           <dd className="capitalize">{fmtDateTime(appt.startAt)}</dd></div>
@@ -497,9 +497,9 @@ export default function ManageView({ token }: { token: string }) {
         {appt.code && <div className="flex flex-wrap gap-x-2"><dt className="font-semibold">Código:</dt>
           <dd className="[overflow-wrap:anywhere]">{appt.code}</dd></div>}
       </dl>}
-      <p className="mt-4 leading-relaxed text-ink/80">Si confirmas, se liberará ese horario y podrás agendar una cita nueva cuando quieras. Esta acción no se puede deshacer. Si cierras esta ventana, tu cita se conserva como está.</p>
-      {cancelError && <Alert className="mt-4">{cancelError} No pudimos confirmar la cancelación: inténtalo de nuevo o revisa tu cita antes de agendar otra.
-        {(contactPhone || contactEmail) && <> Si el problema sigue, contáctanos{contactPhone && <> al <a className="font-semibold underline underline-offset-2" href={phoneHref(contactPhone)}>{contactPhone}</a></>}{contactEmail && <> o a <a className="break-all font-semibold underline underline-offset-2" href={`mailto:${contactEmail}`}>{contactEmail}</a></>}.</>}</Alert>}
+      <p className="mt-4 leading-relaxed text-ink/80">Si confirma, se liberará ese horario y podrá agendar una cita nueva cuando quiera. Esta acción no se puede deshacer. Si cierra esta ventana, su cita se conserva como está.</p>
+      {cancelError && <Alert className="mt-4">{cancelError} No pudimos confirmar la cancelación: inténtelo de nuevo o revise su cita antes de agendar otra.
+        {(contactPhone || contactEmail) && <> Si el problema sigue, contáctenos{contactPhone && <> al <a className="font-semibold underline underline-offset-2" href={phoneHref(contactPhone)}>{contactPhone}</a></>}{contactEmail && <> o a <a className="break-all font-semibold underline underline-offset-2" href={`mailto:${contactEmail}`}>{contactEmail}</a></>}.</>}</Alert>}
       <div className="mt-6 grid gap-3 sm:grid-cols-2">
         <Button variant="outline" className="w-full hover:brightness-95" style={SITE_BTN_OUTLINE} onClick={() => setConfirmCancel(false)} disabled={!!busy}>No, conservarla</Button>
         <Button variant="danger" className="w-full" loading={busy === 'cancel'} onClick={() => void doCancel()}>Sí, cancelar cita</Button>
