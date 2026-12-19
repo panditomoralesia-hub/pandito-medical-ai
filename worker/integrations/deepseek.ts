@@ -595,6 +595,110 @@ export function isBookingDeferralSignal(userText: string): boolean {
   );
 }
 
+/**
+ * «Me vuelvo a comunicar cuando llegue un familiar» (2026-12-19):
+ * la paciente no difiere el horario sino el DATO que falta (dijo
+ * que no tiene correo y lo consigue cuando llegue un familiar).
+ * También es pausa acordada: retomará el contacto después.
+ * isBookingDeferralSignal no la cubre: excluye «cuando llegue»
+ * (aviso de llegada) y pide verbo de revisión de agenda; aquí
+ * manda el compromiso explícito de volver a comunicarse.
+ */
+export function isResumeLaterSignal(userText: string): boolean {
+  const t = normalizeForGuardrail(userText)
+    .replace(/\b(abiso|avizo)\b/g, 'aviso')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!t) return false;
+  if (isBookingDeferralSignal(userText)) return true;
+  const resumeVerb =
+    '(me vuelvo a comunicar|vuelvo a comunicarme|me comunico|me pongo en contacto|me reporto|le escribo|te escribo|le aviso|te aviso|le mando|te mando|se lo mando|se lo paso|le pido|le pregunto)';
+  return (
+    // «Me vuelvo a comunicar cuando llegue un familiar».
+    new RegExp(
+      `\\b${resumeVerb}\\b[^.!?\\n]{0,45}\\b(cuando|en cuanto|ya que|al rato|mas tarde|luego|despues|ahorita que)\\b`,
+    ).test(t) ||
+    // «Cuando tenga el correo le escribo», «al rato me comunico»,
+    // «cuando llegue mi hija me ayuda con el correo y le aviso».
+    new RegExp(
+      `\\b(cuando|en cuanto|al rato|mas tarde|luego|despues)\\b[^.!?\\n]{0,60}\\b${resumeVerb}\\b`,
+    ).test(t)
+  );
+}
+
+/**
+ * ¿El último mensaje de Inés ACEPTÓ esperar (pausa acordada)? Sin
+ * esa aceptación, un diferir viejo no congela el flujo: solo la
+ * pausa que Inés ya aceptó («quedo atenta», «cuando revise me
+ * avisa…») deja la conversación en espera tranquila.
+ */
+export function isWaitingAcceptanceReply(assistantText: string): boolean {
+  const t = normalizeForGuardrail(assistantText);
+  return (
+    /\bquedo atent[oa]\b/.test(t) ||
+    /\bquedo al pendiente\b/.test(t) ||
+    /\bestare al pendiente\b/.test(t) ||
+    /\bcuando revise me avisa\b/.test(t) ||
+    /\bme avisa y le confirmo\b/.test(t) ||
+    /\btomese su tiempo\b/.test(t) ||
+    /\bcuando (pueda|guste|quiera|me diga)\b[^.!?\n]{0,30}\b(me avisa|avisa|escribe|se comunica|me dice|me lo comparte|me lo manda)\b/.test(t) ||
+    /\bsin problema\b[^.!?\n]{0,45}\b(cuando|quedo|avisa)\b/.test(t)
+  );
+}
+
+/**
+ * Mensaje social de cierre pelón: gracias/despedida/saludo suelto
+ * o el acuse «ok/sale/perfecto»/emoji que deterministicAdminReply
+ * responde «Perfecto 😊». No trae pregunta, dato ni gestión.
+ */
+export function isPureClosingMessage(text: string): boolean {
+  if (
+    isThanksOrFarewellOnly(text) ||
+    isPoliteGreetingOnly(text) ||
+    isPureSocialMessage(text)
+  ) {
+    return true;
+  }
+  return /^(👍|🙏|😊|🌸|❤️|ok|okay|sale|va|perfecto)[.!\s]*$/u.test(text.trim());
+}
+
+export const AGREED_PAUSE_CLOSE_REPLY = 'Con gusto 😊 Quedo atenta.';
+
+/**
+ * Pausa acordada vigente (2026-12-19): la paciente difirió retomar
+ * después (horario o un dato, p. ej. el correo cuando llegue un
+ * familiar), Inés aceptó esperar y desde entonces solo han pasado
+ * cierres sociales. En ese contexto un «gracias»/«ok»/«buenas
+ * tardes» cierra tranquilo: jamás vuelve a pedir el dato faltante
+ * ni reabre la captación. Si tras la pausa la paciente aportó un
+ * dato o preguntó algo, el flujo ya se retomó y esto es false.
+ */
+export function hasAgreedPauseBeforeClose(
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+): boolean {
+  const lastAssistant = [...history]
+    .reverse()
+    .find((h) => h.role === 'assistant');
+  if (!lastAssistant || !isWaitingAcceptanceReply(lastAssistant.content)) {
+    return false;
+  }
+  const userTurns = history.filter((h) => h.role === 'user');
+  // Del último hacia atrás: se toleran cierres sociales
+  // intermedios («gracias» → cierre tranquilo → «ok»); el primer
+  // turno sustantivo decide si hay pausa acordada o ya se retomó.
+  for (
+    let i = userTurns.length - 1;
+    i >= 0 && i >= userTurns.length - 3;
+    i--
+  ) {
+    const content = userTurns[i].content;
+    if (isResumeLaterSignal(content)) return true;
+    if (isPureClosingMessage(content)) continue;
+    return false;
+  }
+  return false;
+}
+
 
 /**
  * Rechazo/frustración de agendar (Lucy 2026-12-17 22:19 CST):
@@ -2492,6 +2596,13 @@ export function bookingContinuationFallback(
   // «Checo y te aviso»: no hay continuación que pedir; cualquier
   // fallback que pida el dato faltante presiona (2026-12-17).
   if (isBookingDeferralSignal(userText)) return null;
+  // Pausa acordada + cierre social (2026-12-19): la paciente quedó
+  // en retomar después (p. ej. el correo cuando llegue un familiar),
+  // Inés aceptó esperar y ahora solo cierra («gracias»/«ok»): ninguna
+  // continuación vuelve a pedir el dato faltante ni reabre el flujo.
+  if (isPureClosingMessage(userText) && hasAgreedPauseBeforeClose(history)) {
+    return null;
+  }
   // Rechazo/frustración: ninguna continuación pide datos ni confirma.
   if (isBookingRejectionFrustrationSignal(userText)) return null;
   if (isFrustrationEmojiAfterRejection(userText, history)) return null;
@@ -5601,11 +5712,14 @@ export function extractVisitTypeFromText(text: string): string | null {
     return null;
   }
   const occurrences = intakeOccurrences(text, [
-    { value: 'Recurrente', re: /\b(recurrente|ya soy paciente|ya tengo expediente|ya me atiendo)\b/ },
+    // «Es la segunda vez» = recurrente (2026-12-19): la paciente ya
+    // vino al menos una vez; no reconocer el equivalente dejaba el
+    // dato sin registrar e Inés repreguntaba lo mismo.
+    { value: 'Recurrente', re: /\b(recurrente|ya soy paciente|ya tengo expediente|ya me atiendo|segunda ve[sz]|tercera ve[sz])\b/ },
     { value: 'Primera vez', re: /\b(primera ve[sz]|primer ve[sz]|primera ocasion|soy nueva|paciente nueva|nunca he (ido|venido|consultado)|no he ido antes|es mi primera|es la primera ve[sz]|primera con ella|primera aqui)\b/ },
   ]).filter((o) => !o.thirdParty);
   const wentBefore =
-    /\b(ya he (ido|venido|consultado)|ya fui|ya e ido|ya vine|ya me atendi|soy paciente de ella|ya soy su paciente|ya la conozco)\b/.test(t);
+    /\b(ya he (ido|venido|consultado)|ya fui|ya e ido|ya vine|ya me atendi|soy paciente de ella|ya soy su paciente|ya la conozco|soy paciente de la doctora|soy paciente de la dra|soy su paciente|soy paciente suya)\b/.test(t);
   const otherDoctor = /\b(otra doctora|otro doctor)\b/.test(t);
   // Recurrente CON OTRA doctora no es recurrente aquí: null salvo que
   // afirme primera vez aquí/con ella o recurrente aquí/con la Dra.
@@ -7562,6 +7676,7 @@ export function systemPrompt(
     '- CAPTURA SIN REPETIR HORARIO: durante nombre/teléfono/correo/cobertura/visita responda solo acuse corto variado (Perfecto 😊, Gracias 🙏, Listo 😊, Muy bien 😊) y la siguiente pregunta. Nunca diga «Seguimos con el [día y hora]» en cada dato ni «p.m..». El horario solo se repite al elegirlo o cambiarlo, si la paciente lo pregunta o en el resumen final de confirmación.',
     '- LISTA DE ESPERA: sí se maneja. Si no hay espacio o la paciente pide que la consideren/avisen si se libera o desocupa un lugar (aunque diga «no tengo cita»), anótela en lista de espera en servidor; nunca diga que no hay lista ni que no se avisa por cancelaciones. Pida solo el dato faltante (nombre, teléfono, correo para el aviso), sin repetir datos ya dados, y confirme que quedó anotada sin garantizar el espacio.',
     '- Si la paciente dice que checa/revisa/consulta/piensa y avisa («checo mis horarios y te aviso», «déjeme checar», «lo pienso y le aviso»), NO presione: no pida nombre, teléfono ni correo, no dé por elegido ningún horario ofrecido y cierre amable: «Claro, con gusto 😊 Cuando revise me avisa y le confirmo el horario que le acomode.»',
+    '- Si la paciente quedó en retomar después (p. ej. no tiene correo y se comunica cuando llegue un familiar) y usted ya aceptó esperar, un «gracias», «ok», «hasta luego» o «buenas tardes» SOLO cierra amable y corto: NO vuelva a pedir ningún dato ni reabra la captación; la conversación queda en espera tranquila hasta que ella retome.',
     '- transfer_to_human SOLO si la persona pide explícitamente hablar con una persona, hay una queja, es pago/reembolso/facturación, o ya llegó al consultorio («ya estoy por aquí», «ya llegué», «estoy en la sala de espera»): en ese caso no pida correo ni datos ni siga agendando o con la lista de espera; acuse breve de que avisa al equipo para que la atiendan, sin prometer hora exacta. Si viene en camino («voy para allá», «estoy por llegar»), no pause: dígale que al llegar avise por aquí. Nunca derives por agendar, aunque mencione resultados o diagnóstico en consulta: ayuda a agendar. Si no sabes un dato administrativo, usa get_faq o pregunta; no derives ni pauses la conversación.',
     '- El teléfono/WhatsApp publicado es SOLO contacto para atención humana; la automatización es solo por Messenger. Nunca prometas confirmaciones, recordatorios, avisos ni respuestas automáticas por WhatsApp, ni compartas otro número.',
     '- Respuestas cortas, sin listas enormes. Ofrece máximo 4 horarios por mensaje.',
@@ -10183,6 +10298,24 @@ export async function runAssistant(
         };
       }
     }
+  }
+  // Pausa acordada + cierre social (2026-12-19): si la paciente
+  // difirió retomar después e Inés ya aceptó esperar, el cierre
+  // («gracias», «hasta luego», «buenas tardes») solo cierra
+  // tranquilo; NO se sigue con el dato faltante aunque el flujo
+  // siga abierto. Sin pausa acordada manda el caso Ana de abajo.
+  if (
+    flowState.active &&
+    (isThanksOrFarewellOnly(userText) || isPoliteGreetingOnly(userText) ||
+      isPureSocialMessage(userText)) &&
+    hasAgreedPauseBeforeClose(history)
+  ) {
+    return {
+      reply: AGREED_PAUSE_CLOSE_REPLY,
+      status: 'ok',
+      toolsUsed: [],
+      transferredToHuman: false,
+    };
   }
   // Gracias/saludo en pleno flujo (caso Ana 2026-12-17): no se
   // cierra la plática con la cita a medias; se sigue con el dato
