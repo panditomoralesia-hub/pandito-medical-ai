@@ -998,8 +998,7 @@ export async function runCognitiveProduction(
         facts.namePresent &&
         facts.phonePresent &&
         facts.emailPresent &&
-        facts.coverage &&
-        facts.visitType
+        facts.coverage
       ) {
         const parts = localSlotParts(facts.slotStartAt, timeZone);
         if (parts) {
