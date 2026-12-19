@@ -595,6 +595,15 @@ export function isBookingDeferralSignal(userText: string): boolean {
   );
 }
 
+// Diferir el correo sin dejar que el modelo reinicie la captura.
+function defersEmailForBooking(text: string): boolean {
+  return /^(?:ahorita no puedo continuar[.,]? )?(?:cuando|en cuanto) tenga (?:mi |el )?correo (?:le|te) (?:vuelvo a escribir|escribo) para agendar[.!]*$/.test(
+    normalizeForGuardrail(text).replace(/\s+/g, ' ').trim(),
+  );
+}
+
+const EMAIL_PAUSE_REPLY = 'Claro 😊 Quedo atenta. Cuando tenga su correo, me escribe y retomamos la cita.';
+
 /**
  * «Me vuelvo a comunicar cuando llegue un familiar» (2026-12-19):
  * la paciente no difiere el horario sino el DATO que falta (dijo
@@ -612,7 +621,7 @@ export function isResumeLaterSignal(userText: string): boolean {
   if (!t) return false;
   if (isBookingDeferralSignal(userText)) return true;
   const resumeVerb =
-    '(me vuelvo a comunicar|vuelvo a comunicarme|me comunico|me pongo en contacto|me reporto|le escribo|te escribo|le aviso|te aviso|le mando|te mando|se lo mando|se lo paso|le pido|le pregunto)';
+    '(me vuelvo a comunicar|vuelvo a comunicarme|me comunico|me pongo en contacto|me reporto|(?:le|te) (?:vuelvo a escribir|escribo)|le aviso|te aviso|le mando|te mando|se lo mando|se lo paso|le pido|le pregunto)';
   return (
     // «Me vuelvo a comunicar cuando llegue un familiar».
     new RegExp(
@@ -638,6 +647,7 @@ export function isWaitingAcceptanceReply(assistantText: string): boolean {
     /\bquedo atent[oa]\b/.test(t) ||
     /\bquedo al pendiente\b/.test(t) ||
     /\bestare al pendiente\b/.test(t) ||
+    /\b(?:cuando|en cuanto) (?:tenga|consiga|encuentre) (?:su |el )?(?:correo|email|dato|numero)\b[^.!?\n]{0,30}\bme (?:escribe|avisa|contacta|lo manda|lo comparte)\b/.test(t) ||
     /\bcuando revise me avisa\b/.test(t) ||
     /\bme avisa y le confirmo\b/.test(t) ||
     /\btomese su tiempo\b/.test(t) ||
@@ -2908,7 +2918,13 @@ export async function contextualFallbackMessage(
   }
   // «Checo y te aviso» también en fallback: cierre amable sin
   // pedir datos ni asumir el primer horario ofrecido.
+  if (defersEmailForBooking(userText)) return EMAIL_PAUSE_REPLY;
   if (isBookingDeferralSignal(userText)) return BOOKING_DEFERRAL_REPLY;
+  const reminderGreeting = appointmentContextGreetingReply(userText, history);
+  if (reminderGreeting) return reminderGreeting;
+  if (isPureClosingMessage(userText) && hasAgreedPauseBeforeClose(history)) {
+    return AGREED_PAUSE_CLOSE_REPLY;
+  }
   const collected = await collectedWithKnownPatient(env, ctx, userText, history).catch(
     () => null,
   );
@@ -2944,6 +2960,10 @@ export async function contextualFallbackMessage(
   }
   const continuation = bookingContinuationFallback(history, userText, collected, localDateOf(new Date(), tenantTimezone(env)));
   if (continuation) return continuation;
+  if (isPoliteGreetingOnly(userText) && history.some((h) => h.role === 'assistant')) {
+    return await upcomingAppointmentGreetingReply(env, ctx, userText)
+      ?? `${greetingLabelFor(userText)} 😊 ¿En qué le puedo ayudar con su cita o con información del chequeo?`;
+  }
   if (isPrivacyNoticeQuestion(userText, history)) return privacyNoticeExplanationReply();
   const info = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
   if (info) return info;
@@ -9173,6 +9193,16 @@ export function appointmentContextGreetingReply(
   return `${greetingLabelFor(userText)} 😊 ¿Todo correcto con su cita${when ? ` ${when}` : ''} o necesita algún cambio?`;
 }
 
+async function upcomingAppointmentGreetingReply(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  userText: string,
+): Promise<string | null> {
+  const [next] = await findOwnUpcomingAppointments(env, ctx).catch(() => []);
+  if (!next) return null;
+  return `${greetingLabelFor(userText)} 😊 ¿Todo correcto con su cita del ${formatAppointmentLocal(env, next.starts_at)} o necesita algún cambio?`;
+}
+
 /**
  * Lista de espera por Messenger (Jacqueline 2026-12-17): pidió que la
  * consideraran si se desocupaba un espacio e Inés contestó que no se
@@ -9905,9 +9935,10 @@ export async function runAssistant(
   // asumir el primer horario ofrecido; antes que lista de espera,
   // hold, multi-info («mis horarios» no es pregunta de horario) y
   // modelo. Resultados/clínico ya quedaron fuera de la señal.
-  if (isBookingDeferralSignal(userText)) {
+  const emailPause = !ctx.hasAttachment && defersEmailForBooking(userText);
+  if (emailPause || isBookingDeferralSignal(userText)) {
     return {
-      reply: BOOKING_DEFERRAL_REPLY,
+      reply: emailPause ? EMAIL_PAUSE_REPLY : BOOKING_DEFERRAL_REPLY,
       status: 'ok',
       toolsUsed: [],
       transferredToHuman: false,
@@ -10269,11 +10300,10 @@ export async function runAssistant(
       return { reply: greetingReply, status: 'ok', toolsUsed: [], transferredToHuman: false };
     }
     if (history.some((h) => h.role === 'assistant') && !flowState.active) {
-      const upcoming = await findOwnUpcomingAppointments(env, ctx).catch(() => []);
-      const next = upcoming[0];
-      if (next) {
+      const upcomingGreeting = await upcomingAppointmentGreetingReply(env, ctx, userText);
+      if (upcomingGreeting) {
         return {
-          reply: `${greetingLabelFor(userText)} 😊 ¿Todo correcto con su cita del ${formatAppointmentLocal(env, next.starts_at)} o necesita algún cambio?`,
+          reply: upcomingGreeting,
           status: 'ok', toolsUsed: [], transferredToHuman: false,
         };
       }
@@ -10285,7 +10315,6 @@ export async function runAssistant(
   // tranquilo; NO se sigue con el dato faltante aunque el flujo
   // siga abierto. Sin pausa acordada manda el caso Ana de abajo.
   if (
-    flowState.active &&
     (isThanksOrFarewellOnly(userText) || isPoliteGreetingOnly(userText) ||
       isPureSocialMessage(userText)) &&
     hasAgreedPauseBeforeClose(history)
