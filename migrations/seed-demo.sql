@@ -150,6 +150,12 @@ VALUES ('doctor-demo', 'tenant-demo', 'clinic-demo', 'user-demo-doctor',
 -- Los demás son ejemplos DEMO ficticios con is_active = 0 para que no
 -- se ofrezcan al público ni confundan; la consulta general demo queda
 -- inactiva como referencia editable.
+-- CONSULTA SOLA (corrección Pandito 2026-12-18): la consulta sola
+-- cuesta $1,000 MXN (100000 centavos), sin promoción de la consulta sola,
+-- y NO es agendable en la web: solo se atiende por Messenger, donde
+-- Inés confirma el precio y escala a humano (nunca agenda el chequeo
+-- en su lugar). Por eso su fila queda is_active = 0 a propósito; el
+-- precio correcto vive aquí como catálogo interno y en la KB.
 INSERT OR IGNORE INTO services
   (id, tenant_id, clinic_id, doctor_id, name, slug, category, description,
    price_cents, duration_minutes, buffer_before_minutes, buffer_after_minutes,
@@ -161,8 +167,8 @@ VALUES
    120000, 40, 0, 0, '#b76e79', 1, 0),
   ('service-demo-consulta', 'tenant-demo', 'clinic-demo', 'doctor-demo',
    'Consulta ginecológica', 'consulta-ginecologica', 'Consulta',
-   'Consulta general de ejemplo (servicio demo ficticio, inactivo y editable; precio y duración sin confirmar).',
-   80000, 45, 0, 15, '#9b7ebd', 0, 1),
+   'Consulta sola: precio confirmado por Pandito (2026-12-18) $1,000 MXN, sin promoción. NO se agenda en la web: solo por Messenger, donde Inés confirma el precio y escala a humano. Inactiva a propósito (is_active=0); duración sin confirmar.',
+   100000, 45, 0, 15, '#9b7ebd', 0, 1),
   ('service-demo-ultrasonido', 'tenant-demo', 'clinic-demo', 'doctor-demo',
    'Ultrasonido pélvico', 'ultrasonido-pelvico', 'Estudio',
    'Ejemplo demo ficticio, inactivo y editable (no se ofrece por separado; va incluido en el chequeo completo).',

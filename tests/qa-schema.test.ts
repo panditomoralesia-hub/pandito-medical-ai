@@ -256,8 +256,11 @@ describe('QA esquema D1 (cierre)', () => {
     expect(seedSql.includes("'service-chequeo-completo'")).toBe(true);
     expect(seedSql.includes('120000, 40, 0, 0, \'#b76e79\', 1, 0'),
       'Chequeo: price_cents=120000, duration=40, buffers 0, is_active=1, sort_order=0').toBe(true);
-    // Los 4 servicios de ejemplo quedan inactivos (is_active=0).
-    for (const tail of ['80000, 45, 0, 15, \'#9b7ebd\', 0, 1', '65000, 30, 0, 0, \'#9b7ebd\', 0, 2',
+    // Los 4 servicios de ejemplo quedan inactivos (is_active=0). La
+    // consulta demo lleva el precio confirmado de la consulta sola
+    // ($1,000 = 100000, Pandito 2026-12-18): catálogo interno, jamás
+    // agendable en la web (solo Messenger con escalación a humano).
+    for (const tail of ['100000, 45, 0, 15, \'#9b7ebd\', 0, 1', '65000, 30, 0, 0, \'#9b7ebd\', 0, 2',
       '55000, 30, 0, 0, \'#9b7ebd\', 0, 3', '70000, 30, 0, 15, \'#9b7ebd\', 0, 4']) {
       expect(seedSql.includes(tail), `Servicio demo inactivo esperado: ${tail}`).toBe(true);
     }
