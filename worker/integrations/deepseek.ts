@@ -2283,6 +2283,18 @@ export function isBookingConfusionSignal(text: string): boolean {
   );
 }
 
+// Un recordatorio describe una cita existente, no una elección de horario.
+// Tampoco aceptar como elección el saludo que repite ese recordatorio.
+function lastAppointmentNotice(history: { role: 'user' | 'assistant'; content: string }[]): number {
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i].role !== 'assistant') continue;
+    const t = normalizeForGuardrail(history[i].content);
+    if (/\b(le recordamos su cita|todo correcto con su cita|su cita quedo (?:reservada|agendada|reagendada))\b/.test(t)
+      || (/folio:/.test(t) && /fecha:/.test(t) && /hora:/.test(t))) return i;
+  }
+  return -1;
+}
+
 /**
  * Estado del flujo de agendar derivado en servidor (historial +
  * datos ya recolectados, sin exponer valores). Sirve para que un
@@ -2297,6 +2309,13 @@ export function bookingFlowState(
   collected?: BookingCollectedState | null,
   todayLocal: string = localDateOf(new Date(), 'America/Mexico_City'),
 ): BookingFlowState {
+  const notice = lastAppointmentNotice(history);
+  if (notice >= 0) {
+    history = history.slice(notice + 1);
+    if (collected) {
+      collected = { ...collected, slotDate: null, slotTime: null, slotLabel: null, privacyConfirmed: false };
+    }
+  }
   const assistantTexts = history
     .filter((h) => h.role === 'assistant')
     .map((h) => h.content);
@@ -6005,8 +6024,9 @@ async function collectedWithKnownPatient(
   const rejectionClear =
     isBookingRejectionFrustrationSignal(userText) ||
     isFrustrationEmojiAfterRejection(userText, history);
+  const clearSlot = rejectionClear || (!flow.slotDate && lastAppointmentNotice(history) >= 0);
   const intake = applyBookingIntakeEvent(durable, {
-    clearSlot: rejectionClear,
+    clearSlot,
     fullName: scanned.fullName,
     phone: scanned.phone,
     email: scanned.email,
@@ -6016,7 +6036,7 @@ async function collectedWithKnownPatient(
     slotTime: flow.slotTime,
     slotLabel: flow.slotLabel,
     privacyConfirmed: flow.privacyConfirmed,
-    pendingQuestion: rejectionClear
+    pendingQuestion: clearSlot
       ? null
       : flow.active
         ? pendingQuestion
@@ -10178,6 +10198,10 @@ export async function runAssistant(
   const cancelNegation = isCancelNegation(normalizedUser);
   const wantsCancel = wantsCancelIntent(normalizedUser);
   const wantsReschedule = /\b(reagendar|reagenda|cambiar|mover)\b[^.!?\n]{0,30}\bcita\b|\bcita\b[^.!?\n]{0,30}\b(reagendar|reagenda|cambiar|mover)\b/.test(normalizedUser);
+  if (!flowState.slotDate && lastAppointmentNotice(history) >= 0) {
+    const start = bookingStartFallback(userText, link);
+    if (start) return { reply: start, status: 'ok', toolsUsed: [], transferredToHuman: false };
+  }
   // Lista de espera determinista (Jacqueline 2026-12-17): antes del
   // hold/modelo, para nunca contestar que no se maneja lista.
   if (!wantsCancel && !wantsReschedule && !cancelNegation) {
