@@ -112,6 +112,7 @@ import { resultsAccess, resultsDownload, resultsPage } from './routes/results';
 import { brandRouter } from './routes/brand';
 import { isLegalPath } from './routes/legal';
 import { processNotificationJobs } from './integrations/cron';
+import { processZernioWebhookEnsure } from './integrations/zernio-webhook-ops';
 import type { Env } from './lib/types';
 import { ApiError } from './lib/errors';
 import { logError as logRedactedError } from './lib/logger';
@@ -845,6 +846,9 @@ export default {
         (work = (async () => {
           try {
             await processNotificationJobs(env);
+            await processZernioWebhookEnsure(env).catch((err: unknown) => {
+              logError('[cron] error en ops Zernio webhook:', err);
+            });
           } catch (err: unknown) {
             logError('[cron] error no controlado:', err);
           }

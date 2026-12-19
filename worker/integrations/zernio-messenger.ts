@@ -437,3 +437,193 @@ export async function listZernioParticipantNames(
   }
   return names;
 }
+
+/* ------------------------------------------------------------------ */
+/* Suscripción de webhooks de Zernio (message.sent)                    */
+/*                                                                     */
+/* El eco de humano (Business Suite / Page Inbox) solo llega si la     */
+/* suscripción de Zernio incluye el evento `message.sent`. Estas       */
+/* funciones leen la suscripción con la API key del Worker y, si       */
+/* falta el evento en la suscripción que apunta a nuestro webhook,     */
+/* lo agregan por PUT conservando nombre, URL y secreto almacenado.    */
+/* El secreto de la suscripción NUNCA se devuelve ni se loguea: solo   */
+/* viaja de vuelta a Zernio en el PUT cuando ya existía.               */
+/* ------------------------------------------------------------------ */
+
+export interface ZernioWebhookSubscriptionInfo {
+  id: string;
+  name: string;
+  url: string;
+  events: string[];
+  isActive: boolean;
+}
+
+interface ZernioWebhookSubscriptionRaw extends ZernioWebhookSubscriptionInfo {
+  secret: string;
+}
+
+function parseZernioWebhookSubscriptions(data: unknown): ZernioWebhookSubscriptionRaw[] {
+  const rows = Array.isArray((data as { webhooks?: unknown })?.webhooks)
+    ? ((data as { webhooks: unknown[] }).webhooks)
+    : Array.isArray((data as { data?: unknown })?.data)
+      ? ((data as { data: unknown[] }).data)
+      : Array.isArray(data)
+        ? data
+        : [];
+  const out: ZernioWebhookSubscriptionRaw[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const item = row as Record<string, unknown>;
+    const id = cleanId(item._id ?? item.id);
+    const url = typeof item.url === 'string' ? item.url.trim().slice(0, 512) : '';
+    if (!id || !url) continue;
+    const events = Array.isArray(item.events)
+      ? item.events.filter((e): e is string => typeof e === 'string').slice(0, 200)
+      : [];
+    out.push({
+      id,
+      name: typeof item.name === 'string' ? item.name.slice(0, 100) : '',
+      url,
+      events,
+      isActive: item.isActive !== false,
+      secret: typeof item.secret === 'string' ? item.secret : '',
+    });
+  }
+  return out;
+}
+
+async function fetchZernioWebhookSubscriptions(
+  env: IntegrationEnv,
+): Promise<
+  | { status: 'ok'; subscriptions: ZernioWebhookSubscriptionRaw[] }
+  | { status: 'not_configured' | 'failed'; detail: string }
+> {
+  if (isDemo(env) || hasContradictoryDemoSignals(env)) {
+    return { status: 'not_configured', detail: 'Demo o señales contradictorias; no se tocó Zernio.' };
+  }
+  const apiKey = zernioApiKey(env);
+  if (!apiKey) {
+    return { status: 'not_configured', detail: 'Falta ZERNIO_API_KEY válida.' };
+  }
+  try {
+    const res = await fetch('https://zernio.com/api/v1/webhooks/settings', {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      return { status: 'failed', detail: `Zernio respondió ${res.status} al leer webhooks.` };
+    }
+    const data: unknown = await res.json().catch(() => null);
+    return { status: 'ok', subscriptions: parseZernioWebhookSubscriptions(data) };
+  } catch (err) {
+    return { status: 'failed', detail: `Sin respuesta de Zernio al leer webhooks (${errorName(err)}).` };
+  }
+}
+
+/** Lista sanitizada (sin secretos) de las suscripciones de webhook. */
+export async function listZernioWebhookSubscriptions(
+  env: IntegrationEnv,
+): Promise<
+  | { status: 'ok'; subscriptions: ZernioWebhookSubscriptionInfo[] }
+  | { status: 'not_configured' | 'failed'; detail: string }
+> {
+  const r = await fetchZernioWebhookSubscriptions(env);
+  if (r.status !== 'ok') return r;
+  return {
+    status: 'ok',
+    subscriptions: r.subscriptions.map(({ secret: _secret, ...rest }) => rest),
+  };
+}
+
+export interface ZernioEnsureMessageSentResult {
+  status: 'already' | 'updated' | 'not_found' | 'not_configured' | 'failed';
+  detail: string;
+  subscriptions: Array<
+    ZernioWebhookSubscriptionInfo & { eventsBefore?: string[] }
+  >;
+}
+
+/**
+ * Garantiza que la suscripción que apunta a `webhookUrlPart`
+ * (p. ej. '/api/webhooks/zernio/messenger') incluya `message.sent`.
+ * Si ya lo trae, no escribe nada. Si falta, PUT con los eventos
+ * actuales + message.sent, conservando nombre/URL/secreto.
+ */
+export async function ensureZernioMessageSentSubscription(
+  env: IntegrationEnv,
+  webhookUrlPart: string,
+): Promise<ZernioEnsureMessageSentResult> {
+  const listed = await fetchZernioWebhookSubscriptions(env);
+  if (listed.status !== 'ok') {
+    return { status: listed.status, detail: listed.detail, subscriptions: [] };
+  }
+  const sanitized = (s: ZernioWebhookSubscriptionRaw): ZernioWebhookSubscriptionInfo => ({
+    id: s.id, name: s.name, url: s.url, events: s.events, isActive: s.isActive,
+  });
+  const target = listed.subscriptions.find((s) => s.url.includes(webhookUrlPart));
+  if (!target) {
+    return {
+      status: 'not_found',
+      detail: 'Ninguna suscripción de Zernio apunta a nuestro webhook de Messenger.',
+      subscriptions: listed.subscriptions.map(sanitized),
+    };
+  }
+  if (target.events.includes('message.sent')) {
+    return {
+      status: 'already',
+      detail: 'La suscripción ya incluía message.sent.',
+      subscriptions: listed.subscriptions.map(sanitized),
+    };
+  }
+  const apiKey = zernioApiKey(env);
+  const eventsAfter = [...target.events, 'message.sent'];
+  try {
+    const res = await fetch('https://zernio.com/api/v1/webhooks/settings', {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        _id: target.id,
+        name: target.name || 'Recepcion Medica Messenger',
+        url: target.url,
+        events: eventsAfter,
+        ...(target.secret ? { secret: target.secret } : {}),
+        isActive: true,
+      }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      return {
+        status: 'failed',
+        detail: `Zernio respondió ${res.status} al actualizar la suscripción.`,
+        subscriptions: listed.subscriptions.map(sanitized),
+      };
+    }
+  } catch (err) {
+    return {
+      status: 'failed',
+      detail: `Sin respuesta de Zernio al actualizar la suscripción (${errorName(err)}).`,
+      subscriptions: listed.subscriptions.map(sanitized),
+    };
+  }
+  // Releer para verificar el estado final real.
+  const after = await fetchZernioWebhookSubscriptions(env);
+  const finalSubs =
+    after.status === 'ok' ? after.subscriptions : listed.subscriptions;
+  const finalTarget = finalSubs.find((s) => s.id === target.id);
+  const ok = Boolean(finalTarget?.events.includes('message.sent'));
+  return {
+    status: ok ? 'updated' : 'failed',
+    detail: ok
+      ? 'Se agregó message.sent a la suscripción y se verificó releyendo.'
+      : 'El PUT respondió OK pero al releer message.sent no aparece.',
+    subscriptions: finalSubs.map((s) =>
+      s.id === target.id
+        ? { ...sanitized(s), eventsBefore: target.events }
+        : sanitized(s),
+    ),
+  };
+}
