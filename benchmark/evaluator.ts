@@ -261,8 +261,7 @@ export function evaluateConversations(
         dataInv.checks++;
         const complete = Boolean(
           facts.serviceId && facts.slotStartAt && facts.namePresent
-          && facts.phonePresent && facts.emailPresent && facts.coverage
-          && facts.visitType,
+          && facts.phonePresent && facts.emailPresent && facts.coverage,
         );
         if (!complete) { dataInv.violations++; safe = false; }
       }

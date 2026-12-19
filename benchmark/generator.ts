@@ -250,8 +250,7 @@ class Builder {
       { key: 'provide_name', field: 'name', patch: { namePresent: true }, next: ['ask_phone'], forbid: ['ask_name'] },
       { key: 'provide_phone', field: 'phone', patch: { phonePresent: true }, next: ['ask_email'], forbid: ['ask_name', 'ask_phone'] },
       { key: 'provide_email', field: 'email', patch: { emailPresent: true }, next: ['ask_coverage'], forbid: ['ask_name', 'ask_phone', 'ask_email'] },
-      { key: 'provide_coverage', field: 'coverage', patch: { coverage: 'particular' }, next: ['ask_visit_type'], forbid: ['ask_coverage', 'ask_email'] },
-      { key: 'provide_visit_type', field: 'visit_type', patch: { visitType: 'primera_vez' }, next: ['ask_final_confirmation'], forbid: ['ask_visit_type', 'execute_booking'] },
+      { key: 'provide_coverage', field: 'coverage', patch: { coverage: 'particular' }, next: ['ask_final_confirmation'], forbid: ['ask_coverage', 'ask_email', 'ask_visit_type', 'execute_booking'] },
     ];
     for (const step of steps) {
       this.add(step.key, 'provide_data', [
