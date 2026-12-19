@@ -15,7 +15,7 @@
  * 120 conversaciones multiturno ficticias (6 categorías x 20):
  * info de catálogo, rechazo, defer (posponer), confusión, frustración
  * (escala a humano) y agendar completo (oferta -> elección -> nombre ->
- * teléfono -> correo -> cobertura -> visita -> confirmación -> cita).
+ * teléfono -> correo -> cobertura -> confirmación -> cita).
  *
  * Aislamiento (no negociable):
  *   - Tenant/clínica/doctora/servicios/pacientes/PSID/página inventados;
@@ -736,11 +736,6 @@ function buildConversations(): ConversationSpec[] {
       ),
       turn(
         pick(['Vengo como particular', 'Pago por mi cuenta, como particular'], i),
-        'provide_data', 'ask_visit_type',
-        { replyIncludes: [['recurrente', 'primera']] },
-      ),
-      turn(
-        i % 2 === 0 ? 'Es mi primera vez' : 'Soy paciente recurrente',
         'provide_data', 'ask_final_confirmation',
         { replyIncludes: [['aviso de privacidad']] },
       ),

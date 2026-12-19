@@ -325,7 +325,7 @@ describe('Inés2 máquina XState: guardas de consentimiento', () => {
       [{ phonePresent: false }, 'ask_phone'],
       [{ emailPresent: false }, 'ask_email'],
       [{ coverage: undefined }, 'ask_coverage'],
-      [{ visitType: undefined }, 'ask_visit_type'],
+      [{ visitType: undefined, privacyConfirmedForSlot: undefined }, 'ask_final_confirmation'],
     ];
     for (const [patch, action] of missing) {
       const d = decideFromFrame(mem, unequivocalBook(), completeFacts(patch));

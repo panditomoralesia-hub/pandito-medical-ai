@@ -9,6 +9,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   appointmentContextGreetingReply,
+  contextualFallbackMessage,
   runAssistant,
 } from '../worker/integrations/deepseek';
 import { buildAppointmentConfirmation } from '../worker/integrations/templates';
@@ -178,4 +179,43 @@ describe('saludo tras recordatorio/confirmación', () => {
       buildAppointmentConfirmation({ ...base, emailNote: true, reminder: true }),
     ).toContain('Este recordatorio también le llega a su correo.');
   });
+});
+
+describe('Inés 2.1 y respaldo sin modelo', () => {
+  const ctx = {
+    tenantId: 'tenant-sint', tenantSlug: 'demo', conversationId: 'conv-sint',
+    psid: '1234567890123456', aiSettings: settings,
+  };
+  const link = 'https://example.test/agenda';
+  const welcome = [{ role: 'assistant' as const, content: 'Hola 😊 ¿En qué le puedo ayudar?' }];
+
+  it.each(['¿Cómo puedo agendar una cita?', 'como saco una cita', 'kiero una sita',
+    'me puede agendar una cita?', '¿Cómo hago para reservar?', 'quiero cita',
+    'quisiera una cita', 'hola, quiero agendar', 'como puedo aser una cita', 'cita por favor'])(
+    'da un paso concreto sin modelo: %s', async text => {
+      const answer = await contextualFallbackMessage(makeEnv(), ctx, link, settings, text, welcome);
+      expect(answer).toMatch(/example\.test\/agenda|qué día/i);
+      expect(answer).not.toMatch(/repit|quedó reservada/i);
+    },
+  );
+
+  it.each(['No quiero una cita', 'quiero cambiar mi cita', 'quiero cancelar mi cita',
+    '¿Cómo puedo hacer?', 'ya tengo una cita', 'quiero agendar pero tengo otra duda'])(
+    'no ofrece una reserva nueva ante «%s»', async text => {
+      const answer = await contextualFallbackMessage(makeEnv(), ctx, link, settings, text, welcome);
+      expect(answer).not.toContain(link);
+    },
+  );
+
+  it.each(['Hola, buenas tardes', 'Buenas tardes', 'Hola buenas noches', 'ola buenas tardes',
+    'buenas tardes 😊', 'buen dia', 'buenas', 'Hola!', 'Buenos días', 'Buenas noches'])(
+    'con motor activo y recordatorio evita otra llamada: %s', async text => {
+      const network = vi.fn(async () => { throw new Error('sin red'); });
+      vi.stubGlobal('fetch', network);
+      const env = { ...makeEnv(), INES_COGNITIVE_MODE: 'on', DEEPSEEK_API_KEY: 'clave-sintetica-de-prueba' };
+      const result = await runAssistant(env, ctx, text, [{ role: 'assistant', content: REMINDER }]);
+      expect(result.reply).toContain('18 de diciembre de 2026 a las 8:00 p.m.');
+      expect(network).not.toHaveBeenCalled();
+    },
+  );
 });

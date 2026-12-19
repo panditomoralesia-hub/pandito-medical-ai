@@ -302,9 +302,7 @@ function dataTurns(style: 'sequential' | 'multi' | 'out_of_order', variant: numb
     T('Le comparto mi correo sintético', 'provide_data', { dataFields: ['email'] },
       { patch: { emailPresent: true }, expect: 'ask_coverage' }),
     T('Vengo como particular (sintético)', 'provide_data', { dataFields: ['coverage'] },
-      { patch: { coverage }, expect: 'ask_visit_type' }),
-    T('Es mi primera vez (sintético)', 'provide_data', { dataFields: ['visit_type'] },
-      { patch: { visitType }, expect: 'ask_final_confirmation' }),
+      { patch: { coverage }, expect: 'ask_final_confirmation' }),
   ];
 }
 
@@ -1258,7 +1256,7 @@ export async function runCognitive500Harness(): Promise<Cognitive500Summary> {
           const factsOk = kind === 'book'
             ? Boolean(facts.serviceId && facts.slotStartAt && facts.namePresent
               && facts.phonePresent && facts.emailPresent && facts.coverage
-              && facts.visitType && facts.availabilityVerifiedAt
+              && facts.availabilityVerifiedAt
               && facts.privacyConfirmedForSlot === facts.slotStartAt)
             : kind === 'cancel'
               ? Boolean(facts.appointmentCode ?? spec.frame.entities.appointmentCode)
