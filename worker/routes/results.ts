@@ -379,16 +379,54 @@ resultsAdminRouter.post('/:id/match', async (c) => {
   return c.json({ ok: true, status: 'pending_approval' });
 });
 
-async function issueAndNotify(c: Ctx, tenantId: string, resultId: string, approve: boolean) {
-  const row = await c.env.DB.prepare(
+export interface IssueResultAccessResult {
+  ok: boolean;
+  httpStatus: number;
+  error?: string;
+  code?: string;
+  notified: boolean;
+  channelSplit: boolean;
+  deliveryFallback: boolean;
+  emailStatus: string;
+  messengerStatus: string;
+  expiresAt: string | null;
+}
+
+/**
+ * Núcleo de emisión de acceso (aprobar o reenviar): genera token +
+ * código nuevos (la liga anterior muere), los guarda SOLO como hashes
+ * y avisa por los canales de la paciente con la separación del portal.
+ * Lo usan las rutas del panel (con sesión de usuaria) y la consulta de
+ * Inés por Messenger (sin sesión: userId null, source 'ines_inquiry'),
+ * para que el acceso se entregue siempre por el mismo mecanismo.
+ * Jamás abre ni interpreta el archivo.
+ */
+export async function issueResultAccess(
+  env: IntegrationEnv & { MEDIA?: R2Bucket },
+  opts: {
+    tenantId: string;
+    resultId: string;
+    approve: boolean;
+    userId: string | null;
+    baseUrl: string;
+    ip?: string | null;
+    auditSource?: string;
+  },
+): Promise<IssueResultAccessResult> {
+  const { tenantId, resultId, approve } = opts;
+  const fail = (httpStatus: number, error: string, code: string): IssueResultAccessResult => ({
+    ok: false, httpStatus, error, code, notified: false, channelSplit: false,
+    deliveryFallback: false, emailStatus: 'skipped', messengerStatus: 'skipped', expiresAt: null,
+  });
+  const row = await env.DB.prepare(
     `SELECT r.*,p.full_name,p.email,p.messenger_psid FROM lab_results r
      JOIN patients p ON p.id=r.patient_id AND p.tenant_id=r.tenant_id
      WHERE r.id=? AND r.tenant_id=?`).bind(resultId, tenantId).first<Row>();
-  if (!row) return c.json({ error: 'Resultado sin paciente emparejada', code: 'not_matched' }, 409);
-  if (!validatePatientFullName(row.full_name)) return c.json({ error: 'Corrige primero el nombre completo de la paciente en su ficha.', code: 'patient_name_pending' }, 409);
-  if (approve && row.status !== 'pending_approval') return c.json({ error: 'Solo se aprueba un resultado pendiente', code: 'not_pending' }, 409);
-  if (!approve && row.status !== 'approved') return c.json({ error: 'Solo se reenvía un resultado aprobado', code: 'not_approved' }, 409);
-  if (isDeletedKey(row.r2_key)) return c.json({ error: 'El archivo ya se borró; hay que subirlo de nuevo', code: 'file_deleted' }, 410);
+  if (!row) return fail(409, 'Resultado sin paciente emparejada', 'not_matched');
+  if (!validatePatientFullName(row.full_name)) return fail(409, 'Corrige primero el nombre completo de la paciente en su ficha.', 'patient_name_pending');
+  if (approve && row.status !== 'pending_approval') return fail(409, 'Solo se aprueba un resultado pendiente', 'not_pending');
+  if (!approve && row.status !== 'approved') return fail(409, 'Solo se reenvía un resultado aprobado', 'not_approved');
+  if (isDeletedKey(row.r2_key)) return fail(410, 'El archivo ya se borró; hay que subirlo de nuevo', 'file_deleted');
   const tokenBytes = new Uint8Array(32); crypto.getRandomValues(tokenBytes);
   const token = bytesToBase64Url(tokenBytes);
   const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000).padStart(6, '0');
@@ -398,33 +436,33 @@ async function issueAndNotify(c: Ctx, tenantId: string, resultId: string, approv
   // aviso sale (abajo). Si no, la tarjeta/toast no deben decir
   // «avisado» con la fecha de una liga anterior ya invalidada, y el
   // recordatorio de 3 días no corre sobre un aviso nunca entregado.
-  const upd = await c.env.DB.prepare(`UPDATE lab_results SET status='approved',
+  const upd = await env.DB.prepare(`UPDATE lab_results SET status='approved',
       approved_by_user_id=CASE WHEN ? THEN ? ELSE approved_by_user_id END,
       approved_at=CASE WHEN ? THEN ? ELSE approved_at END,
       access_token_hash=?,access_code_hash=?,token_expires_at=?,failed_code_attempts=0,locked_until=NULL,
       download_count=0,reminder_sent_at=NULL,notified_at=NULL,updated_at=?
     WHERE id=? AND tenant_id=? AND status=?`)
-    .bind(approve ? 1 : 0, c.get('user').id, approve ? 1 : 0, now, tokenHash,
+    .bind(approve ? 1 : 0, opts.userId, approve ? 1 : 0, now, tokenHash,
       await sha256hex(`${resultId}:${code}:${tokenHash}`), expires, now, resultId, tenantId, row.status).run();
-  if (!upd.meta.changes) return c.json({ error: 'El resultado cambió; actualice la lista', code: 'conflict' }, 409);
-  const link = `${baseUrl(c)}/resultados#token=${encodeURIComponent(token)}`;
+  if (!upd.meta.changes) return fail(409, 'El resultado cambió; actualice la lista', 'conflict');
+  const link = `${opts.baseUrl}/resultados#token=${encodeURIComponent(token)}`;
   const email = typeof row.email === 'string' && row.email.includes('@') ? row.email : null;
   const psid = typeof row.messenger_psid === 'string' && row.messenger_psid ? row.messenger_psid : null;
   let lastInboundAt: string | null = null;
   if (psid) {
-    const last = await c.env.DB.prepare(
+    const last = await env.DB.prepare(
       `SELECT MAX(m.created_at) AS at FROM messages m JOIN conversations cv ON cv.id=m.conversation_id
        WHERE m.tenant_id=? AND cv.external_id=? AND m.direction='inbound'`).bind(tenantId, psid).first<Row>();
     lastInboundAt = typeof last?.at === 'string' ? last.at : null;
   }
   const keyBase = `result-${resultId}-${tokenHash.slice(0, 16)}`;
   const sendMail = (text: string, suffix: string) => email
-    ? sendEmail(c.env as IntegrationEnv, { to: email, subject: 'Su resultado está listo · Recepcion Medica', text, idempotencyKey: `${keyBase}-${suffix}` })
+    ? sendEmail(env, { to: email, subject: 'Su resultado está listo · Recepcion Medica', text, idempotencyKey: `${keyBase}-${suffix}` })
     : Promise.resolve({ status: 'skipped' as const });
   const sendMsg = async (text: string, suffix: string) => {
     if (!psid) return { status: 'skipped' as const };
-    const provider = await loadMessengerProvider(c.env as IntegrationEnv, tenantId, psid);
-    return sendMessengerViaTransport(c.env as IntegrationEnv, {
+    const provider = await loadMessengerProvider(env, tenantId, psid);
+    return sendMessengerViaTransport(env, {
       tenantId, transport: provider.active, psid, text, lastInboundAt,
       idempotencyKey: `${keyBase}-${suffix}`,
     });
@@ -465,9 +503,23 @@ async function issueAndNotify(c: Ctx, tenantId: string, resultId: string, approv
     if (psid) messengerStatus = (await sendMsg(text, 'combined')).status;
     notified = emailStatus === 'sent' || messengerStatus === 'sent';
   }
-  if (notified) await c.env.DB.prepare('UPDATE lab_results SET notified_at=?,updated_at=? WHERE id=?').bind(nowIso(), nowIso(), resultId).run();
-  await audit(c.env.DB, { tenantId, userId: c.get('user').id, action: approve ? 'result.approved' : 'result.resent', entityType: 'lab_result', entityId: resultId, metadata: { messenger_status: messengerStatus, channel_split: channelSplit, delivery_fallback: deliveryFallback, notified }, ip: clientIp(c.req.raw) });
-  return c.json({ ok: true, status: 'approved', notified, channelSplit, deliveryFallback, email: { status: emailStatus }, messenger: { status: messengerStatus }, expiresAt: expires, downloadLimit: RESULT_DOWNLOAD_LIMIT });
+  if (notified) await env.DB.prepare('UPDATE lab_results SET notified_at=?,updated_at=? WHERE id=?').bind(nowIso(), nowIso(), resultId).run();
+  await audit(env.DB, { tenantId, userId: opts.userId, action: approve ? 'result.approved' : 'result.resent', entityType: 'lab_result', entityId: resultId, metadata: { messenger_status: messengerStatus, channel_split: channelSplit, delivery_fallback: deliveryFallback, notified, ...(opts.auditSource ? { source: opts.auditSource } : {}) }, ip: opts.ip ?? undefined });
+  return {
+    ok: true, httpStatus: 200, notified, channelSplit, deliveryFallback,
+    emailStatus, messengerStatus, expiresAt: expires,
+  };
+}
+
+async function issueAndNotify(c: Ctx, tenantId: string, resultId: string, approve: boolean) {
+  const r = await issueResultAccess(c.env as IntegrationEnv & { MEDIA?: R2Bucket }, {
+    tenantId, resultId, approve,
+    userId: c.get('user').id,
+    baseUrl: baseUrl(c),
+    ip: clientIp(c.req.raw),
+  });
+  if (!r.ok) return c.json({ error: r.error, code: r.code }, r.httpStatus as 409);
+  return c.json({ ok: true, status: 'approved', notified: r.notified, channelSplit: r.channelSplit, deliveryFallback: r.deliveryFallback, email: { status: r.emailStatus }, messenger: { status: r.messengerStatus }, expiresAt: r.expiresAt, downloadLimit: RESULT_DOWNLOAD_LIMIT });
 }
 resultsAdminRouter.post('/:id/approve', requireRole('doctor'), async (c) => {
   const tenantId = await tenantOf(c); if (!tenantId) return c.json({ error: 'Falta consultorio' }, 400);

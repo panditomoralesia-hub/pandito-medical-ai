@@ -136,6 +136,10 @@ import {
   rangeCrossesVacationClosure,
 } from '../booking/vacation-closure';
 import {
+  deliverResultAccessForInquiry,
+  lookupResultsForPsid,
+} from './results-inquiry';
+import {
   CLINICAL_MESSAGE,
   detectHardClinical,
   EMERGENCY_MESSAGE,
@@ -7870,6 +7874,13 @@ export function classifyResultsRequest(
     /\b(ya )?(tienen|tiene|tendran)\b[^.!?\n]{0,35}\b(resultados?|estudios?|analisis)\b/.test(
       t,
     ) ||
+    // Caso real 2026-12-19 (Alicia): «Estoy pendiente de su mensaje
+    // por WhatsApp con los resultados de la cita de ayer» caía al
+    // modelo y salía un desvío genérico sin consultar el portal.
+    // «Pendiente/esperando + resultados» es estatus de entrega.
+    /\b(pendiente|esperando|espero|aguardando)\b[^.!?\n]{0,60}\b(resultados?|estudios?|analisis)\b/.test(
+      t,
+    ) ||
     /\b(resultados?|estudios?|analisis) de (mi|mis)\b/.test(t) ||
     /\b(resultados?|estudios?|analisis)\b[^.!?\n]{0,45}\b(por correo|por email|por whatsapp|a mi correo|entrega|recoger|listos?)\b/.test(
       t,
@@ -8496,6 +8507,118 @@ async function markHumanQueueWithoutPausing(
   }
 }
 
+/**
+ * Continuación de agenda compartida por las respuestas deterministas
+ * de resultados: si la paciente venía agendando, se sigue con el dato
+ * faltante; si además pide agendar, se ofrece el siguiente horario
+ * real. Devuelve el texto a anexar ('' si no aplica).
+ */
+async function resultsContinuationStep(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[],
+): Promise<{ step: string; usedSlotsTool: boolean }> {
+  const collected = await collectedWithKnownPatient(
+    env,
+    ctx,
+    userText,
+    history,
+  ).catch(() => null);
+  const continuation = bookingContinuationFallback(
+    history,
+    userText,
+    collected,
+    localDateOf(new Date(), tenantTimezone(env)),
+  );
+  if (continuation) return { step: continuation, usedSlotsTool: false };
+  const wantsBooking =
+    /\b(agendar|agenda|agende|cita|reservar|reserva|kiero sita|quiero cita)\b/.test(
+      normalizeForGuardrail(userText),
+    );
+  if (!wantsBooking) return { step: '', usedSlotsTool: false };
+  return {
+    step: await nextRealSlotOffer(env, ctx, userText),
+    usedSlotsTool: true,
+  };
+}
+
+/**
+ * Consulta del portal ante «¿ya están mis resultados?» (pedido de
+ * Pandito 2026-12-19): Inés revisa el estado real de ESA paciente
+ * (identidad por PSID de la conversación) antes de contestar.
+ * - Listo y acceso vigente ya entregado: lo dice y le recuerda dónde
+ *   están la liga y el código (sin reemitir: reemitir mataría la liga
+ *   anterior y duplicaría el aviso).
+ * - Listo sin entrega vigente: entrega el acceso por el mecanismo del
+ *   portal (reenvío con liga/código nuevos) y lo dice.
+ * - En proceso / sin resultado / identidad dudosa: «sigue en proceso»
+ *   solo si la identidad sí se confirmó; si no, el texto genérico de
+ *   siempre. Ambos casos quedan en cola humana, sin pausar.
+ * Devuelve null solo si la consulta/entrega falla técnicamente: la
+ * ruta genérica de resultados atiende como respaldo.
+ */
+async function resultsDeliveryInquiryReply(
+  env: IntegrationEnv,
+  ctx: ToolContext,
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[],
+): Promise<AssistantReply | null> {
+  const lookup = await lookupResultsForPsid(env, ctx.tenantId, ctx.psid);
+  if (lookup.kind === 'ready') {
+    let deliveredNow = false;
+    if (!lookup.accessDelivered) {
+      const delivery = await deliverResultAccessForInquiry(
+        env as IntegrationEnv & { MEDIA?: R2Bucket },
+        ctx.tenantId,
+        lookup.resultId,
+      ).catch(() => null);
+      if (!delivery) return null;
+      if (!delivery.notified) return null; // respaldo: ruta genérica + cola
+      deliveredNow = true;
+    }
+    const base = deliveredNow
+      ? 'Su resultado ya está listo 😊 Le acabo de enviar el acceso al portal privado: busque la liga y el código en su correo y en este chat. Abra la liga y escriba el código para verlo.'
+      : 'Su resultado ya está listo 😊 La liga y el código están en los avisos que ya le enviamos; pueden haber llegado por separado, uno por correo y otro por Messenger. Si no los encuentra, dígame y el consultorio le reenvía el acceso.';
+    const { step, usedSlotsTool } = await resultsContinuationStep(
+      env,
+      ctx,
+      userText,
+      history,
+    );
+    return {
+      reply: step ? `${base}\n${step}` : base,
+      status: 'ok',
+      toolsUsed: usedSlotsTool
+        ? ['check_result_status', 'get_available_slots']
+        : ['check_result_status'],
+      needsHumanQueue: false,
+      transferredToHuman: false,
+    };
+  }
+  const queued = await markHumanQueueWithoutPausing(env, ctx);
+  const queueSentence = queued
+    ? 'Quedó registrado para revisión del equipo.'
+    : 'Disculpe, no pude registrarlo en cola ahorita.';
+  const base =
+    lookup.kind === 'pending' || lookup.kind === 'none'
+      ? `Gracias 🙏 Su resultado sigue en proceso. ${queueSentence}${queued ? ' Le avisamos por aquí en cuanto esté listo.' : ''}`
+      : `Gracias 🙏 ${queueSentence}${queued ? ' El equipo revisa si ya están y le avisamos por aquí.' : ''}`;
+  const { step, usedSlotsTool } = await resultsContinuationStep(
+    env,
+    ctx,
+    userText,
+    history,
+  );
+  return {
+    reply: step ? `${base}\n${step}` : base,
+    status: 'ok',
+    toolsUsed: usedSlotsTool ? ['get_available_slots'] : [],
+    needsHumanQueue: true,
+    transferredToHuman: false,
+  };
+}
+
 async function deterministicResultsOrAttachmentReply(
   env: IntegrationEnv,
   ctx: ToolContext,
@@ -8503,6 +8626,17 @@ async function deterministicResultsOrAttachmentReply(
   history: { role: 'user' | 'assistant'; content: string }[],
   kind: ResultsRequestKind | 'attachment',
 ): Promise<AssistantReply> {
+  // Estatus de entrega: primero se consulta el portal (identidad por
+  // PSID); si la consulta falla, se cae a la ruta genérica de abajo.
+  if (kind === 'delivery_status') {
+    const inquiry = await resultsDeliveryInquiryReply(
+      env,
+      ctx,
+      userText,
+      history,
+    ).catch(() => null);
+    if (inquiry) return inquiry;
+  }
   const queued = await markHumanQueueWithoutPausing(env, ctx);
   const collected = await collectedWithKnownPatient(
     env,
