@@ -2888,6 +2888,17 @@ export function bookingConfusionReply(
   return `Perdón 🙏 Se lo explico simple: ${simple}`;
 }
 
+// Solo solicitudes simples de cita. No redirigir cancelaciones, cambios,
+// preguntas mixtas ni a quien ya está eligiendo un horario.
+function bookingStartFallback(text: string, link: string): string | null {
+  const t = normalizeForGuardrail(text).replace(/[¿?¡!.,]/g, ' ').replace(/\s+/g, ' ').trim()
+    .replace(/^(?:hola|buenos dias|buenas tardes|buenas noches) /, '')
+    .replace(/ (?:por favor|porfa)$/, '');
+  const request = /^(?:(?:como (?:puedo |hago para )?|me puede |quiero |kiero |quisiera |necesito )?(?:(?:agendar|reservar)(?: (?:una )?[cs]ita)?|(?:sacar|saco|hacer|aser) (?:una )?[cs]ita)|(?:quiero |kiero |quisiera |necesito )?(?:una )?[cs]ita)$/;
+  if (!request.test(t) || !link) return null;
+  return `Con gusto 😊 Puede elegir el día y la hora disponibles aquí: ${link}`;
+}
+
 /**
  * Fallback con contexto para webhook/runAssistant: si el flujo de
  * agendar está activo continúa el flujo; si no, oferta principal.
@@ -2967,6 +2978,8 @@ export async function contextualFallbackMessage(
   if (isPrivacyNoticeQuestion(userText, history)) return privacyNoticeExplanationReply();
   const info = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
   if (info) return info;
+  const start = bookingStartFallback(userText, bookingLink);
+  if (start) return start;
   if (history.some((h) => h.role === 'assistant')) {
     return 'Disculpe 🙏 ¿Me repite su pregunta para ayudarle bien?';
   }
@@ -9147,7 +9160,7 @@ export function isThanksOrFarewellOnly(text: string): boolean {
 /** Saludo/cierre cortés suelto («Buen día»): en pleno flujo no cierra. */
 export function isPoliteGreetingOnly(text: string): boolean {
   const t = normalizeForGuardrail(text).replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
-  return /^(buen dia|buenos dias|buena tarde|buenas tardes|buena noche|buenas noches|hola|hola buen dia|hola buenos dias|buenas|hola buenas|buen dia gracias)$/.test(t);
+  return /^(buen dia|buenos dias|buena tarde|buenas tardes|buena noche|buenas noches|hola|hola buen dia|hola buenos dias|buenas|hola buenas|h?ola buenas (?:tardes|noches)|buen dia gracias)$/.test(t);
 }
 
 function greetingLabelFor(text: string): string {
@@ -10067,6 +10080,12 @@ export async function runAssistant(
       ? ctx.aiSettings
       : await loadAiSettings(env, ctx.tenantId),
   );
+  // El aviso ya contiene la fecha y hora. Resolver antes del intérprete
+  // evita que un saludo reinicie la captura en cualquiera de los motores.
+  const reminderGreeting = appointmentContextGreetingReply(userText, history);
+  if (reminderGreeting) {
+    return { reply: reminderGreeting, status: 'ok', toolsUsed: [], transferredToHuman: false };
+  }
   // Inés 2.0 cognitivo (INES_COGNITIVE_MODE): hook mínimo DESPUÉS de
   // los guardrails actuales de emergencia/clínico/results/humano/
   // llegada/rechazo, que mandan antes en cualquier modo. off (default)
@@ -10295,10 +10314,6 @@ export async function runAssistant(
   // nunca «repita su pregunta» (captura 2026-12-17). Si el aviso no
   // quedó en el historial, se busca su cita próxima real por PSID.
   if (isPoliteGreetingOnly(userText) && !wantsCancel && !wantsReschedule) {
-    const greetingReply = appointmentContextGreetingReply(userText, history);
-    if (greetingReply) {
-      return { reply: greetingReply, status: 'ok', toolsUsed: [], transferredToHuman: false };
-    }
     if (history.some((h) => h.role === 'assistant') && !flowState.active) {
       const upcomingGreeting = await upcomingAppointmentGreetingReply(env, ctx, userText);
       if (upcomingGreeting) {
@@ -10390,6 +10405,8 @@ export async function runAssistant(
     }
     const info = deterministicMultiInfoReply(userText, settings ?? null, { allowSingle: history.some((h) => h.role === 'assistant') });
     if (info) return info;
+    const start = bookingStartFallback(userText, link);
+    if (start) return start;
     if (history.some((h) => h.role === 'assistant')) {
       return 'Disculpe 🙏 ¿Me repite su pregunta para ayudarle bien?';
     }
