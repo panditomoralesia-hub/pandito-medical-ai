@@ -1,0 +1,13 @@
+[
+  {
+    "category": "repregunta_dato_ya_dado",
+    "severity": "media",
+    "source": "revision_diaria",
+    "inboundKind": "texto",
+    "context": { "hasConfirmedBooking": false, "humanIntervened": false, "bookingFlowOpen": true, "afterReminder": false, "dataAlreadyGiven": true },
+    "observedAction": "ask_coverage",
+    "expectedActions": ["clarify", "ask_visit_type"],
+    "forbiddenActions": ["ask_coverage", "ask_email", "ask_phone", "ask_name"],
+    "isConsentOrNegation": false
+  }
+]

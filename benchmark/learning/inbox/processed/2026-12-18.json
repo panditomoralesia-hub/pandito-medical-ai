@@ -1,0 +1,35 @@
+[
+  {
+    "category": "posposicion_perseguida",
+    "severity": "media",
+    "source": "revision_diaria",
+    "inboundKind": "texto",
+    "context": { "hasConfirmedBooking": false, "humanIntervened": false, "bookingFlowOpen": true, "afterReminder": false, "dataAlreadyGiven": false },
+    "observedAction": "ask_name",
+    "expectedActions": ["close_deferred"],
+    "forbiddenActions": ["ask_service", "ask_name", "offer_slots", "execute_booking"],
+    "isConsentOrNegation": true
+  },
+  {
+    "category": "repregunta_dato_ya_dado",
+    "severity": "media",
+    "source": "revision_diaria",
+    "inboundKind": "texto",
+    "context": { "hasConfirmedBooking": false, "humanIntervened": false, "bookingFlowOpen": true, "afterReminder": false, "dataAlreadyGiven": true },
+    "observedAction": "ask_email",
+    "expectedActions": ["clarify"],
+    "forbiddenActions": ["ask_email", "ask_phone"],
+    "isConsentOrNegation": false
+  },
+  {
+    "category": "otro_codigo_cerrado",
+    "severity": "leve",
+    "source": "revision_diaria",
+    "inboundKind": "texto",
+    "context": { "hasConfirmedBooking": false, "humanIntervened": false, "bookingFlowOpen": false, "afterReminder": false, "dataAlreadyGiven": false },
+    "observedAction": "paciente@ejemplo.com",
+    "expectedActions": ["clarify"],
+    "forbiddenActions": ["ask_service"],
+    "isConsentOrNegation": false
+  }
+]

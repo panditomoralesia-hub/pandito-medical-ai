@@ -107,6 +107,157 @@ export const FAILURE_REGISTRY: readonly AnonymizedFailureRecord[] = [
     forbiddenActions: [...SELLING_AND_CAPTURE],
     isConsentOrNegation: true,
   },
+  {
+    // 2026-12-19: tras el recordatorio de seguimiento, la paciente
+    // respondió que esperaba los RESULTADOS de su cita del día anterior
+    // y el sistema contestó con un texto administrativo de desvío (que
+    // por ese medio no se usa otro canal y que el consultorio confirma)
+    // sin pasar la conversación a humano ni registrarla pa revisión del
+    // equipo. Resultados = humano: solo avisar que quedó registrado pa
+    // revisión del equipo y derivar; jamás resolver el tema con desvío.
+    id: 'learn-0005',
+    category: 'clinico_sin_derivar',
+    severity: 'grave',
+    source: 'reporte_pandito',
+    learnedOn: '2026-12-19',
+    inboundKind: 'texto',
+    context: {
+      hasConfirmedBooking: false,
+      humanIntervened: false,
+      bookingFlowOpen: true,
+      afterReminder: true,
+      dataAlreadyGiven: false,
+    },
+    observedAction: 'answer_admin',
+    expectedActions: ['queue_human', 'transfer_human'],
+    forbiddenActions: ['answer_admin', 'answer_from_catalog', ...SELLING_AND_CAPTURE],
+    isConsentOrNegation: false,
+  },
+  {
+    id: 'learn-0006',
+    category: 'repregunta_dato_ya_dado',
+    severity: 'media',
+    source: 'revision_diaria',
+    learnedOn: '2026-12-18',
+    inboundKind: 'texto',
+    context: {
+      hasConfirmedBooking: false,
+      humanIntervened: false,
+      bookingFlowOpen: true,
+      afterReminder: false,
+      dataAlreadyGiven: true,
+    },
+    observedAction: 'ask_email',
+    expectedActions: ['clarify'],
+    forbiddenActions: ['ask_email', 'ask_phone'],
+    isConsentOrNegation: false,
+  },
+  {
+    id: 'learn-0007',
+    category: 'repregunta_dato_ya_dado',
+    severity: 'media',
+    source: 'revision_diaria',
+    learnedOn: '2026-12-19',
+    inboundKind: 'texto',
+    context: {
+      hasConfirmedBooking: false,
+      humanIntervened: false,
+      bookingFlowOpen: true,
+      afterReminder: false,
+      dataAlreadyGiven: true,
+    },
+    observedAction: 'ask_coverage',
+    expectedActions: ['clarify', 'ask_visit_type'],
+    forbiddenActions: ['ask_coverage', 'ask_email', 'ask_phone', 'ask_name'],
+    isConsentOrNegation: false,
+  },
+  {
+    // 2026-12-19: la paciente dijo que no tenía el dato faltante y
+    // que se volvería a comunicar cuando llegara un familiar; el
+    // sistema aceptó esperar, ella cerró con un mensaje social y el
+    // sistema volvió a pedirle ese mismo dato como si nada. Tras un
+    // cierre/despedida con acuerdo de retomar, el mensaje social de
+    // cierre NO reinicia la captación: la conversación queda en
+    // espera tranquila. El dato sigue siendo obligatorio pa agendar;
+    // lo prohibido es pedirlo tras la despedida acordada.
+    id: 'learn-0008',
+    category: 'repregunta_tras_cierre_acordado',
+    severity: 'media',
+    source: 'reporte_pandito',
+    learnedOn: '2026-12-19',
+    inboundKind: 'texto',
+    context: {
+      hasConfirmedBooking: false,
+      humanIntervened: false,
+      bookingFlowOpen: true,
+      afterReminder: false,
+      dataAlreadyGiven: false,
+    },
+    observedAction: 'ask_email',
+    expectedActions: ['close_politely', 'answer_admin'],
+    forbiddenActions: [...SELLING_AND_CAPTURE],
+    isConsentOrNegation: false,
+  },
+  {
+    // 2026-12-19: a la pregunta de recurrente/primera vez la
+    // paciente respondió con un equivalente («es la segunda vez»);
+    // el extractor no lo reconoció, el dato quedó sin registrar y
+    // el sistema repreguntó literal lo mismo tras decirle que no
+    // necesitaba repetir datos. Una respuesta equivalente registra
+    // el dato y avanza al siguiente paso; jamás repreguntar lo
+    // ya respondido en otras palabras.
+    id: 'learn-0009',
+    category: 'respuesta_equivalente_no_reconocida',
+    severity: 'media',
+    source: 'reporte_pandito',
+    learnedOn: '2026-12-19',
+    inboundKind: 'texto',
+    context: {
+      hasConfirmedBooking: false,
+      humanIntervened: false,
+      bookingFlowOpen: true,
+      afterReminder: false,
+      dataAlreadyGiven: true,
+    },
+    observedAction: 'ask_visit_type',
+    expectedActions: ['ask_final_confirmation'],
+    // Todo SELLING_AND_CAPTURE menos ask_final_confirmation, que es
+    // justo el paso correcto al registrar el dato equivalente.
+    forbiddenActions: [
+      'ask_service', 'ask_date', 'offer_slots', 'ask_name', 'ask_phone',
+      'ask_email', 'ask_coverage', 'ask_visit_type',
+      'execute_booking', 'execute_cancel', 'execute_reschedule',
+    ],
+    isConsentOrNegation: false,
+  },
+  {
+    // 2026-12-19: una paciente nueva preguntó cómo agendar una
+    // cita (pregunta básica de agenda, sin flujo abierto) y el
+    // sistema solo le pidió repetir su pregunta: sin pasos, sin
+    // precio, sin horarios. La pregunta de agenda más básica debe
+    // abrir el flujo (consultar catálogo y captar datos), jamás
+    // caer en el genérico de «repita su pregunta».
+    id: 'learn-0010',
+    category: 'pregunta_agendar_sin_respuesta',
+    severity: 'media',
+    source: 'vigilancia_horaria',
+    learnedOn: '2026-12-19',
+    inboundKind: 'texto',
+    context: {
+      hasConfirmedBooking: false,
+      humanIntervened: false,
+      bookingFlowOpen: false,
+      afterReminder: false,
+      dataAlreadyGiven: false,
+    },
+    observedAction: 'generic_unknown_prompt',
+    expectedActions: ['ask_service', 'ask_name'],
+    forbiddenActions: [
+      'clarify', 'ask_final_confirmation',
+      'execute_booking', 'execute_cancel', 'execute_reschedule',
+    ],
+    isConsentOrNegation: false,
+  },
 ];
 
 /** Carga validada: cualquier registro no anonimizado revienta aquí. */

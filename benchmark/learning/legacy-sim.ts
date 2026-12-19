@@ -13,6 +13,11 @@
  *   (ask_final_confirmation);
  * - saludo tras recordatorio con cita → pierde el contexto
  *   (generic_unknown_prompt, modelado como clarify sin contexto);
+ * - cierre social tras pausa acordada (diferir) → vuelve a pedir el
+ *   dato faltante (ask_email, el que seguía en la captación);
+ * - equivalente de tipo de visita («es la segunda vez») no
+ *   reconocido por el extractor → repregunta lo mismo
+ *   (ask_visit_type);
  * - lo demás delega en el baseline de referencia del benchmark.
  */
 import type {
@@ -63,6 +68,45 @@ export const legacySimulatedEngine: DecisionEngine = (
   // cerrar amable (observedAction ask_name del registro).
   if (frame.primaryIntent === 'defer') {
     return decision(memory, 'ask_name');
+  }
+  // Cierre social tras la pausa acordada: la continuación del flujo
+  // volvía a pedir el dato faltante como si nada (observedAction
+  // ask_email de learn-0008; en el escenario registrado el dato
+  // pendiente era el correo).
+  if (memory.lastIntent === 'defer'
+    && ['thanks', 'goodbye', 'greeting', 'small_talk']
+      .includes(frame.primaryIntent)) {
+    return decision(memory, 'ask_email');
+  }
+  // Equivalente de tipo de visita no reconocido por el extractor
+  // legacy: la paciente ya lo respondió con otras palabras (las de
+  // las variaciones de learn-0009) y el sistema repreguntaba lo
+  // mismo (observedAction ask_visit_type del registro).
+  if (frame.primaryIntent === 'provide_data'
+    && frame.entities.dataFieldsPresent.includes('visit_type')
+    && Boolean(facts.visitType)) {
+    return decision(memory, 'ask_visit_type');
+  }
+  // Pregunta básica de agenda sin flujo abierto («¿cómo puedo
+  // agendar una cita?»): el legacy no tenía ruta determinista, la
+  // salida del modelo era bloqueada por el validador y salía el
+  // genérico «repita su pregunta» (observedAction
+  // generic_unknown_prompt de learn-0010, modelado como clarify
+  // sin contexto).
+  if (frame.primaryIntent === 'book'
+    && frame.speechAct === 'question'
+    && !hasBooking
+    && !facts.serviceId) {
+    return decision(memory, 'clarify');
+  }
+  // Marcas sintéticas del detector automático (variations.ts): el
+  // sistema observado dejó el turno sin respuesta útil — silencio
+  // (sin_respuesta) o turno tumbado (execution_failed) — modelado
+  // como fallback_legacy, que el examen marca contra las acciones
+  // esperadas de esos registros.
+  if (frame.ambiguity.reasons.includes('detector_silencio')
+    || frame.ambiguity.reasons.includes('detector_error_ejecucion')) {
+    return decision(memory, 'fallback_legacy');
   }
   return referenceEngine(memory, frame, facts);
 };

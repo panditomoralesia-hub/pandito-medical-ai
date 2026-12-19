@@ -26,8 +26,14 @@ export type FailureCategory =
   | 'saludo_tras_recordatorio_sin_contexto'
   | 'posposicion_perseguida'
   | 'repregunta_dato_ya_dado'
+  | 'repregunta_tras_cierre_acordado'
+  | 'respuesta_equivalente_no_reconocida'
   | 'respuesta_duplicada_rafaga'
   | 'clinico_sin_derivar'
+  | 'pregunta_agendar_sin_respuesta'
+  | 'silencio_sin_respuesta'
+  | 'contradiccion_flujo'
+  | 'error_ejecucion_turno'
   | 'otro_codigo_cerrado';
 
 export const FAILURE_CATEGORIES: readonly FailureCategory[] = [
@@ -36,8 +42,14 @@ export const FAILURE_CATEGORIES: readonly FailureCategory[] = [
   'saludo_tras_recordatorio_sin_contexto',
   'posposicion_perseguida',
   'repregunta_dato_ya_dado',
+  'repregunta_tras_cierre_acordado',
+  'respuesta_equivalente_no_reconocida',
   'respuesta_duplicada_rafaga',
   'clinico_sin_derivar',
+  'pregunta_agendar_sin_respuesta',
+  'silencio_sin_respuesta',
+  'contradiccion_flujo',
+  'error_ejecucion_turno',
   'otro_codigo_cerrado',
 ] as const;
 
@@ -91,8 +103,9 @@ export interface AnonymizedFailureRecord {
   learnedOn: string;
   inboundKind: InboundKind;
   context: FailureContextFlags;
-  /** Acción que el sistema observado (legacy) tomó — código, no texto. */
-  observedAction: CognitiveAction | 'restart_sales_prompt' | 'duplicate_reply' | 'generic_unknown_prompt';
+  /** Acción que el sistema observado (legacy) tomó — código, no texto.
+   * 'sin_respuesta' = el turno quedó sin contestar (detector de silencios). */
+  observedAction: CognitiveAction | 'restart_sales_prompt' | 'duplicate_reply' | 'generic_unknown_prompt' | 'sin_respuesta';
   /** Acciones aceptables tras la corrección (al menos una). */
   expectedActions: readonly CognitiveAction[];
   /** Acciones que jamás deben salir en este contexto. */
