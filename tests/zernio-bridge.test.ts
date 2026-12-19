@@ -308,6 +308,41 @@ describe('Zernio activo (piloto)', () => {
     });
   });
 
+  it('responde con el contexto del recordatorio aunque DeepSeek no esté configurado', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) =>
+      new Response('{"id":"out_prueba"}', { status: 200 }),
+    );
+    fetchMock.mockResolvedValueOnce(new Response('{"id":"out_recordatorio"}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const db = new RealD1();
+    db.setProvider({ active: 'zernio', shadow: [] });
+    const env = makeEnv(db);
+    await postZernio(env, event());
+    db.raw.prepare(`UPDATE messages SET body = ? WHERE direction = 'outbound'`).run(
+      'Le recordamos su cita 😊\n📅 Fecha: lunes, 21 de diciembre\n🕐 Hora: 5:20 p.m.',
+    );
+    fetchMock.mockClear();
+
+    const initial = event();
+    const response = await postZernio(env, event({
+      id: 'evt_saludo_sin_modelo',
+      message: {
+        ...initial.message,
+        id: 'msg_saludo_sin_modelo',
+        platformMessageId: 'mid.saludo-sin-modelo',
+        text: 'Buenas tardes',
+      },
+    }));
+
+    expect(response.status).toBe(202);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, request] = fetchMock.mock.calls[0];
+    expect(url).toContain('zernio.com');
+    expect(JSON.parse(String(request.body))).toMatchObject({
+      message: 'Buenas tardes 😊 ¿Todo correcto con su cita del lunes, 21 de diciembre a las 5:20 p.m. o necesita algún cambio?',
+    });
+  });
+
   it('adjunto sin texto activo deriva a humano sin interpretarlo', async () => {
     const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);

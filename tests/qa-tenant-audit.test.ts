@@ -991,7 +991,7 @@ describe('QA tenant-audit: CSV de pacientes solo admin', () => {
     expect(csvB).not.toContain('Ana López');
     // La exportación queda auditada en el tenant correcto, sin PII en metadata.
     const auditRow = w.db.one(
-      "SELECT tenant_id, metadata_json FROM audit_logs WHERE action='patients.export' ORDER BY created_at DESC LIMIT 1")!;
+      "SELECT tenant_id, metadata_json FROM audit_logs WHERE action='patients.export' ORDER BY created_at DESC, rowid DESC LIMIT 1")!;
     expect(auditRow.tenant_id).toBe('tenant-b');
     expect(String(auditRow.metadata_json)).not.toMatch(/Paciente|@ejemplo/);
   });

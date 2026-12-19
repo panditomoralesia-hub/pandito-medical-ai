@@ -27,6 +27,7 @@ import {
   AGREED_PAUSE_CLOSE_REPLY,
   BOOKING_DEFERRAL_REPLY,
   bookingContinuationFallback,
+  contextualFallbackMessage,
   extractVisitTypeFromText,
   hasAgreedPauseBeforeClose,
   isResumeLaterSignal,
@@ -221,6 +222,44 @@ describe('pausa acordada: señales deterministas', () => {
 });
 
 describe('pausa acordada: Inés no repregunta tras el cierre', () => {
+  it.each(['Gracias', 'Buenas tardes', 'ok'])(
+    'sin DeepSeek, «%s» conserva la pausa acordada',
+    async (text) => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      const response = await contextualFallbackMessage(
+        makeEnv(),
+        {
+          tenantId: 'tenant-demo',
+          tenantSlug: 'demo',
+          conversationId: 'conv-pausa-equivalentes',
+          psid: '1234567890123456',
+          aiSettings: settings,
+        },
+        'https://app.recepcionmedica.com/?reservar=1',
+        settings,
+        text,
+        PAUSE_HISTORY,
+      );
+      expect(response).toBe(AGREED_PAUSE_CLOSE_REPLY);
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('Messenger: respeta «le vuelvo a escribir» después de aceptar esperar', async () => {
+    const history = [
+      { role: 'user', content: '¿Cómo puedo agendar una cita?' },
+      { role: 'assistant', content: 'Con gusto 😊 Le agendo su chequeo ginecológico completo, por $1,200 MXN. ¿Qué día le acomoda? Atendemos de lunes a viernes.' },
+      { role: 'user', content: 'Ahorita no puedo continuar. Cuando tenga mi correo le vuelvo a escribir para agendar.' },
+      { role: 'assistant', content: 'Claro que sí 😊 Con gusto la espero. Cuando tenga su correo me escribe y le agendo con mucho gusto.' },
+    ] as const;
+    const pause = await reply(history[2].content, history.slice(0, 2));
+    expect(pause.reply).toContain('Quedo atenta');
+    expect(hasAgreedPauseBeforeClose([...history])).toBe(true);
+    expect((await reply('Gracias', [...history])).reply).toBe(AGREED_PAUSE_CLOSE_REPLY);
+    expect(isWaitingAcceptanceReply('La espero en el consultorio a las 5.')).toBe(false);
+  });
+
   it('«Gracias» tras acordar retomar: cierre tranquilo, sin correo', async () => {
     const result = await reply('Gracias', PAUSE_HISTORY);
     expect(result.reply).toBe(AGREED_PAUSE_CLOSE_REPLY);
