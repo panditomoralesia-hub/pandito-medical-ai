@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { CalendarDays, Check, ChevronLeft, ChevronRight, Clock, Copy, Mail, MapPin, MessageCircle, PartyPopper, ShieldCheck, Star, Stethoscope, Building2, UserRound } from 'lucide-react';
-import { publicApi, ApiError, errMsg, fmtMoney, fmtDateTime, fmtTime, STATUS_LABEL, type Slot, type NotifyChannel, type CreateAppointmentResult } from '../lib/api';
+import { publicApi, ApiError, errMsg, fmtMoney, fmtDateTime, fmtTime, STATUS_LABEL, type Slot, type NotifyChannel, type CreateAppointmentResult, type AvailabilityClosure, type CoverageType, type VisitType } from '../lib/api';
 import { Button, Input, Label, FieldError, Alert, Badge, Spinner, EmptyState, cx } from '../components/ui';
 import { fmtHour, phoneHref, whatsappHref, type NormSite } from './data';
 import TurnstileWidget from './Turnstile';
@@ -21,6 +21,41 @@ function nextDays(n: number): { date: string; label: string; dow: string; dayNum
   return out;
 }
 const STEPS = ['Servicio', 'Consultorio', 'Fecha y hora', 'Tus datos', 'Confirmar'];
+
+// Requisitos del estudio: texto exacto que la paciente debe leer ANTES
+// de confirmar (paso 4) y de nuevo, en corto, en su constancia. Es
+// informativo: nunca bloquea la confirmación.
+const STUDY_REQUIREMENTS = [
+  'No estar menstruando.',
+  'No haberte hecho lavado vaginal.',
+  'No haber tenido relaciones sexuales en las 48 horas previas.',
+  'No usar crema ni óvulos vaginales.',
+] as const;
+
+function StudyRequirements() {
+  return <section aria-label="Requisitos antes de tu cita"
+    className="rounded-3xl border-2 border-[color-mix(in_srgb,var(--site-accent,#9b7ebd)_45%,white)] bg-[var(--site-soft,#f6e8ea)] p-5 text-left sm:p-6">
+    <h4 className="flex items-center gap-2 font-serif text-xl leading-snug text-[var(--site-primary-strong,#8a4b58)]">
+      <ShieldCheck aria-hidden className="size-6 shrink-0" /> Antes de tu cita, recuerda</h4>
+    <p className="mt-2 text-sm leading-relaxed text-ink/75">Para que tu estudio salga bien, el día de tu cita necesitas:</p>
+    <ul className="mt-3 space-y-2">
+      {STUDY_REQUIREMENTS.map(r => <li key={r} className="flex items-start gap-2 text-base leading-relaxed text-ink">
+        <Check aria-hidden className="mt-1 size-5 shrink-0 text-[var(--site-primary-strong,#a55e6a)]" /><span className="min-w-0">{r}</span></li>)}
+    </ul>
+  </section>;
+}
+
+// Vacaciones conocidas de Ginecología Integral (fallback local mientras
+// el servidor no mande `closure` en /availability): 2026-12-24 a
+// 2027-01-03, regreso el lunes 4 de enero de 2027.
+const GINECOLOGIA_VACATION: AvailabilityClosure = {
+  reason: 'vacation', returnDate: '2027-01-04',
+  message: 'Cerrado por vacaciones. Regresamos el lunes 4 de enero de 2027.',
+};
+function localVacationFallback(tenantSlug: string, date: string): AvailabilityClosure | null {
+  if (tenantSlug !== 'ginecologia') return null;
+  return date >= '2026-12-24' && date <= '2027-01-03' ? GINECOLOGIA_VACATION : null;
+}
 
 /** UUID para Idempotency-Key (36 caracteres seguros, dentro de 16–128).
  *  crypto.randomUUID exige contexto seguro; el respaldo con
@@ -85,6 +120,12 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
   const [slotsError, setSlotsError] = useState('');
   const [fullName, setFullName] = useState(''); const [phone, setPhone] = useState(''); const [email, setEmail] = useState('');
   const [channel, setChannel] = useState<NotifyChannel>('email'); // (6) default correo: Messenger exige vinculación previa
+  // Atención (RED MÉDICA/particular) y tipo de visita (primera
+  // vez/recurrente): obligatorios solo en reserva, no en lista de espera.
+  const [coverage, setCoverage] = useState<CoverageType | ''>('');
+  const [visitType, setVisitType] = useState<VisitType | ''>('');
+  // Cierre (vacaciones) que reporte /availability para la fecha elegida.
+  const [closure, setClosure] = useState<AvailabilityClosure | null>(null);
   const [consent, setConsent] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
@@ -158,6 +199,11 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
   const channelLabel = channel === 'email' ? 'correo electrónico'
     : channel === 'messenger' ? 'Messenger (solo si ya escribiste a la página del consultorio)'
     : 'correo electrónico y Messenger (Messenger solo si ya escribiste a la página del consultorio)';
+  // Cierre vigente del día elegido: prevalece el del servidor; sin él,
+  // fallback local de vacaciones para el tenant ginecologia.
+  const dayClosure = closure ?? localVacationFallback(site.tenantSlug, date);
+  const coverageLabel = coverage === 'red_medica' ? 'RED MÉDICA' : coverage === 'particular' ? 'Particular' : undefined;
+  const visitTypeLabel = visitType === 'primera_vez' ? 'Primera vez' : visitType === 'recurrente' ? 'Recurrente' : undefined;
   const service = site.services.find(s => s.id === serviceId);
   const clinic = site.clinics.find(c => c.id === clinicId);
   const doctor = site.doctors.find(d => d.id === doctorId);
@@ -183,10 +229,11 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
   const loadSlots = useCallback(async () => {
     if (!serviceId || !clinicId || !doctorId) return;
     const seq = ++slotsSeq.current;
-    setLoadingSlots(true); setSlotsError(''); setSlot(null);
+    setLoadingSlots(true); setSlotsError(''); setSlot(null); setClosure(null);
     try {
       const r = await publicApi.availability({ tenant: site.tenantSlug, serviceId, clinicId, doctorId, date });
       if (seq !== slotsSeq.current) return;
+      setClosure(r.closure ?? null);
       if (typeof r.availabilityDemo === 'boolean') setAvailabilityDemo(r.availabilityDemo);
       else if (typeof r.googleMirrorConnected === 'boolean') setAvailabilityDemo(!r.googleMirrorConnected);
       setSlots((r.slots ?? []).filter(s => new Date(s.startAt).getTime() > Date.now()));
@@ -213,11 +260,18 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
         ? 'Escribe un correo válido para poder avisarte por correo.'
         : 'Escribe un correo válido: es obligatorio para registrar tu cita, aunque elijas avisos por Messenger.';
     } else if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())) e.email = 'Ese correo no se ve válido; corrígelo o déjalo vacío.';
+    // Solo reserva: atención y tipo de visita son obligatorios. En lista
+    // de espera no se piden ni se validan.
+    if (!waitlistMode) {
+      if (!coverage) e.coverage = 'Elige cómo es tu atención: RED MÉDICA o Particular.';
+      if (!visitType) e.visitType = 'Elige si es tu primera vez o si ya has venido antes (recurrente).';
+    }
     if (!consent) e.consent = 'Necesitamos tu consentimiento para gestionar tu cita.';
     setErrors(e);
     if (focusFirst && Object.keys(e).length) {
-      const ids: Record<string, string> = { fullName: 'bk-name', phone: 'bk-phone', 'email': 'bk-email', consent: 'bk-consent' };
-      const first = ['fullName', 'phone', 'email', 'consent'].find(k => e[k]);
+      const ids: Record<string, string> = { fullName: 'bk-name', phone: 'bk-phone', correo: 'bk-email', coverage: 'bk-coverage', visitType: 'bk-visit-type', consent: 'bk-consent' };
+      ids.email = ids.correo;
+      const first = ['fullName', 'phone', 'email', 'coverage', 'visitType', 'consent'].find(k => e[k]);
       // rAF: si venimos del paso 4, el campo aún no está montado.
       if (first) requestAnimationFrame(() => document.getElementById(ids[first])?.focus());
     }
@@ -234,6 +288,11 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
       tenantSlug: site.tenantSlug, serviceId, clinicId, doctorId, startAt: slot.startAt,
       patient: { fullName: fullName.trim(), phone: phone.trim(), email: email.trim() },
       notifyChannel: channel, consent: true as const,
+      // Atención y tipo de visita van en la raíz del input y dentro de
+      // la huella de idempotencia (el fingerprint se calcula de este
+      // mismo payload, abajo). validateData ya los exigió en reserva.
+      ...(coverage ? { coverage } : {}),
+      ...(visitType ? { visitType } : {}),
     };
     // Huella de la reserva: si cambió algo sustancial desde el intento
     // anterior, clave nueva; si es el mismo payload (reintento tras red
@@ -361,6 +420,7 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
             {site.email && <> o a <a className="break-all font-semibold text-[var(--site-primary-strong,#a55e6a)] underline" href={`mailto:${site.email}`}>{site.email}</a></>}.</p>
         </div>}
       </div>
+      <div className="mx-auto mt-6 max-w-md"><StudyRequirements /></div>
       <div className="mt-6 flex flex-col justify-center gap-3 min-[480px]:flex-row min-[480px]:flex-wrap">
         {manage && <><Button variant="outline" size="lg" className="hover:brightness-95" style={{ ...SITE_BTN_OUTLINE, ...WRAP_BTN }} onClick={async () => { try { await navigator.clipboard.writeText(manage); setCopied(true); setCopyError(false); } catch { setCopyError(true); } }}>
           {copied ? <Check aria-hidden className="size-4 shrink-0" /> : <Copy aria-hidden className="size-4 shrink-0" />} {copied ? '¡Enlace copiado!' : 'Copiar enlace'}</Button>
@@ -541,8 +601,12 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
               <Button variant="secondary" size="lg" className="flex-1 hover:brightness-95" style={WRAP_BTN} onClick={startWaitlist}>Anotarme en lista de espera</Button>
             </div></div>
         : slots.length === 0 ? <div className="mt-4 space-y-3">
-            <EmptyState title="No hay horarios este día" description={`Prueba con otra fecha de los próximos 14 días, o déjanos tus datos en la lista de espera: tu registro queda guardado y el consultorio puede contactarte si se libera un lugar. El aviso no es automático ni está garantizado${demoAvailability ? ' en esta demo' : ''}.`} />
-            <Button variant="secondary" size="lg" className="w-full hover:brightness-95" style={WRAP_BTN} onClick={startWaitlist}>Anotarme en lista de espera</Button>
+            {dayClosure ? <>
+              <EmptyState title="Cerrado por vacaciones" description={`${dayClosure.message} Ese día no hay consulta, pero puedes elegir otra fecha en el selector de arriba.`} />
+            </> : <>
+              <EmptyState title="No hay horarios este día" description={`Prueba con otra fecha de los próximos 14 días, o déjanos tus datos en la lista de espera: tu registro queda guardado y el consultorio puede contactarte si se libera un lugar. El aviso no es automático ni está garantizado${demoAvailability ? ' en esta demo' : ''}.`} />
+              <Button variant="secondary" size="lg" className="w-full hover:brightness-95" style={WRAP_BTN} onClick={startWaitlist}>Anotarme en lista de espera</Button>
+            </>}
           </div>
         : <><div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-3" role="group" aria-label="Elige una hora">
             {slots.map(s => <button key={s.startAt} type="button" onClick={() => { setSlot(s); setWaitlistMode(false); }} aria-pressed={slot?.startAt === s.startAt}
@@ -599,6 +663,30 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
           {site.messengerUrl && <> <a className="inline-flex min-h-11 max-w-full items-center px-1 font-semibold text-[var(--site-primary-strong,#a55e6a)] underline [overflow-wrap:anywhere]" href={site.messengerUrl} target="_blank" rel="noreferrer">Escribir a la página</a></>}
         </p>
       </fieldset>
+      {!waitlistMode && <>
+        <fieldset id="bk-coverage" tabIndex={-1} className="focus:outline-none" aria-describedby={errors.coverage ? 'bk-coverage-error' : undefined}>
+          <legend className="mb-2 text-sm font-medium text-ink/80">¿Cómo es tu atención? *</legend>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {([['red_medica', 'RED MÉDICA (gobierno o seguro)'], ['particular', 'Particular (por mi cuenta)']] as [CoverageType, string][]).map(([v, label]) =>
+              <button key={v} type="button" onClick={() => setCoverage(v)} aria-pressed={coverage === v}
+                className={cx('flex min-h-16 min-w-0 cursor-pointer items-center justify-center rounded-2xl border-2 px-3 py-3.5 text-center text-sm font-semibold leading-tight [overflow-wrap:anywhere] motion-safe:transition',
+                  coverage === v ? 'border-[var(--site-primary-strong,#a55e6a)] bg-[var(--site-soft,#f6e8ea)] text-[var(--site-primary-strong,#8a4b58)]' : 'border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white text-ink/65 hover:border-[var(--site-primary-strong,#a55e6a)]')}>
+                <span className="min-w-0">{label}</span></button>)}
+          </div>
+          <div id="bk-coverage-error"><FieldError>{errors.coverage}</FieldError></div>
+        </fieldset>
+        <fieldset id="bk-visit-type" tabIndex={-1} className="focus:outline-none" aria-describedby={errors.visitType ? 'bk-visit-type-error' : undefined}>
+          <legend className="mb-2 text-sm font-medium text-ink/80">¿Es tu primera vez con la doctora? *</legend>
+          <div className="grid gap-2 sm:grid-cols-2">
+            {([['primera_vez', 'Primera vez'], ['recurrente', 'Ya he venido antes (recurrente)']] as [VisitType, string][]).map(([v, label]) =>
+              <button key={v} type="button" onClick={() => setVisitType(v)} aria-pressed={visitType === v}
+                className={cx('flex min-h-16 min-w-0 cursor-pointer items-center justify-center rounded-2xl border-2 px-3 py-3.5 text-center text-sm font-semibold leading-tight [overflow-wrap:anywhere] motion-safe:transition',
+                  visitType === v ? 'border-[var(--site-primary-strong,#a55e6a)] bg-[var(--site-soft,#f6e8ea)] text-[var(--site-primary-strong,#8a4b58)]' : 'border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white text-ink/65 hover:border-[var(--site-primary-strong,#a55e6a)]')}>
+                <span className="min-w-0">{label}</span></button>)}
+          </div>
+          <div id="bk-visit-type-error"><FieldError>{errors.visitType}</FieldError></div>
+        </fieldset>
+      </>}
       <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-[var(--site-soft,#f6e8ea)] p-4 text-sm leading-relaxed text-ink/75">
         <input id="bk-consent" type="checkbox" checked={consent} aria-required="true" onChange={e => setConsent(e.target.checked)}
           aria-invalid={!!errors.consent} aria-describedby={errors.consent ? 'bk-consent-error' : undefined}
@@ -633,12 +721,14 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
       <dl className="mt-4 space-y-3 rounded-3xl border border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white p-5 sm:p-6">
         {([['Servicio', service?.name], ['Consultorio', clinic?.name], ['Doctora', doctor?.name],
            ['Fecha y hora', slot ? fmtDateTime(slot.startAt) : ''], ['Paciente', fullName],
+           ['Atención', coverageLabel], ['Visita', visitTypeLabel],
            [demoAvailability ? 'Preferencia de avisos (demo: aún no se envían)' : 'Preferencia de avisos', channelLabel],
            ...(site.address ? [['Dirección', site.address]] : []),
            ...(service?.showPrice && fmtMoney(service.priceCents) ? [['Precio', `${fmtMoney(service.priceCents)} MXN · precio permanente`]] : [])] as [string, string | undefined][])
           .map(([k, v]) => <div key={k} className={SUMMARY_ROW}>
             <dt className={SUMMARY_LABEL}>{k}</dt><dd className={`${SUMMARY_VALUE} ${k === 'Fecha y hora' ? 'capitalize' : ''}`}>{v}</dd></div>)}
       </dl>
+      <div className="mt-4"><StudyRequirements /></div>
       {submitError && <Alert className="mt-4">{submitError} {submitError.includes('horario') && 'Vuelve al paso de fecha y hora para elegir otro.'}
         {submitError.includes('horario') && <Button size="sm" variant="outline" className="mt-3 block w-full hover:brightness-95 sm:ml-3 sm:mt-0 sm:inline-flex sm:w-auto" style={{ ...SITE_BTN_OUTLINE, ...WRAP_BTN }}
           onClick={() => { setSubmitError(''); setStep(2); }}>Elegir otro horario</Button>}</Alert>}

@@ -17,8 +17,18 @@
  *         declara. También van normalizados en settings.site)
  *   GET  /availability?tenant=&serviceId=&clinicId=&doctorId=&date=
  *        (+ availabilityDemo/googleMirrorConnected honestos según el
- *         espejo de Google del tenant: desconectado => demo true)
+ *         espejo de Google del tenant: desconectado => demo true;
+ *         + closure: {reason:'vacation', returnDate:'2027-01-04',
+ *         message} solo si el tenant es el de vacaciones y la fecha
+ *         cae en el cierre 2026-12-24..2027-01-03, si no closure:null;
+ *         los lugares no cambian: en vacaciones ya salían 0)
  *   POST /appointments
+ *        (coverage?: 'red_medica'|'particular' y visitType?:
+ *         'primera_vez'|'recurrente' opcionales: se validan contra el
+ *         enum —inválido = 400— y se guardan en la cita, columnas
+ *         coverage/visit_type de la migración 0011; entran en la
+ *         huella de idempotencia y salen en appointment.coverage /
+ *         appointment.visitType de la respuesta, null si no vienen)
  *        (Idempotency-Key opcional, header o body idempotencyKey,
  *         16-128 caracteres seguros: reintento idéntico devuelve la
  *         cita original 200 {idempotentReplay:true} sin duplicar y
@@ -119,6 +129,7 @@ import {
   type BookingOptions,
   type TenantRow,
 } from '../booking/appointments';
+import { vacationClosureFor } from '../booking/vacation-closure';
 
 export const publicRouter = new Hono<{ Bindings: Env }>();
 
@@ -1117,6 +1128,11 @@ publicRouter.get('/availability', async (c) => {
       date: c.req.query('date'),
     });
     const tenant = await requirePublicTenant(c, slug);
+    // Cierre por vacaciones (solo tenant ginecologia, 2026-12-24 a
+    // 2027-01-03): campo informativo `closure` para que la página
+    // explique por qué no hay lugares; los slots ya salen en 0 por
+    // getAvailability/blocked_slots. Otros tenants/fechas: null.
+    const closure = vacationClosureFor(tenant.slug, query.date);
     // Honestidad: sin espejo de Google conectado los horarios no
     // reflejan la agenda real (availabilityDemo=true). Tenant-scoped,
     // sin secretos; va en TODAS las respuestas de disponibilidad.
@@ -1140,11 +1156,11 @@ publicRouter.get('/availability', async (c) => {
       throw new BookingError(404, 'service_not_found', 'Servicio no encontrado.');
     }
     if (service.clinic_id && service.clinic_id !== query.clinicId) {
-      return c.json({ date: query.date, timezone: tenant.timezone, slots: [], ...honesty });
+      return c.json({ date: query.date, timezone: tenant.timezone, slots: [], closure, ...honesty });
     }
     const doctorId = query.doctorId ?? service.doctor_id ?? undefined;
     if (service.doctor_id && doctorId !== service.doctor_id) {
-      return c.json({ date: query.date, timezone: tenant.timezone, slots: [], ...honesty });
+      return c.json({ date: query.date, timezone: tenant.timezone, slots: [], closure, ...honesty });
     }
 
     const config = await getBookingConfig(c.env.DB, tenant.id);
@@ -1172,7 +1188,7 @@ publicRouter.get('/availability', async (c) => {
       )
       .sort((a, b) => a.startAt.localeCompare(b.startAt));
 
-    return c.json({ date: query.date, timezone: tenant.timezone, slots, ...honesty });
+    return c.json({ date: query.date, timezone: tenant.timezone, slots, closure, ...honesty });
   } catch (error) {
     return fail(c, error);
   }
@@ -1195,6 +1211,21 @@ const createAppointmentSchema = z.object({
     .trim()
     .refine((v) => !Number.isNaN(new Date(v).getTime()), 'Fecha/hora inválida.'),
   patient: bookingPatientSchema,
+  // Cobertura y tipo de visita declarados por la paciente (0011):
+  // opcionales; si vienen, solo los valores del enum —otro valor es
+  // 400 validation_error con el campo en issues— y se guardan en la
+  // cita (appointments.coverage / visit_type). El motor revalida con
+  // códigos invalid_coverage / invalid_visit_type.
+  coverage: z
+    .enum(['red_medica', 'particular'], {
+      error: 'Cobertura no válida: indica red_medica o particular.',
+    })
+    .optional(),
+  visitType: z
+    .enum(['primera_vez', 'recurrente'], {
+      error: 'Tipo de visita no válido: indica primera_vez o recurrente.',
+    })
+    .optional(),
   notifyChannel: notifyChannelSchema.default('email'),
   consent: z.literal(true, {
     error: 'Necesitamos tu consentimiento para registrar la cita y enviarte avisos.',
@@ -1250,6 +1281,8 @@ publicRouter.post('/appointments', async (c) => {
         notifyChannel: input.notifyChannel,
         consent: true,
         notes: input.notes,
+        coverage: input.coverage,
+        visitType: input.visitType,
         idempotencyKey: headerKey ?? input.idempotencyKey,
       },
       await bookingOptions(c, (job) =>

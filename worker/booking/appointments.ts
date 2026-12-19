@@ -129,6 +129,58 @@ import {
 } from './availability';
 
 export type NotifyChannel = 'email' | 'messenger' | 'both';
+/**
+ * Cobertura declarada en la reserva web (migración 0011, columnas
+ * appointments.coverage / visit_type, ambas NULLABLES): 'red_medica'
+ * = RED MÉDICA (institución de gobierno o seguro comprado),
+ * 'particular' = paga por su cuenta. Solo la ruta pública los
+ * captura; admin/Messenger/holds dejan NULL (no declarado).
+ */
+export type AppointmentCoverage = 'red_medica' | 'particular';
+export type AppointmentVisitType = 'primera_vez' | 'recurrente';
+
+export const APPOINTMENT_COVERAGES: readonly AppointmentCoverage[] = [
+  'red_medica',
+  'particular',
+];
+export const APPOINTMENT_VISIT_TYPES: readonly AppointmentVisitType[] = [
+  'primera_vez',
+  'recurrente',
+];
+
+/**
+ * Valida coverage/visitType si vienen (ausentes = null, válido):
+ * un valor fuera del enum es 400 con código propio, nunca se guarda
+ * recortado ni se ignora en silencio. Misma defensa en runtime que
+ * assertBookingInputBasics para callers que se salten el tipo.
+ */
+function assertCoverageVisitType(input: {
+  coverage?: unknown;
+  visitType?: unknown;
+}): void {
+  if (
+    input.coverage !== undefined &&
+    input.coverage !== null &&
+    !(APPOINTMENT_COVERAGES as readonly unknown[]).includes(input.coverage)
+  ) {
+    throw new BookingError(
+      400,
+      'invalid_coverage',
+      'Cobertura no válida: indica red_medica o particular.',
+    );
+  }
+  if (
+    input.visitType !== undefined &&
+    input.visitType !== null &&
+    !(APPOINTMENT_VISIT_TYPES as readonly unknown[]).includes(input.visitType)
+  ) {
+    throw new BookingError(
+      400,
+      'invalid_visit_type',
+      'Tipo de visita no válido: indica primera_vez o recurrente.',
+    );
+  }
+}
 export type AppointmentStatus =
   | 'pending'
   | 'reserved'
@@ -2176,6 +2228,14 @@ export interface CreateAppointmentInput {
   notifyChannel: NotifyChannel;
   consent: true;
   notes?: string;
+  /**
+   * Cobertura declarada (solo reserva web): si viene se valida contra
+   * el enum y se guarda en appointments.coverage (migración 0011);
+   * si no viene, la columna queda NULL como en admin/Messenger.
+   */
+  coverage?: AppointmentCoverage | null;
+  /** Tipo de visita declarado (solo reserva web); ver coverage. */
+  visitType?: AppointmentVisitType | null;
   /** Origen administrativo de la reserva (web por defecto). */
   source?: 'web' | 'messenger' | 'admin';
   /**
@@ -2198,6 +2258,10 @@ export interface CreatedAppointment {
     serviceName: string;
     doctorId: string;
     clinicId: string;
+    /** Cobertura guardada en la cita (null = no declarada). */
+    coverage: AppointmentCoverage | null;
+    /** Tipo de visita guardado en la cita (null = no declarado). */
+    visitType: AppointmentVisitType | null;
   };
   /** Vacío en replay idempotente: el token no se reemite (solo hash). */
   manageToken: string;
@@ -2223,6 +2287,40 @@ const idempotencyConflict = () =>
  * invalidaría el enlace del primer comprobante; el replay lleva el
  * folio y el consultorio atiende con él si el enlace se perdió.
  */
+/**
+ * coverage/visit_type guardados de una cita (migración 0011), para la
+ * huella de idempotencia y la respuesta del replay. Lectura separada
+ * y tolerante: una DB aún sin la migración (pruebas con esquema
+ * parcial 0001/0002) devuelve nulls en vez de tronar la reserva; otro
+ * error de D1 sí se propaga.
+ */
+async function readAppointmentCoverageVisitType(
+  db: D1Database,
+  tenantId: string,
+  appointmentId: string,
+): Promise<{ coverage: AppointmentCoverage | null; visitType: AppointmentVisitType | null }> {
+  try {
+    const row = await db
+      .prepare(
+        `SELECT coverage, visit_type FROM appointments
+          WHERE id = ? AND tenant_id = ?`,
+      )
+      .bind(appointmentId, tenantId)
+      .first<{
+        coverage: AppointmentCoverage | null;
+        visit_type: AppointmentVisitType | null;
+      }>();
+    return {
+      coverage: row?.coverage ?? null,
+      visitType: row?.visit_type ?? null,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such column/i.test(message)) return { coverage: null, visitType: null };
+    throw error;
+  }
+}
+
 async function findIdempotentReplay(
   db: D1Database,
   tenant: TenantRow,
@@ -2255,12 +2353,22 @@ async function findIdempotentReplay(
     }>();
   if (!row) return null;
 
+  // Huella de la reserva: servicio/clínica/doctor/horario/canal Y
+  // coverage/visitType declarados (0011). Misma clave con una
+  // cobertura o tipo de visita distinto es OTRA reserva: 409.
+  const storedCoverage = await readAppointmentCoverageVisitType(
+    db,
+    tenant.id,
+    row.id,
+  );
   const sameBooking =
     row.clinic_id === input.clinicId &&
     row.doctor_id === input.doctorId &&
     row.service_id === input.serviceId &&
     row.starts_at === startsAt &&
-    row.notify_channel === input.notifyChannel;
+    row.notify_channel === input.notifyChannel &&
+    storedCoverage.coverage === (input.coverage ?? null) &&
+    storedCoverage.visitType === (input.visitType ?? null);
   if (!sameBooking) throw idempotencyConflict();
 
   // Contacto: el correo/teléfono aportado debe ser el de la paciente
@@ -2308,6 +2416,8 @@ async function findIdempotentReplay(
       serviceName: row.service_name ?? '',
       doctorId: row.doctor_id,
       clinicId: row.clinic_id,
+      coverage: storedCoverage.coverage,
+      visitType: storedCoverage.visitType,
     },
     manageToken: '',
     manageTokenExpiresAt: manageTokenExpiresAt(row.ends_at),
@@ -2322,6 +2432,7 @@ export async function createAppointment(
 ): Promise<CreatedAppointment> {
   assertBookingInputBasics(input);
   assertPatientEmailRequired(input);
+  assertCoverageVisitType(input);
   const now = opts.now ?? new Date();
   const nowIso = now.toISOString();
   const tenant = await requireTenant(db, input.tenantSlug);
@@ -2430,39 +2541,57 @@ export async function createAppointment(
       timezone: tenant.timezone || DEFAULT_TIMEZONE,
     };
 
+    // coverage/visit_type (0011): las columnas se agregan AL FINAL de
+    // la lista y de los binds SOLO si la reserva los trae (ruta
+    // pública). Sin ellos el INSERT queda idéntico al histórico:
+    // admin/Messenger no los capturan (NULL por default) y las DB de
+    // prueba con esquema parcial (0001/0002) siguen reservando igual.
+    const coverage = input.coverage ?? null;
+    const visitType = input.visitType ?? null;
+    const withCoverageVisitType = coverage !== null || visitType !== null;
+    const appointmentInsert = db
+      .prepare(
+        withCoverageVisitType
+          ? `INSERT INTO appointments
+               (id, tenant_id, clinic_id, doctor_id, service_id, patient_id, code,
+                starts_at, ends_at, status, notify_channel, consent_given, consent_at,
+                manage_token_hash, source, price_cents, currency, notes,
+                created_at, updated_at, coverage, visit_type)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          : `INSERT INTO appointments
+               (id, tenant_id, clinic_id, doctor_id, service_id, patient_id, code,
+                starts_at, ends_at, status, notify_channel, consent_given, consent_at,
+                manage_token_hash, source, price_cents, currency, notes,
+                created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        appointmentId,
+        tenant.id,
+        input.clinicId,
+        input.doctorId,
+        service.id,
+        patient.id,
+        code,
+        startsAt,
+        endsAt,
+        input.notifyChannel,
+        nowIso,
+        manageTokenHash,
+        input.source ?? 'web',
+        service.price_cents,
+        service.currency,
+        input.notes ?? null,
+        nowIso,
+        nowIso,
+        ...(withCoverageVisitType ? [coverage, visitType] : []),
+      );
+
     const statements: D1PreparedStatement[] = [
       // Paciente primero: las FK de cita/consents/jobs lo referencian.
       ...(resolvedPatient.insertStatement ? [resolvedPatient.insertStatement] : []),
       ...(resolvedPatient.fillStatement ? [resolvedPatient.fillStatement] : []),
-      db
-        .prepare(
-          `INSERT INTO appointments
-             (id, tenant_id, clinic_id, doctor_id, service_id, patient_id, code,
-              starts_at, ends_at, status, notify_channel, consent_given, consent_at,
-              manage_token_hash, source, price_cents, currency, notes,
-              created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .bind(
-          appointmentId,
-          tenant.id,
-          input.clinicId,
-          input.doctorId,
-          service.id,
-          patient.id,
-          code,
-          startsAt,
-          endsAt,
-          input.notifyChannel,
-          nowIso,
-          manageTokenHash,
-          input.source ?? 'web',
-          service.price_cents,
-          service.currency,
-          input.notes ?? null,
-          nowIso,
-          nowIso,
-        ),
+      appointmentInsert,
       ...slotStatements(db, {
         tenantId: tenant.id,
         appointmentId,
@@ -2557,6 +2686,8 @@ export async function createAppointment(
         serviceName: service.name,
         doctorId: input.doctorId,
         clinicId: input.clinicId,
+        coverage,
+        visitType,
       },
       manageToken,
       manageTokenExpiresAt: manageTokenExpiresAt(endsAt),
@@ -3029,6 +3160,10 @@ export async function convertAppointmentHold(
           serviceName: service?.name ?? '',
           doctorId: row.doctor_id,
           clinicId: row.clinic_id,
+          // Hold de Messenger: coverage/visitType viven en el intake
+          // del chat, no en la cita (columnas 0011 quedan NULL).
+          coverage: null,
+          visitType: null,
         },
         manageToken: '',
         manageTokenExpiresAt: manageTokenExpiresAt(row.ends_at),
@@ -3181,6 +3316,8 @@ export async function convertAppointmentHold(
             serviceName: service.name,
             doctorId: current.doctor_id,
             clinicId: current.clinic_id,
+            coverage: null,
+            visitType: null,
           },
           manageToken: '',
           manageTokenExpiresAt: manageTokenExpiresAt(current.ends_at),
@@ -3212,6 +3349,8 @@ export async function convertAppointmentHold(
         serviceName: service.name,
         doctorId: hold.doctorId,
         clinicId: hold.clinicId,
+        coverage: null,
+        visitType: null,
       },
       manageToken,
       manageTokenExpiresAt: manageTokenExpiresAt(hold.endAt),

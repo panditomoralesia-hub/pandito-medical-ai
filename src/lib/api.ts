@@ -438,20 +438,35 @@ export interface PublicSite {
   availabilityDemo?: boolean; googleMirrorConnected?: boolean;
 }
 export interface Slot { startAt: string; endAt: string; doctorId: string; clinicId: string }
+/** Cierre del consultorio que explica un día sin horarios (p. ej.
+ *  vacaciones): el servidor lo manda en /availability cuando la fecha
+ *  cae en un periodo cerrado; null/ausente = día normal. */
+export interface AvailabilityClosure {
+  reason: 'vacation'; returnDate: string; message: string;
+}
 export interface Availability {
   date: string; timezone: string; slots: Slot[];
   // Sin espejo de Google conectado, availabilityDemo=true y los horarios no
   // reflejan la agenda real. Opcionales por compatibilidad defensiva.
   availabilityDemo?: boolean; googleMirrorConnected?: boolean;
+  closure?: AvailabilityClosure | null;
 }
 /** Reserva pública: email de paciente obligatorio siempre (también con
  *  canal Messenger; el servidor responde 400 sin correo válido). En
  *  lista de espera el correo solo se exige si el canal incluye correo.
  *  El tipo lo deja opcional porque el mismo input sirve a ambas rutas. */
 export interface PatientInput { fullName: string; phone?: string; email?: string }
+/** Cómo es la atención de la paciente: red médica (gobierno o seguro) o particular. */
+export type CoverageType = 'red_medica' | 'particular';
+/** Primera vez con la doctora o paciente recurrente. */
+export type VisitType = 'primera_vez' | 'recurrente';
 export interface CreateAppointmentInput {
   tenantSlug: string; serviceId: string; clinicId: string; doctorId: string; startAt: string;
   patient: PatientInput; notifyChannel?: NotifyChannel; consent: true; notes?: string; turnstileToken?: string;
+  // Atención y tipo de visita (solo reserva web, no lista de espera):
+  // el formulario los exige antes de confirmar; el tipo los deja
+  // opcionales por compatibilidad con otros clientes del API.
+  coverage?: CoverageType; visitType?: VisitType;
   // Idempotencia de creación (16–128 caracteres seguros): el front genera
   // un UUID por reserva y lo reutiliza solo en reintentos idénticos. El
   // servidor responde 200 { idempotentReplay: true } sin manageUrl/token

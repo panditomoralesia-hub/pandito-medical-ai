@@ -115,15 +115,26 @@ const HANDLE_DESCARTADO = 'gineco' + 'integraldelamujer';
 const PAGE_ID_CORRECTO = '1121622451045438';
 
 describe('QA esquema D1 (cierre)', () => {
-  it('migraciones exactas: 0001-0010 + seed-demo', () => {
+  it('migraciones exactas: 0001-0011 + seed-demo', () => {
     expect(sqlFiles()).toEqual([
       '0001_init.sql', '0002_fixes.sql',
       '0003_zernio_provider_identities.sql', '0004_user_invitations.sql',
       '0005_lab_results.sql', '0006_booking_intakes.sql',
       '0007_conversation_display_name.sql', '0008_crm_cases.sql',
       '0009_ines_segunda_oleada.sql', '0010_ines_cognitive_engine.sql',
+      '0011_appointment_coverage_visit_type.sql',
       'seed-demo.sql',
     ]);
+  });
+
+  // 0011 reserva web: cobertura y tipo de visita declarados por la
+  // paciente en la página pública quedan en la cita (NULL en las demás
+  // vías: en Messenger viven en el intake, no en la cita).
+  it('0011 cobertura/visita: dos columnas NULLABLES con CHECK de enums', () => {
+    const sql = readMig('0011_appointment_coverage_visit_type.sql');
+    expect(sql).toMatch(/ADD COLUMN coverage TEXT\s+CHECK \(coverage IN \('red_medica',\s*'particular'\)\)/);
+    expect(sql).toMatch(/ADD COLUMN visit_type TEXT\s+CHECK \(visit_type IN \('primera_vez',\s*'recurrente'\)\)/);
+    expect(sql).not.toMatch(/NOT NULL/);
   });
 
   // 0010 Inés 2.0: contrato propio, sin mezclarlo en los conteos

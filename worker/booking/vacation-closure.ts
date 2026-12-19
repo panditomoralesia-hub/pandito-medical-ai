@@ -34,6 +34,36 @@ export const VACATION_CLOSURE_NOTICE =
   '🌴 Estaremos de vacaciones del 24 de diciembre al 3 de enero. ' +
   'Trabajamos hasta el miércoles 23 de diciembre y regresamos el lunes 4 de enero de 2027.';
 
+/** Mensaje del campo `closure` de GET /api/public/availability. */
+export const VACATION_CLOSURE_AVAILABILITY_MESSAGE =
+  'Cerrado por vacaciones. Regresamos el lunes 4 de enero de 2027.';
+
+/**
+ * Campo `closure` de la respuesta pública de disponibilidad: presente
+ * (objeto) solo cuando el tenant es el del cierre y la fecha pedida
+ * cae en vacaciones; en cualquier otro caso es null.
+ */
+export interface VacationClosureInfo {
+  reason: 'vacation';
+  returnDate: string; // YYYY-MM-DD local (VACATION_RETURN_DATE)
+  message: string;
+}
+
+/** Closure para (tenant, fecha) o null si no aplica el cierre. */
+export function vacationClosureFor(
+  slug: string | null | undefined,
+  dateIso: string,
+): VacationClosureInfo | null {
+  if (!isVacationClosureTenantSlug(slug) || !isVacationClosureDate(dateIso)) {
+    return null;
+  }
+  return {
+    reason: 'vacation',
+    returnDate: VACATION_RETURN_DATE,
+    message: VACATION_CLOSURE_AVAILABILITY_MESSAGE,
+  };
+}
+
 /** ¿La fecha local YYYY-MM-DD cae en el cierre de vacaciones? */
 export function isVacationClosureDate(dateIso: string): boolean {
   const date = dateIso.trim();
