@@ -475,3 +475,30 @@ describe('hold temporal Inés (Abril 2026-12-16)', () => {
       .toBeNull();
   });
 });
+
+describe('Un aviso de una cita existente no es una selección nueva', () => {
+  it.each(['Le recordamos su cita del', 'Buenas tardes 😊 ¿Todo correcto con su cita del',
+    'Su cita quedó reservada para el'])('no aparta al preguntar cómo agendar tras «%s»', async prefix => {
+    const db = new RealD1();
+    setupConversation(db);
+    const slot = futureSlot();
+    const history = [
+      { role: 'assistant' as const, content: 'Cuando tenga su correo me escribe.' },
+      { role: 'assistant' as const, content: prefix + ' ' + slot.label + ' ¿Necesita algún cambio?' },
+    ];
+    const env = { ...makeEnv(db), DEEPSEEK_API_KEY: undefined };
+    const network = vi.fn(async () => { throw new Error('sin red'); });
+    vi.stubGlobal('fetch', network);
+    const result = await runAssistant(env, ctx(), '¿Cómo puedo agendar una cita?', history);
+    expect(db.one("SELECT count(*) n FROM appointments WHERE status='pending' AND internal_notes LIKE 'hold:messenger:%'")?.n).toBe(0);
+    expect(result.reply).not.toMatch(/confirmo su cita|aviso de privacidad|4:40/i);
+    expect(network).not.toHaveBeenCalled();
+    const stale = { slotDate: slot.date, slotTime: '16:40', slotLabel: slot.label, privacyConfirmed: true };
+    const flow = bookingFlowState(history, 'Gracias', stale);
+    expect(flow.slotDate).toBeNull();
+    expect(flow.privacyConfirmed).toBe(false);
+    const next = bookingFlowState(history, 'Elijo el 12 de enero a las 5:20 pm', stale, '2026-12-19');
+    expect(next.slotTime).toBe('17:20');
+    expect(next.privacyConfirmed).toBe(false);
+  });
+});
