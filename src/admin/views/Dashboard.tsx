@@ -27,7 +27,7 @@
 //   lector de pantalla no debe anunciar el resumen cada minuto. El intervalo
 //   y los listeners se limpian al desmontar.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CalendarDays, CircleCheck, Clock, MessagesSquare, RefreshCw, Stethoscope, Users, Wallet } from 'lucide-react';
+import { CalendarDays, CalendarPlus, CircleCheck, Clock, MessagesSquare, RefreshCw, Stethoscope, Users, Wallet } from 'lucide-react';
 import { Button } from '../../components';
 import { apiGet, TZ } from '../../lib/api';
 import { apptStart, fmtWhen, LoadState, PageHeader, pesos, StatusBadge, useLoad, type AdminAppointment } from '../ui';
@@ -134,7 +134,9 @@ export function updatedAtLabel(ts: number): string {
   }).format(new Date(ts));
 }
 
-export default function Dashboard({ goAgenda }: { goAgenda: () => void }) {
+export default function Dashboard({ goAgenda, goAgendar, goPatients }: {
+  goAgenda: () => void; goAgendar: () => void; goPatients: () => void;
+}) {
   const { data, error, loading, refreshing, reload } = useLoad(() => apiGet<DashboardData>('/api/admin/dashboard'));
   // Último dato real recibido (hora de recepción, no inventada): se marca
   // cuando llega una respuesta nueva del servidor, manual o automática.
@@ -241,6 +243,34 @@ export default function Dashboard({ goAgenda }: { goAgenda: () => void }) {
           : 'Métricas de la base de datos (D1), en hora de México (America/Mexico_City).'}
         actions={<><Button variant="outline" loading={refreshing} aria-label="Actualizar resumen ahora" onClick={() => void refresh()}><RefreshCw aria-hidden className="size-4" /> Actualizar</Button>
           <Button onClick={goAgenda}><CalendarDays aria-hidden className="size-4" /> Ver agenda</Button></>} />
+      {/* Acciones principales: tres botones enormes y con letra grande,
+          pensados para usarse sin buscar en menús (pedido de Pandito
+          2026-12-18: inicio amigable para su mamá). Van fuera de LoadState:
+          navegar no depende de que carguen las métricas. */}
+      <section aria-labelledby="dashboard-acciones" className="mb-6">
+        <h2 id="dashboard-acciones" className="sr-only">Acciones principales</h2>
+        <div className="grid gap-3 sm:grid-cols-3">
+          <button type="button" onClick={goAgendar}
+            className="flex min-h-28 flex-col items-center justify-center gap-2 rounded-3xl px-4 py-5 text-center text-white shadow-md motion-safe:transition motion-safe:hover:-translate-y-0.5"
+            style={{ background: 'var(--a-accent)', color: 'var(--a-on-accent)' }}>
+            <CalendarPlus aria-hidden className="size-10" />
+            <span className="text-2xl font-bold leading-tight">Agendar cita</span>
+            <span className="text-base opacity-90">Nueva cita en la agenda</span>
+          </button>
+          <button type="button" onClick={goAgenda}
+            className="a-surface flex min-h-28 flex-col items-center justify-center gap-2 rounded-3xl px-4 py-5 text-center shadow-sm motion-safe:transition motion-safe:hover:-translate-y-0.5">
+            <CalendarDays aria-hidden className="a-accent size-10" />
+            <span className="text-2xl font-bold leading-tight">Ver hoy</span>
+            <span className="a-muted text-base">Las citas de hoy en el calendario</span>
+          </button>
+          <button type="button" onClick={goPatients}
+            className="a-surface flex min-h-28 flex-col items-center justify-center gap-2 rounded-3xl px-4 py-5 text-center shadow-sm motion-safe:transition motion-safe:hover:-translate-y-0.5">
+            <Users aria-hidden className="a-accent size-10" />
+            <span className="text-2xl font-bold leading-tight">Pacientes</span>
+            <span className="a-muted text-base">Buscar y llamar a una paciente</span>
+          </button>
+        </div>
+      </section>
       {/* Sin aria-live a propósito: se actualiza solo y no debe interrumpir
           a quien usa lector de pantalla cada minuto. */}
       <p className="a-muted -mt-3 mb-5 text-xs">

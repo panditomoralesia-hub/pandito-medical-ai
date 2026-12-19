@@ -228,10 +228,23 @@ html:has(.pandito-admin[data-theme='light']) { color-scheme: light; background: 
 .pandito-admin .fc .fc-list-event-title,
 .pandito-admin .fc .fc-list-event-time { color: var(--a-text); }
 @media (max-width: 640px) {
-  .pandito-admin .fc .fc-toolbar-title { font-size: 1.05rem; }
-  .pandito-admin .fc .fc-button { padding: .35rem .65rem; font-size: 12px; }
-  .pandito-admin .fc { font-size: 13px; }
+  .pandito-admin .fc .fc-toolbar-title { font-size: 1.15rem; }
+  .pandito-admin .fc .fc-button { padding: .5rem .8rem; font-size: 14px; min-height: 2.75rem; }
+  .pandito-admin .fc { font-size: 14px; }
 }
+
+/* Calendario amigable (pedido 2026-12-18): bloques de cita grandes y
+   legibles, con nombre y hora claros en móvil y escritorio. */
+.pandito-admin .fc-event { font-size: .92rem; line-height: 1.3; padding: 3px 7px; border-radius: 10px; }
+.pandito-admin .fc .fc-timegrid-event .fc-event-title,
+.pandito-admin .fc .fc-daygrid-event .fc-event-title { font-weight: 700; }
+.pandito-admin .fc .fc-timegrid-event .fc-event-time { font-weight: 600; opacity: .95; }
+.pandito-admin .fc .fc-daygrid-day-number { font-size: 1.05rem; font-weight: 600; padding: .35rem .5rem; }
+.pandito-admin .fc .fc-col-header-cell-cushion { font-size: .95rem; font-weight: 700; padding: .5rem .25rem; }
+.pandito-admin .fc .fc-list-event-title { font-size: 1rem; font-weight: 600; }
+.pandito-admin .fc .fc-list-event-time { font-size: .95rem; }
+.pandito-admin .fc .fc-timegrid-slot { height: 3rem; }
+.pandito-admin .fc .fc-timegrid-slot-label-cushion { font-size: .9rem; font-weight: 600; }
 
 /* Conversaciones estilo WhatsApp */
 .pandito-admin .wa-pill{display:inline-flex;align-items:center;gap:.35rem;min-height:2.75rem;border-radius:999px;padding:.5rem .9rem;background:var(--a-surface-2);font-size:.875rem;font-weight:600}

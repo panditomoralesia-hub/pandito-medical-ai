@@ -387,7 +387,14 @@ export default function Patients({ toast }: { toast: Toast }) {
               </p>
             </div>
           </div>
-          <div className="mt-4 flex justify-end">
+          <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
+            {detail.patient.phone
+              ? <a href={`tel:${detail.patient.phone.replace(/[^\d+]/g, '')}`}
+                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-full px-5 text-base font-bold text-white"
+                  style={{ background: '#128c7e' }}>
+                  <Phone className="size-5" aria-hidden /> Llamar
+                </a>
+              : <span />}
             <Button className="w-full sm:w-auto" loading={busy} onClick={() => void save()}>Guardar contacto</Button>
           </div>
           <h3 className="mt-7 font-serif text-lg">Historial de citas</h3>

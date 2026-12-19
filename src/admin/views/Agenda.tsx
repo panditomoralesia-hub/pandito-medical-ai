@@ -23,6 +23,7 @@ interface Meta {
   doctors: { id: string; fullName?: string; full_name?: string; name?: string; clinicId?: string; clinic_id?: string; isActive?: number }[];
   services: {
     id: string; name: string; durationMinutes?: number; duration_minutes?: number;
+    priceCents?: number | null; price_cents?: number | null;
     bufferBeforeMinutes?: number; buffer_before_minutes?: number;
     bufferAfterMinutes?: number; buffer_after_minutes?: number;
     clinicId?: string | null; clinic_id?: string | null;
@@ -55,6 +56,12 @@ const serviceMinutes = (s?: Meta['services'][number]) => {
 const serviceBuffer = (s?: Meta['services'][number]) =>
   validMinutes(s?.bufferBeforeMinutes ?? s?.buffer_before_minutes, 0)
   + validMinutes(s?.bufferAfterMinutes ?? s?.buffer_after_minutes, 0);
+/** Precio del servicio en centavos si la API lo trae; null = no inventar. */
+const servicePriceCents = (s?: Meta['services'][number]): number | null => {
+  const n = s?.priceCents ?? s?.price_cents;
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : null;
+};
+const pesosShort = (cents: number) => `$${(cents / 100).toLocaleString('es-MX', { maximumFractionDigits: cents % 100 === 0 ? 0 : 2 })}`;
 /**
  * Tiempo que la cita ocupa en la agenda: el servidor suma duración +
  * buffers (mínimo 15) para ends_at, traslapes y slots. Los chips y la
@@ -215,18 +222,25 @@ function SlotChips({ date, starts, occupied, selectedTime, onPick, disabled = fa
   }
   return (
     <div className="mt-2">
-      <p className="a-muted text-sm">Lugares de ese día según Horarios (ocupado = ya se ve una cita o bloqueo cargado; el servidor confirma al guardar):</p>
-      <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="Lugares disponibles ese día">
+      <p className="a-muted text-base">Toca una hora libre para elegirla. Las horas en <strong className="text-red-700">rojo</strong> ya están ocupadas (el servidor confirma al guardar):</p>
+      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3" role="group" aria-label="Lugares disponibles ese día">
         {starts.map((t) => {
           const taken = occupied.has(t);
+          const selected = selectedTime === t;
           return (
-            <Button key={t} size="sm" variant={selectedTime === t ? 'primary' : 'outline'} disabled={taken || disabled}
-              className="flex-[1_1_8.5rem] px-3 sm:flex-none sm:px-4"
-              aria-pressed={selectedTime === t}
-              title={taken ? `${t} se ve ocupado` : `Usar ${t}`}
-              onClick={() => onPick(t)}>
-              {t}{taken ? ' · ocupado' : ''}
-            </Button>
+            <button key={t} type="button" disabled={taken || disabled}
+              aria-pressed={selected}
+              title={taken ? `${t} ya está ocupado` : `Usar ${t}`}
+              onClick={() => onPick(t)}
+              className="flex min-h-16 flex-col items-center justify-center gap-0.5 rounded-2xl border-2 px-3 py-2 text-center motion-safe:transition disabled:cursor-not-allowed"
+              style={taken
+                ? { background: '#fde8e8', borderColor: '#f1b6b6', color: '#b91c1c' }
+                : selected
+                  ? { background: 'var(--a-accent)', borderColor: 'var(--a-accent)', color: 'var(--a-on-accent)' }
+                  : { background: 'var(--a-surface)', borderColor: 'var(--a-border)', color: 'var(--a-text)' }}>
+              <span className="text-xl font-bold leading-none">{t}</span>
+              <span className="text-sm font-semibold">{taken ? 'Ocupado' : selected ? 'Elegido ✓' : 'Libre'}</span>
+            </button>
           );
         })}
       </div>
@@ -616,8 +630,15 @@ export default function Agenda({ toast }: { toast: Toast }) {
   const roleInFlightRef = useRef(false);
   const lastMetaAttemptRef = useRef(0);
   const [statusFilter, setStatusFilter] = useState('');
+  // Buscador de paciente siempre visible: filtra las citas pintadas en el
+  // calendario por nombre (sin acentos ni mayúsculas), sin tocar la API.
+  const [nameQuery, setNameQuery] = useState('');
   const rangeRef = useRef<{ from: string; to: string } | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
+  // Paso de confirmación del alta: primero se revisa un resumen grande y
+  // claro («Nombre, día hora, servicio $precio») y solo con «Sí, guardar»
+  // se llama a la API. create() repite todas las validaciones al guardar.
+  const [confirmStep, setConfirmStep] = useState(false);
   const [blockOpen, setBlockOpen] = useState(false);
   const [selected, setSelected] = useState<AdminAppointment | null>(null);
   const [selectedBlock, setSelectedBlock] = useState<Blocked | null>(null);
@@ -733,7 +754,11 @@ export default function Agenda({ toast }: { toast: Toast }) {
   }, [meta]);
 
   const events = useMemo<EventInput[]>(() => {
-    const ev: EventInput[] = appts.map((a) => {
+    const q = nameQuery.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const visibleAppts = q
+      ? appts.filter((a) => (a.patientName ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(q))
+      : appts;
+    const ev: EventInput[] = visibleAppts.map((a) => {
       const patient = a.patientName?.trim() || 'Sin nombre registrado';
       const service = a.serviceName?.trim();
       return {
@@ -767,7 +792,7 @@ export default function Agenda({ toast }: { toast: Toast }) {
       });
     });
     return ev;
-  }, [appts, blockedSlots, externalBusy, blockScopeLabel, meta]);
+  }, [appts, blockedSlots, externalBusy, blockScopeLabel, meta, nameQuery]);
 
   // Sin background es una carga pedida por la persona o por cambiar de
   // rango/filtro: puede sustituir a una lectura anterior y muestra el
@@ -1091,6 +1116,53 @@ export default function Agenda({ toast }: { toast: Toast }) {
   };
 
   // --- Crear cita ---
+  /** Abre el alta sugiriendo el siguiente lugar libre (botón «Nueva cita»
+   *  y botón grande «Agendar cita» del Resumen vía sessionStorage). */
+  function openCreate() {
+    setConfirmStep(false);
+    setForm((f) => ({
+      ...f,
+      startLocal: f.startLocal || nextSlotLocal(scheduleBlocks, formDuration,
+        (d, t) => isOccupied(d, t, formDuration, f.doctorId || undefined, f.clinicId || undefined)),
+    }));
+    setCreateOpen(true);
+  }
+  const deepLinkHandledRef = useRef(false);
+  useEffect(() => {
+    if (deepLinkHandledRef.current || !meta) return;
+    let wants = false;
+    try { wants = sessionStorage.getItem('pm-agenda-nueva') === '1'; if (wants) sessionStorage.removeItem('pm-agenda-nueva'); } catch { /* sin storage */ }
+    if (!wants) return;
+    deepLinkHandledRef.current = true;
+    openCreate();
+    // openCreate usa el estado del momento en que cargó meta; basta una vez.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meta]);
+
+  /** Validaciones del alta antes de mostrar el resumen de confirmación. */
+  function reviewCreate(): boolean {
+    if (!form.clinicId || !form.doctorId) {
+      toast('Falta clínica o doctora activa para agendar; revísalas en Servicios/Horarios antes de crear la cita.', false); return false;
+    }
+    if (formComboBroken) {
+      toast('Ese servicio está fijado a otra clínica o doctora; corrige el combo antes de agendar.', false); return false;
+    }
+    if (!form.serviceId || !form.startLocal || !form.fullName.trim() || (!form.phone.trim() && !form.email.trim())) {
+      toast('Completa servicio, fecha/hora, nombre y un contacto.', false); return false;
+    }
+    if (form.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+      toast('Revisa el correo: no parece válido.', false); return false;
+    }
+    const phoneDigits = form.phone.replace(/\D/g, '');
+    if (form.phone.trim() && (phoneDigits.length < 10 || phoneDigits.length > 15)) {
+      toast('Revisa el teléfono: 10 dígitos o formato internacional.', false); return false;
+    }
+    if ((form.notifyChannel === 'email' || form.notifyChannel === 'both') && !form.email.trim()) {
+      toast('Para avisar por correo falta el correo; agrégalo o elige Messenger.', false); return false;
+    }
+    return true;
+  }
+
   async function create() {
     if (busy) return;
     if (!form.clinicId || !form.doctorId) {
@@ -1125,6 +1197,7 @@ export default function Agenda({ toast }: { toast: Toast }) {
       const code = r.appointment?.code ?? r.code;
       toast(code ? `Cita creada (folio ${code}).` : 'Cita creada.');
       setCreateOpen(false);
+      setConfirmStep(false);
       // Limpiar también startLocal: la siguiente cita no debe heredar el
       // horario que acaba de ocuparse; «Nueva cita» sugiere el siguiente libre.
       setForm((f) => ({ ...f, startLocal: '', fullName: '', phone: '', email: '', notes: '' }));
@@ -1376,14 +1449,7 @@ export default function Agenda({ toast }: { toast: Toast }) {
           <Button variant="outline" className="flex-[1_1_9rem] px-3 sm:flex-none sm:px-6"
             loading={loading || refreshing} onClick={refreshAll}><RefreshCw className="size-4" /> Actualizar</Button>
           {canBlock && <Button variant="secondary" className="flex-[1_1_9rem] px-3 sm:flex-none sm:px-6" onClick={openBlock}><Ban className="size-4" /> Bloquear</Button>}
-          <Button className="flex-[1_1_9rem] px-3 sm:flex-none sm:px-6" onClick={() => {
-            setForm((f) => ({
-              ...f,
-              startLocal: f.startLocal || nextSlotLocal(scheduleBlocks, formDuration,
-                (d, t) => isOccupied(d, t, formDuration, f.doctorId || undefined, f.clinicId || undefined)),
-            }));
-            setCreateOpen(true);
-          }}><CalendarPlus className="size-4" /> Nueva cita</Button>
+          <Button className="flex-[1_1_9rem] px-3 sm:flex-none sm:px-6" onClick={openCreate}><CalendarPlus className="size-4" /> Nueva cita</Button>
         </>} />
       <p className="a-muted -mt-3 mb-4 text-sm" aria-live="polite">{autoRefreshText}</p>
       {backgroundErrorMessages.length > 0 && (
@@ -1466,6 +1532,18 @@ export default function Agenda({ toast }: { toast: Toast }) {
             ? <>En <strong>Horarios y bloqueos</strong> no hay horario configurado; la franja que se ve (lun–vie 16:40–20:40) es solo referencia y puede que el servidor no acepte citas hasta configurar el horario.</>
             : <>No se pudo leer el horario de <strong>Horarios y bloqueos</strong>{hoursError ? '' : ' todavía'}; la franja que se ve (lun–vie 16:40–20:40) es referencia. Horarios manda: actualiza para ver la franja real.</>}
       </p>
+      <div className="mb-3">
+        <Label htmlFor="ag-search" className="text-base">Buscar paciente en la agenda</Label>
+        <Input id="ag-search" type="search" autoComplete="off" placeholder="Escribe el nombre de la paciente…"
+          className="min-h-14 text-lg"
+          value={nameQuery} onChange={(e) => setNameQuery(e.target.value)} />
+        {nameQuery.trim() && (
+          <p className="a-muted mt-1 text-sm" role="status">
+            Mostrando solo las citas cuyo nombre coincide con «{nameQuery.trim()}».{' '}
+            <button type="button" className="a-accent font-semibold underline underline-offset-2" onClick={() => setNameQuery('')}>Ver todas</button>
+          </p>
+        )}
+      </div>
       <div className="a-surface relative min-w-0 rounded-2xl p-2 sm:rounded-3xl sm:p-5 [&_.fc-button]:min-h-11 [&_.fc-button]:min-w-11 [&_.fc-toolbar]:items-center [&_.fc-toolbar-chunk]:flex [&_.fc-toolbar-chunk]:flex-wrap [&_.fc-toolbar-chunk]:items-center [&_.fc-toolbar-chunk]:justify-center [&_.fc-toolbar-title]:text-center [&_.fc-timegrid-slot]:h-11 [&_.fc-list-event_td]:py-3.5 [&_.fc-list-event-title]:break-words [&_.fc-daygrid-event]:py-2.5 [&_.fc-daygrid-event_.fc-event-title]:break-words" aria-busy={loading || refreshing}>
         {loading && <div className="absolute inset-0 z-10 grid place-items-center rounded-2xl bg-[var(--a-surface)]/70 sm:rounded-3xl"><Spinner label="Cargando agenda…" /></div>}
         <FullCalendar
@@ -1568,8 +1646,29 @@ export default function Agenda({ toast }: { toast: Toast }) {
 
       <WaitlistPanel toast={toast} />
 
-      <Modal open={createOpen} onClose={() => { if (!busy) setCreateOpen(false); }} title="Nueva cita" wide>
-        <div className="grid gap-4 sm:grid-cols-2">
+      <Modal open={createOpen} onClose={() => { if (!busy) { setCreateOpen(false); setConfirmStep(false); } }} title="Nueva cita" wide>
+        {confirmStep && (() => {
+          const svc = activeServices.find((s) => s.id === form.serviceId);
+          const price = servicePriceCents(svc);
+          const doc = activeDoctors.find((d) => d.id === form.doctorId);
+          return (
+            <div className="a-surface2 rounded-3xl p-5 sm:p-6" role="group" aria-label="Resumen de la cita por guardar">
+              <p className="text-lg font-semibold">¿Guardamos esta cita?</p>
+              <p className="mt-3 break-words text-2xl font-bold leading-snug">{form.fullName.trim() || 'Sin nombre'}</p>
+              <p className="mt-1 text-xl leading-snug">
+                {form.startLocal ? fmtWhen(fromLocalInput(form.startLocal)) : 'Sin fecha y hora'}
+              </p>
+              <p className="mt-1 text-xl leading-snug">
+                {svc?.name ?? 'Servicio'}{price !== null ? <> · <strong>{pesosShort(price)}</strong></> : ''}
+              </p>
+              {doc && <p className="a-muted mt-1 text-base">Con {doctorName(doc)}</p>}
+              <p className="a-muted mt-3 text-base">
+                {[form.phone.trim(), form.email.trim()].filter(Boolean).join(' · ') || 'Sin contacto'}
+              </p>
+            </div>
+          );
+        })()}
+        <div className="grid gap-4 sm:grid-cols-2" style={confirmStep ? { display: 'none' } : undefined} aria-hidden={confirmStep || undefined}>
           <div className="sm:col-span-2"><Label htmlFor="ag-service">Servicio</Label>
             <Select id="ag-service" value={form.serviceId} disabled={busy} onChange={(e) => setForm({ ...form, serviceId: e.target.value })}>
               {activeServices.map((s) => (
@@ -1630,8 +1729,13 @@ export default function Agenda({ toast }: { toast: Toast }) {
             <Textarea id="ag-notes" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Ej. prefiere que le confirmen por Messenger" /></div>
         </div>
         <div className="mt-6 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <Button variant="ghost" className="w-full sm:w-auto" disabled={busy} onClick={() => setCreateOpen(false)}>Cancelar</Button>
-          <Button className="w-full sm:w-auto" loading={busy} disabled={activeServices.length === 0 || !form.clinicId || !form.doctorId || formComboBroken} title={activeServices.length===0?'Activa un servicio en Servicios para agendar':!form.clinicId||!form.doctorId?'Elige consultorio y doctora para agendar':formComboBroken?'Esa combinación servicio/consultorio/doctora no es válida':undefined} onClick={() => void create()}>Agendar cita</Button>
+          {confirmStep ? <>
+            <Button variant="ghost" className="w-full sm:w-auto" disabled={busy} onClick={() => setConfirmStep(false)}>Corregir datos</Button>
+            <Button className="min-h-14 w-full px-8 text-lg sm:w-auto" loading={busy} onClick={() => void create()}>Sí, guardar</Button>
+          </> : <>
+            <Button variant="ghost" className="w-full sm:w-auto" disabled={busy} onClick={() => { setCreateOpen(false); setConfirmStep(false); }}>Cancelar</Button>
+            <Button className="min-h-14 w-full px-8 text-lg sm:w-auto" disabled={activeServices.length === 0 || !form.clinicId || !form.doctorId || formComboBroken} title={activeServices.length===0?'Activa un servicio en Servicios para agendar':!form.clinicId||!form.doctorId?'Elige consultorio y doctora para agendar':formComboBroken?'Esa combinación servicio/consultorio/doctora no es válida':undefined} onClick={() => { if (reviewCreate()) setConfirmStep(true); }}>Revisar y agendar</Button>
+          </>}
         </div>
       </Modal>
 
@@ -1647,6 +1751,13 @@ export default function Agenda({ toast }: { toast: Toast }) {
               {selected.clinicName?.trim() || 'Clínica sin especificar en el registro'}
             </p>
             {(selected.patientPhone || selected.patientEmail) && <p className="a-muted break-all">{[selected.patientPhone, selected.patientEmail].filter(Boolean).join(' · ')}</p>}
+            {selected.patientPhone && (
+              <a href={`tel:${selected.patientPhone.replace(/[^\d+]/g, '')}`}
+                className="mt-3 inline-flex min-h-12 items-center gap-2 rounded-full px-5 text-base font-bold text-white"
+                style={{ background: '#128c7e' }}>
+                <PhoneCall className="size-5" aria-hidden /> Llamar a la paciente
+              </a>
+            )}
             <div className="mt-2 flex flex-wrap items-center gap-2">
               {STATUS_LABEL[selected.status]
                 ? <StatusBadge status={selected.status} />

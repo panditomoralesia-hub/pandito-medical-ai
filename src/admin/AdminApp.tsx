@@ -1039,7 +1039,10 @@ export default function AdminApp() {
             esResumen={activeView === 'dashboard'}
             onHome={() => go('dashboard', true)}>
             <Suspense fallback={<Spinner label={`Cargando ${NAV.find((n) => n.id === activeView)?.label ?? 'sección'}…`} />}>
-            {activeView === 'dashboard' && <Dashboard goAgenda={() => go('agenda', true)} />}
+            {activeView === 'dashboard' && <Dashboard
+              goAgenda={() => go('agenda', true)}
+              goAgendar={() => { try { sessionStorage.setItem('pm-agenda-nueva', '1'); } catch { /* sin storage: solo navega */ } go('agenda', true); }}
+              goPatients={() => go('pacientes', true)} />}
             {activeView === 'agenda' && <Agenda toast={toastVista} />}
             {activeView === 'pacientes' && <Patients toast={toastVista} />}
             {activeView === 'resultados' && user.role !== 'receptionist' && <Results toast={toastVista} role={user.role} />}
