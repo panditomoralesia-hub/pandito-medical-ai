@@ -34,7 +34,7 @@ function missingField(facts: CognitiveFacts): CognitiveAction | null {
   if (!facts.phonePresent) return 'ask_phone';
   if (!facts.emailPresent) return 'ask_email';
   if (!facts.coverage) return 'ask_coverage';
-  if (!facts.visitType) return 'ask_visit_type';
+  // El tipo de visita es opcional y solo se registra si lo aporta la persona.
   return null;
 }
 
