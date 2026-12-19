@@ -1365,13 +1365,16 @@ describe('Validador de salida: teléfono, WhatsApp, horario/precio en palabra, c
       { role: 'assistant' as const, content: 'Gracias 📧 ¿Es paciente de RED MEDICA o particular?' },
     ];
     const continuation = bookingContinuationFallback(history, 'Particular');
-    // Captura sin repetir horario (2026-12-17).
-    expect(continuation).not.toContain('miércoles 16 de diciembre');
+    // Sin pregunta de visita (2026-12-19): con horario y datos completos,
+    // tras la cobertura sigue la confirmación final con el horario anotado.
+    expect(continuation).toContain('¿Confirmo su cita');
+    expect(continuation).toContain('miércoles 16 de diciembre a las 7:20 p.m.');
     expect(continuation).not.toContain('Seguimos con el');
-    expect(continuation).toContain('¿Es paciente recurrente o es su primera vez?');
+    expect(continuation).not.toMatch(/recurrente|primera vez/i);
     expect(continuation).not.toMatch(/Hola|Soy Inés|\$1,200|reservar=1|911|Puedes|llama/);
 
-    // Con recurrente ya dado, sigue solo confirmación de privacidad.
+    // Si la paciente dice «Recurrente» voluntariamente ya no se le
+    // repregunta la visita: sigue la confirmación con aviso de privacidad.
     const privacy = bookingContinuationFallback(
       [
         ...history,
@@ -1400,7 +1403,8 @@ describe('Validador de salida: teléfono, WhatsApp, horario/precio en palabra, c
       history,
     );
     expect(result.status).toBe('ok');
-    expect(result.reply).toContain('¿Es paciente recurrente o es su primera vez?');
+    expect(result.reply).toContain('¿Confirmo su cita');
+    expect(result.reply).not.toMatch(/recurrente|primera vez/i);
     expect(result.reply).not.toMatch(/Hola|Soy Inés|\$1,200|reservar=1|911|Puedes|llama/);
 
     expect(

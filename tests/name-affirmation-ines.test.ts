@@ -30,7 +30,7 @@ describe('Inés: nombre tras afirmación amable (caso Galilea 2026-12-16)', () =
     expect(extractFullNameFromText('Claro 😊 473 000 0000')).toBeNull();
   });
 
-  it('tras Particular sigue recurrente/primera vez, sin repetir nombre', () => {
+  it('tras Particular sigue la confirmación final, sin repetir nombre', () => {
     const history = [
       {
         role: 'assistant' as const,
@@ -78,7 +78,10 @@ describe('Inés: nombre tras afirmación amable (caso Galilea 2026-12-16)', () =
       visita: false,
     });
     const next = bookingContinuationFallback(history, userText, null, '2026-12-16');
-    expect(next).toContain('recurrente o es su primera vez');
+    // Sin pregunta de visita (2026-12-19): sigue la confirmación final.
+    expect(next).toContain('¿Confirmo su cita');
+    expect(next).toContain('lunes 21 de diciembre a las 6:40 p.m.');
+    expect(next).not.toMatch(/recurrente|primera vez/i);
     expect(next).not.toMatch(/nombre completo|teléfono|correo|RED MEDICA/i);
   });
 });

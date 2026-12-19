@@ -295,7 +295,9 @@ describe('auditoría 20: correo obligatorio, ficha y tercero', () => {
         { role: 'assistant', content: '🏥 ¿Es paciente de RED MEDICA o particular?' },
       ],
     );
-    expect(result.reply).toMatch(/recurrente|primera vez/i);
+    // Sin pregunta de visita (2026-12-19): sigue el horario, dato faltante real.
+    expect(result.reply).toMatch(/día y horario/i);
+    expect(result.reply).not.toMatch(/recurrente|primera vez/i);
     expect(result.reply).not.toMatch(/correo/i);
     expect(result.reply).not.toContain('ficha.sintetica@example.com');
   });
@@ -372,7 +374,8 @@ describe('auditoría 20: correo obligatorio, ficha y tercero', () => {
         email: 'ficha.sintetica@example.com',
       },
     );
-    expect(reply).toMatch(/recurrente|primera vez/i);
+    expect(reply).toMatch(/día y horario/i);
+    expect(reply).not.toMatch(/recurrente|primera vez/i);
     expect(reply).not.toContain('ficha.sintetica@example.com');
   });
 });

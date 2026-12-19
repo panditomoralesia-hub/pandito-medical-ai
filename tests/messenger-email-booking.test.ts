@@ -133,7 +133,8 @@ function futureSlotIso(): string {
 
 function setupConversation(db: RealD1, inbound: string[], intake = true) {
   // Datos de agendar que Inés pide uno por uno; por defecto la
-  // paciente ya contestó RED MEDICA/particular y recurrente/primera.
+  // paciente ya contestó RED MEDICA/particular (la visita ya no se
+  // pide desde 2026-12-19; 'primera vez' aquí es dato voluntario).
   if (intake) inbound = [...inbound, 'particular', 'primera vez'];
   db.raw.prepare(
     `INSERT INTO conversations (id, tenant_id, channel, external_id, status)
@@ -364,7 +365,7 @@ describe('correo de Messenger guardado en la cita', () => {
       .toBe(false);
   });
 
-  it('sin preguntar correo ni datos RED MEDICA/recurrente: pide uno por uno', async () => {
+  it('sin preguntar correo ni cobertura: pide uno por uno; la visita ya no se pide ni se exige (2026-12-19)', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
     const base = [
       'Hola quiero agendar',
@@ -385,12 +386,14 @@ describe('correo de Messenger guardado en la cita', () => {
     expect(askCoverage.coverageRequired).toBe(true);
     expect(String(askCoverage.error)).toMatch(/RED MEDICA o particular/);
 
+    // Con nombre, teléfono, correo y cobertura la cita se crea SIN
+    // preguntar recurrente/primera vez: ese dato ya no forma parte
+    // del intake (decisión de Pandito 2026-12-19).
     const db3 = new RealD1();
     setupConversation(db3, [...base, 'mi correo es paciente.prueba@example.com', 'soy de RED MEDICA'], false);
-    const askVisit = await book(db3);
-    expect(askVisit.created).toBe(false);
-    expect(askVisit.visitTypeRequired).toBe(true);
-    expect(String(askVisit.error)).toMatch(/recurrente o es su primera vez/);
+    const booked = await book(db3);
+    expect(booked.created).toBe(true);
+    expect(booked.visitTypeRequired).toBeUndefined();
   });
 
   it('extractores RED MEDICA/particular, recurrente/primera y sin correo', () => {
@@ -461,16 +464,21 @@ describe('correo de Messenger guardado en la cita', () => {
       null,
       { requireUsted: true, activeBookingFlow: true, collectedHas: state.has },
     )).toContain('repite_dato_recolectado');
-    // Tras RED MEDICA sigue recurrente/primera vez, uno por uno.
+    // Tras RED MEDICA el flujo sigue con lo que falte (aquí el
+    // horario), uno por uno: la visita (recurrente/primera vez) ya
+    // no se pregunta (2026-12-19).
     const afterCoverage = bookingContinuationFallback(
       [...history,
         { role: 'user' as const, content: 'ana.prueba@example.com' },
         { role: 'assistant' as const, content: '🏥 ¿Es paciente de RED MEDICA o particular?' }],
       'Particular',
     );
-    expect(afterCoverage).toContain('recurrente o es su primera vez');
+    // Sin horario elegido todavía, sigue con el horario (no con la
+    // visita, que ya no existe en el flujo).
+    expect(afterCoverage).toContain('¿Qué día y horario le acomoda');
+    expect(afterCoverage).not.toMatch(/recurrente|primera vez/);
     // Respuesta indirecta: otra doctora no es nombre de la paciente
-    // ni cobertura; aclara breve y al decir Particular sigue visita.
+    // ni cobertura; aclara breve y sigue con el dato faltante.
     expect(extractFullNameFromText('me atendía con la Dra. Ejemplo Sintética')).toBeNull();
     const indirect = bookingContinuationFallback(
       [...history,

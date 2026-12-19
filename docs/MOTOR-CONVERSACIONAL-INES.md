@@ -40,9 +40,10 @@ todo caso del simulador es sintético y sin PII real.
 3. **Modelo con demasiada autoridad:** DeepSeek puede redactar/interpretar,
    pero no debe inventar disponibilidad, precio, cobertura, diagnóstico ni
    confirmar una cita sin invariantes del servidor.
-4. **Datos fuera de orden:** nombre, teléfono, correo, cobertura,
-   primera/recurrente y horario pueden llegar en cualquier orden o junto con
-   una pregunta administrativa.
+4. **Datos fuera de orden:** nombre, teléfono, correo, cobertura
+   y horario pueden llegar en cualquier orden o junto con
+   una pregunta administrativa. (La visita recurrente/primera vez
+   ya no se pide desde 2026-12-19.)
 5. **Silencios terminales:** error de transporte/modelo o evento ignorado no
    puede terminar sin respuesta, cola humana o alerta.
 6. **Tenant heredado:** una clínica nueva no debe heredar oferta, dirección,
@@ -53,8 +54,8 @@ todo caso del simulador es sintético y sin PII real.
 ## 2. Spec Pandito convertida en invariantes
 
 - Inés habla siempre de **usted**, corto, humano, una pregunta a la vez.
-- Nunca pide repetir nombre, teléfono, correo, cobertura,
-  primera/recurrente u horario ya registrados.
+- Nunca pide repetir nombre, teléfono, correo, cobertura
+  u horario ya registrados.
 - No insiste en agendar si solo piden información, agradecen o se despiden.
   Ofrece agenda una vez cuando preguntan por cita, precio o disponibilidad.
 - Chequeo completo: **$1,200 MXN**. Consulta sola: **$1,000 MXN**, sin inventar

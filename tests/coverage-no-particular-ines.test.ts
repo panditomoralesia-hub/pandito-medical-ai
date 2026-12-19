@@ -3,7 +3,8 @@
  * particular?», la paciente contestó «No» y quedó en silencio: el
  * «No» no se registraba y la aclaración repetida la suprimía el
  * anti-duplicado. En ese contexto «No» niega RED MEDICA = particular;
- * sigue recurrente/primera vez sin repetir nombre/teléfono/correo.
+ * sigue la confirmación final (decisión 2026-12-19: la visita ya no
+ * se pide) sin repetir nombre/teléfono/correo.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -100,7 +101,7 @@ describe('«No» a RED MEDICA/particular = particular', () => {
     expect(extractCoverageFromAnswer('No sé', ASK)).toBeNull();
   });
 
-  it('estado: cobertura ✓ y sigue visita sin repetir datos', () => {
+  it('estado: cobertura ✓ y sigue confirmación final sin repetir datos', () => {
     const state = bookingFlowState(history, 'No', null, '2026-12-17');
     expect(state.active).toBe(true);
     expect(state.has).toEqual({
@@ -111,19 +112,25 @@ describe('«No» a RED MEDICA/particular = particular', () => {
       visita: false,
     });
     const next = bookingContinuationFallback(history, 'No', null, '2026-12-17');
-    expect(next).toContain('recurrente o es su primera vez');
+    expect(next).toContain(
+      '¿Confirmo su cita del viernes 18 de diciembre a las 7:20 p.m. y el aviso de privacidad?',
+    );
+    expect(next).not.toMatch(/recurrente|primera vez/i);
     expect(next).not.toMatch(
       /nombre completo|teléfono|correo electrónico|RED MEDICA o particular/i,
     );
   });
 
-  it('admin determinista confirma particular y la continuación pide visita', () => {
+  it('admin determinista confirma particular y la continuación sigue confirmación final', () => {
     expect(deterministicAdminReply('No', history, true)).toBe(
       'Perfecto 🙏 Lo registro como particular.',
     );
+    const next = bookingContinuationFallback(history, 'No', null, '2026-12-17');
+    expect(next).toContain('¿Confirmo su cita');
+    expect(next).not.toMatch(/recurrente|primera vez/i);
   });
 
-  it('runAssistant contesta sin DeepSeek: particular + primera/recurrente', async () => {
+  it('runAssistant contesta sin DeepSeek: particular + confirmación final', async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     const result = await runAssistant(
@@ -140,7 +147,10 @@ describe('«No» a RED MEDICA/particular = particular', () => {
     );
     expect(fetchMock).not.toHaveBeenCalled();
     expect(result.reply).toContain('Lo registro como particular');
-    expect(result.reply).toContain('recurrente o es su primera vez');
+    expect(result.reply).toContain(
+      '¿Confirmo su cita del viernes 18 de diciembre a las 7:20 p.m. y el aviso de privacidad?',
+    );
+    expect(result.reply).not.toMatch(/recurrente|primera vez/i);
     expect(result.reply).not.toMatch(
       /nombre completo|teléfono|correo electrónico|RED MEDICA o particular/i,
     );

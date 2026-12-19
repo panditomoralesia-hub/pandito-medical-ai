@@ -23,12 +23,14 @@
  *         cae en el cierre 2026-12-24..2027-01-03, si no closure:null;
  *         los lugares no cambian: en vacaciones ya salían 0)
  *   POST /appointments
- *        (coverage?: 'red_medica'|'particular' y visitType?:
- *         'primera_vez'|'recurrente' opcionales: se validan contra el
- *         enum —inválido = 400— y se guardan en la cita, columnas
- *         coverage/visit_type de la migración 0011; entran en la
- *         huella de idempotencia y salen en appointment.coverage /
- *         appointment.visitType de la respuesta, null si no vienen)
+ *        (coverage?: 'red_medica'|'particular' opcional: se valida
+ *         contra el enum —inválido = 400— y se guarda en la cita,
+ *         columna coverage de la migración 0011; entra en la huella
+ *         de idempotencia y sale en appointment.coverage de la
+ *         respuesta, null si no viene. El tipo de visita
+ *         (recurrente/primera vez) ya no se pide ni se acepta por
+ *         esta vía desde 2026-12-19: la columna visit_type de 0011
+ *         queda en la base, siempre NULL en citas web.)
  *        (Idempotency-Key opcional, header o body idempotencyKey,
  *         16-128 caracteres seguros: reintento idéntico devuelve la
  *         cita original 200 {idempotentReplay:true} sin duplicar y
@@ -1211,19 +1213,15 @@ const createAppointmentSchema = z.object({
     .trim()
     .refine((v) => !Number.isNaN(new Date(v).getTime()), 'Fecha/hora inválida.'),
   patient: bookingPatientSchema,
-  // Cobertura y tipo de visita declarados por la paciente (0011):
-  // opcionales; si vienen, solo los valores del enum —otro valor es
-  // 400 validation_error con el campo en issues— y se guardan en la
-  // cita (appointments.coverage / visit_type). El motor revalida con
-  // códigos invalid_coverage / invalid_visit_type.
+  // Cobertura declarada por la paciente (0011): opcional; si viene,
+  // solo los valores del enum —otro valor es 400 validation_error con
+  // el campo en issues— y se guarda en la cita (appointments.coverage).
+  // El motor revalida con código invalid_coverage. El tipo de visita
+  // ya no forma parte del contrato (2026-12-19): si un cliente viejo
+  // lo manda, zod lo descarta y la cita nace con visit_type NULL.
   coverage: z
     .enum(['red_medica', 'particular'], {
       error: 'Cobertura no válida: indica red_medica o particular.',
-    })
-    .optional(),
-  visitType: z
-    .enum(['primera_vez', 'recurrente'], {
-      error: 'Tipo de visita no válido: indica primera_vez o recurrente.',
     })
     .optional(),
   notifyChannel: notifyChannelSchema.default('email'),
@@ -1282,7 +1280,6 @@ publicRouter.post('/appointments', async (c) => {
         consent: true,
         notes: input.notes,
         coverage: input.coverage,
-        visitType: input.visitType,
         idempotencyKey: headerKey ?? input.idempotencyKey,
       },
       await bookingOptions(c, (job) =>

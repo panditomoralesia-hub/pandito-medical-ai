@@ -89,8 +89,8 @@ describe('intake durable: reducer monotónico exhaustivo', () => {
     }
   });
 
-  it('32 subconjuntos: siguiente faltante es el primero en orden fijo', () => {
-    const order = ['fullName', 'phone', 'email', 'coverage', 'visitType'];
+  it('32 subconjuntos: siguiente faltante es el primero en orden fijo (la visita ya no es obligatoria, 2026-12-19)', () => {
+    const order = ['fullName', 'phone', 'email', 'coverage'];
     for (let mask = 0; mask < 32; mask += 1) {
       const events = FIELD_EVENTS.filter((_, i) => mask & (1 << i));
       const state = applyAll([{ ...SLOT }, ...events]);

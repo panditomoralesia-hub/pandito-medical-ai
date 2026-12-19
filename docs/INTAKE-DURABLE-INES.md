@@ -6,8 +6,12 @@ agendado vive en D1 (`booking_intakes`, migración
 `0006_booking_intakes.sql`), por tenant + conversación:
 
 - Campos: horario, nombre, teléfono, correo, cobertura
-  (RED MEDICA/particular), visita (recurrente/primera vez),
-  privacidad confirmada, pregunta pendiente, fase y fuentes.
+  (RED MEDICA/particular), privacidad confirmada, pregunta
+  pendiente, fase y fuentes. La visita (recurrente/primera vez)
+  dejó de pedirse y exigirse en todas las vías el 2026-12-19
+  (decisión de Pandito): si la paciente la dice sola se guarda
+  como dato voluntario, pero ya no forma parte del intake
+  obligatorio ni bloquea la confirmación.
 - Reducer único monotónico (`worker/integrations/booking-intake.ts`):
   un dato poblado nunca se pierde ni se re-pregunta; solo una
   corrección explícita lo sobrescribe. Cambiar horario invalida la

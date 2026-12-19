@@ -94,6 +94,20 @@ const FIELDS: IntakeField[] = [
   'visitType',
 ];
 
+/**
+ * Campos OBLIGATORIOS del intake (decisión de Pandito 2026-12-19):
+ * la visita (recurrente/primera vez) YA NO se pregunta ni se exige en
+ * ninguna vía. Si la paciente la dice sola se guarda como dato
+ * voluntario (sigue en FIELDS), pero nunca bloquea el avance ni la
+ * confirmación.
+ */
+const REQUIRED_FIELDS: IntakeField[] = [
+  'fullName',
+  'phone',
+  'email',
+  'coverage',
+];
+
 function clean(value: string | null | undefined): string | null {
   const v = value?.trim();
   return v ? v : null;
@@ -108,22 +122,29 @@ function clean(value: string | null | undefined): string | null {
 export function sanitizeBookingIntakeState(
   state: BookingIntakeState,
 ): BookingIntakeState {
-  const fullName = validatePatientFullName(state.fullName);
-  if (fullName === state.fullName) return state;
-  const sources = { ...state.sources };
+  // Intakes viejos pudieron quedar esperando la visita: ese paso ya no
+  // existe (2026-12-19), la pregunta pendiente se descarta y el flujo
+  // avanza al siguiente dato obligatorio o a la confirmación.
+  const base: BookingIntakeState =
+    state.pendingQuestion === 'visitType'
+      ? { ...state, pendingQuestion: null }
+      : state;
+  const fullName = validatePatientFullName(base.fullName);
+  if (fullName === base.fullName) return base;
+  const sources = { ...base.sources };
   if (!fullName) delete sources.fullName;
   return {
-    ...state,
+    ...base,
     fullName,
     sources,
     phase:
-      !fullName && state.phase === 'awaiting_confirmation'
+      !fullName && base.phase === 'awaiting_confirmation'
         ? 'collecting'
-        : state.phase,
+        : base.phase,
     pendingQuestion:
-      !fullName && state.slotDate && state.phase !== 'booked' && state.phase !== 'cancelled'
+      !fullName && base.slotDate && base.phase !== 'booked' && base.phase !== 'cancelled'
         ? 'fullName'
-        : state.pendingQuestion,
+        : base.pendingQuestion,
   };
 }
 
@@ -214,7 +235,7 @@ export function applyBookingIntakeEvent(
     delete next.sources.privacy;
   } else if (
     next.slotDate &&
-    FIELDS.every((f) => next[f]) &&
+    REQUIRED_FIELDS.every((f) => next[f]) &&
     !next.privacyConfirmedAt
   ) {
     next.phase = 'awaiting_confirmation';
@@ -231,7 +252,7 @@ export function nextMissingIntakeField(
   state: BookingIntakeState,
 ): IntakeField | 'slot' | 'confirmation' | null {
   if (!state.slotDate || !state.slotTime) return 'slot';
-  for (const field of FIELDS) {
+  for (const field of REQUIRED_FIELDS) {
     if (field === 'fullName' && !validatePatientFullName(state.fullName)) {
       return field;
     }
@@ -254,8 +275,6 @@ export function intakeQuestionFor(
       return '📧 ¿Me deja su correo electrónico? Es obligatorio para enviarle su confirmación y recordatorios.';
     case 'coverage':
       return '🏥 ¿Es paciente de RED MEDICA o particular?';
-    case 'visitType':
-      return '🔁 ¿Es paciente recurrente o es su primera vez?';
     case 'confirmation':
       return slotLabel
         ? `¿Confirmo su cita del ${slotLabel} y el aviso de privacidad? Responda Sí.`

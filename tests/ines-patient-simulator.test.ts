@@ -285,13 +285,16 @@ describe('simulador multi-turno fuera de orden (2026-12-16)', () => {
       next: /RED MEDICA o particular/i,
     },
     {
-      name: 'visita',
+      // La visita ya no se pide ni se exige (2026-12-19): aunque en el
+      // historial quedó la pregunta vieja, la respuesta contesta la info
+      // y sigue con el faltante real (nombre), sin repreguntar visita.
+      name: 'visita voluntaria',
       history: [
         { role: 'assistant' as const, content: `Perfecto, queda el ${slot}. ¿Me deja su nombre completo?` },
         { role: 'user' as const, content: 'Ana Prueba López 4730000000 ana.prueba@example.com particular' },
         { role: 'assistant' as const, content: '¿Es paciente recurrente o es su primera vez?' },
       ],
-      next: /recurrente o es su primera vez/i,
+      next: /nombre completo/i,
     },
   ];
   const intercalated = [
@@ -309,6 +312,8 @@ describe('simulador multi-turno fuera de orden (2026-12-16)', () => {
         expect(fetchMock).not.toHaveBeenCalled();
         expect(r.reply).toMatch(answer);
         expect(r.reply).toMatch(stage.next);
+        // La visita nunca se pregunta ni se repregunta (2026-12-19).
+        expect(r.reply).not.toMatch(/recurrente|primera vez/i);
         expect(r.reply).not.toMatch(RESTART);
       });
     }

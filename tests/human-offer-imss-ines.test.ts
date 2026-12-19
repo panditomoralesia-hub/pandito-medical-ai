@@ -4,8 +4,9 @@
  * página: el 7:20 p.m. del 18 ya no estaba disponible y ofreció el
  * 8:00 p.m.; la paciente aceptó («Si está bien») e Inés volvió al
  * 7:20 y repitió RED MEDICA/particular. IMSS = RED MEDICA, la oferta
- * humana aceptada manda sobre el horario anterior y sigue
- * recurrente/primera vez sin repetir ningún dato.
+ * humana aceptada manda sobre el horario anterior y sigue la
+ * confirmación final sin repetir ningún dato ya dado. La visita
+ * (recurrente/primera vez) ya no se pregunta desde 2026-12-19.
  */
 import { describe, expect, it } from 'vitest';
 import {
@@ -71,7 +72,7 @@ describe('intervención humana + IMSS', () => {
     expect(state.slotTime).toBe('19:20');
   });
 
-  it('aceptada la oferta manda 8:00 y sigue visita sin repetir datos', () => {
+  it('aceptada la oferta manda 8:00 y sigue la confirmación final sin repetir datos', () => {
     const state = bookingFlowState(history, 'Si está bien', null, '2026-12-17');
     expect(state.active).toBe(true);
     expect(state.slotDate).toBe('2026-12-18');
@@ -89,11 +90,13 @@ describe('intervención humana + IMSS', () => {
       null,
       '2026-12-17',
     );
-    // Captura sin repetir horario: la continuación solo pregunta;
-    // el 8:00 se anota una vez en humanAlternativeOfferReply.
-    expect(next).not.toContain('8:00 p.m.');
+    // Sin pregunta de visita (2026-12-19): con horario y datos
+    // completos, la continuación es la confirmación final, que sí
+    // nombra el horario aceptado (8:00 p.m.).
+    expect(next).toContain('¿Confirmo su cita');
+    expect(next).toContain('8:00 p.m.');
     expect(next).not.toContain('Seguimos con el');
-    expect(next).toContain('recurrente o es su primera vez');
+    expect(next).not.toMatch(/recurrente|primera vez/i);
     expect(next).not.toMatch(
       /7:20|nombre completo|teléfono|correo electrónico|RED MEDICA o particular/i,
     );
@@ -107,7 +110,8 @@ describe('intervención humana + IMSS', () => {
       '2026-12-17',
     );
     expect(reply).toContain('8:00 p.m.');
-    expect(reply).toContain('recurrente o es su primera vez');
+    expect(reply).toContain('¿Confirmo su cita');
+    expect(reply).not.toMatch(/recurrente|primera vez/i);
     expect(reply).not.toMatch(/RED MEDICA o particular/i);
   });
 

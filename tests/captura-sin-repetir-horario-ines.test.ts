@@ -53,7 +53,7 @@ describe('captura sin repetir horario (2026-12-17)', () => {
           email: 'paciente@example.com',
         },
         'Particular',
-        'recurrente o es su primera vez',
+        '¿Confirmo su cita del martes 22 de diciembre a las 5:20 p.m. y el aviso de privacidad?',
       ],
     ];
     const acks = new Set<string>();
@@ -65,9 +65,18 @@ describe('captura sin repetir horario (2026-12-17)', () => {
         TODAY,
       );
       expect(reply, userText).toContain(nextQuestion);
-      expect(reply, userText).not.toMatch(
-        /Seguimos con el|martes 22|5:20|p\.m\.\./,
-      );
+      // La visita ya no se pide en ningún paso (decisión 2026-12-19).
+      expect(reply, userText).not.toMatch(/recurrente|primera vez/i);
+      if (nextQuestion.startsWith('¿Confirmo su cita')) {
+        // Confirmación final: el horario sí va, una sola vez, sin la
+        // frase robótica ni el doble punto.
+        expect(reply, userText).not.toMatch(/Seguimos con el|p\.m\.\./);
+        expect(reply?.match(/martes 22/g), userText).toHaveLength(1);
+      } else {
+        expect(reply, userText).not.toMatch(
+          /Seguimos con el|martes 22|5:20|p\.m\.\./,
+        );
+      }
       acks.add((reply ?? '').split(' ').slice(0, 2).join(' '));
     }
     // No el mismo «Gracias 🙏» robótico en todos los pasos.
@@ -131,7 +140,17 @@ describe('captura sin repetir horario (2026-12-17)', () => {
       const simCase = SIMULATOR_CASES.find((c) => c.id === id);
       expect(simCase, id).toBeTruthy();
       const decision = decideConversationTurn(simCase!.input, simCase!.context);
-      expect(decision.reply, id).not.toMatch(/lunes|6:00|Seguimos|p\.m\.\./);
+      // La visita ya no se pide en ningún paso (decisión 2026-12-19).
+      expect(decision.reply, id).not.toMatch(/recurrente|primera vez/i);
+      if (id === 'agenda-06') {
+        // agenda-06 ya es la confirmación final tras la cobertura: el
+        // horario sí va, una sola vez, sin frase robótica ni doble punto.
+        expect(decision.reply, id).toContain('¿Confirmo su cita');
+        expect(decision.reply, id).not.toMatch(/Seguimos|p\.m\.\./);
+        expect(decision.reply?.match(/lunes/g), id).toHaveLength(1);
+      } else {
+        expect(decision.reply, id).not.toMatch(/lunes|6:00|Seguimos|p\.m\.\./);
+      }
     }
     const results = runSimulator();
     expect(results).toHaveLength(100);

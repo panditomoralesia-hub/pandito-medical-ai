@@ -2,9 +2,11 @@
  * Caso 2026-12-17: dio «María rosa López García» (una palabra
  * en minúscula), teléfono, correo y «No» = particular, pero Inés
  * volvió a pedir el nombre completo y luego cerró con «Gracias»
- * sin pedir recurrente/primera vez ni confirmación. El nombre dado
+ * sin pedir la confirmación. El nombre dado
  * tras pedirlo cuenta aunque venga en mayúsculas/minúsculas mixtas,
  * y un gracias en pleno flujo continúa la cita, no la cierra.
+ * Decisión 2026-12-19: la visita (recurrente/primera vez) ya no se
+ * pide; tras la cobertura sigue la confirmación final.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -105,7 +107,7 @@ describe('Nombre mixto: nombre mixto + gracias en pleno flujo', () => {
     expect(extractFullNameFromText('Alguna recomendación', true)).toBeNull();
   });
 
-  it('tras «No» sigue recurrente sin repetir nombre/teléfono/correo', () => {
+  it('tras «No» sigue confirmación final sin repetir nombre/teléfono/correo', () => {
     const state = bookingFlowState(history, 'No', null, '2026-12-17');
     expect(state.has).toEqual({
       nombre: true,
@@ -115,19 +117,25 @@ describe('Nombre mixto: nombre mixto + gracias en pleno flujo', () => {
       visita: false,
     });
     const next = bookingContinuationFallback(history, 'No', null, '2026-12-17');
-    expect(next).toContain('recurrente o es su primera vez');
+    expect(next).toContain(
+      '¿Confirmo su cita del miércoles 23 de diciembre a las 4:40 p.m. y el aviso de privacidad?',
+    );
+    expect(next).not.toMatch(/recurrente|primera vez/i);
     expect(next).not.toMatch(/nombre completo|teléfono|correo/i);
   });
 
-  it('runAssistant: «No» = particular + recurrente, sin repetir datos', async () => {
+  it('runAssistant: «No» = particular + confirmación final, sin repetir datos', async () => {
     const text = await reply('No');
     expect(text).toContain('Lo registro como particular');
-    expect(text).toContain('recurrente o es su primera vez');
+    expect(text).toContain(
+      '¿Confirmo su cita del miércoles 23 de diciembre a las 4:40 p.m. y el aviso de privacidad?',
+    );
+    expect(text).not.toMatch(/recurrente|primera vez/i);
     expect(text).not.toMatch(/nombre completo|teléfono|correo electrónico/i);
   });
 
   it.each(['Gracias', 'Igualmente gracias', 'Buen día'])(
-    '«%s» en pleno flujo no cierra: sigue recurrente',
+    '«%s» en pleno flujo no cierra: sigue confirmación final',
     async (text) => {
       const hist = [
         ...history,
@@ -135,11 +143,14 @@ describe('Nombre mixto: nombre mixto + gracias en pleno flujo', () => {
         {
           role: 'assistant' as const,
           content:
-            'Perfecto 🙏 Lo registro como particular.\nGracias 🙏 Seguimos con el miércoles 23 de diciembre a las 4:40 p.m. 🔁 ¿Es paciente recurrente o es su primera vez?',
+            'Perfecto 🙏 Lo registro como particular.\n¿Confirmo su cita del miércoles 23 de diciembre a las 4:40 p.m. y el aviso de privacidad? Responda Sí.',
         },
       ];
       const out = await reply(text, hist);
-      expect(out).toContain('recurrente o es su primera vez');
+      expect(out).toContain(
+        '¿Confirmo su cita del miércoles 23 de diciembre a las 4:40 p.m. y el aviso de privacidad?',
+      );
+      expect(out).not.toMatch(/recurrente|primera vez/i);
       expect(out).not.toMatch(/excelente día|quedamos al pendiente/i);
       expect(out).not.toMatch(/nombre completo|teléfono|correo/i);
     },

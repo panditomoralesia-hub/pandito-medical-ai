@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { CalendarDays, Check, ChevronLeft, ChevronRight, Clock, Copy, Mail, MapPin, MessageCircle, PartyPopper, ShieldCheck, Star, Stethoscope, Building2, UserRound } from 'lucide-react';
-import { publicApi, ApiError, errMsg, fmtMoney, fmtDateTime, fmtTime, STATUS_LABEL, type Slot, type NotifyChannel, type CreateAppointmentResult, type AvailabilityClosure, type CoverageType, type VisitType } from '../lib/api';
+import { publicApi, ApiError, errMsg, fmtMoney, fmtDateTime, fmtTime, STATUS_LABEL, type Slot, type NotifyChannel, type CreateAppointmentResult, type AvailabilityClosure, type CoverageType } from '../lib/api';
 import { Button, Input, Label, FieldError, Alert, Badge, Spinner, EmptyState, cx } from '../components/ui';
 import { fmtHour, phoneHref, whatsappHref, type NormSite } from './data';
 import TurnstileWidget from './Turnstile';
@@ -120,10 +120,10 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
   const [slotsError, setSlotsError] = useState('');
   const [fullName, setFullName] = useState(''); const [phone, setPhone] = useState(''); const [email, setEmail] = useState('');
   const [channel, setChannel] = useState<NotifyChannel>('email'); // (6) default correo: Messenger exige vinculación previa
-  // Atención (RED MÉDICA/particular) y tipo de visita (primera
-  // vez/recurrente): obligatorios solo en reserva, no en lista de espera.
+  // Atención (RED MÉDICA/particular): obligatoria solo en reserva, no
+  // en lista de espera. El tipo de visita (primera vez/recurrente) ya
+  // no se pide en ninguna vía (decisión de Pandito 2026-12-19).
   const [coverage, setCoverage] = useState<CoverageType | ''>('');
-  const [visitType, setVisitType] = useState<VisitType | ''>('');
   // Cierre (vacaciones) que reporte /availability para la fecha elegida.
   const [closure, setClosure] = useState<AvailabilityClosure | null>(null);
   const [consent, setConsent] = useState(false);
@@ -203,7 +203,6 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
   // fallback local de vacaciones para el tenant ginecologia.
   const dayClosure = closure ?? localVacationFallback(site.tenantSlug, date);
   const coverageLabel = coverage === 'red_medica' ? 'RED MÉDICA' : coverage === 'particular' ? 'Particular' : undefined;
-  const visitTypeLabel = visitType === 'primera_vez' ? 'Primera vez' : visitType === 'recurrente' ? 'Recurrente' : undefined;
   const service = site.services.find(s => s.id === serviceId);
   const clinic = site.clinics.find(c => c.id === clinicId);
   const doctor = site.doctors.find(d => d.id === doctorId);
@@ -260,18 +259,17 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
         ? 'Escribe un correo válido para poder avisarte por correo.'
         : 'Escribe un correo válido: es obligatorio para registrar tu cita, aunque elijas avisos por Messenger.';
     } else if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim())) e.email = 'Ese correo no se ve válido; corrígelo o déjalo vacío.';
-    // Solo reserva: atención y tipo de visita son obligatorios. En lista
-    // de espera no se piden ni se validan.
+    // Solo reserva: la atención es obligatoria. En lista de espera no
+    // se pide ni se valida.
     if (!waitlistMode) {
       if (!coverage) e.coverage = 'Elige cómo es tu atención: RED MÉDICA o Particular.';
-      if (!visitType) e.visitType = 'Elige si es tu primera vez o si ya has venido antes (recurrente).';
     }
     if (!consent) e.consent = 'Necesitamos tu consentimiento para gestionar tu cita.';
     setErrors(e);
     if (focusFirst && Object.keys(e).length) {
-      const ids: Record<string, string> = { fullName: 'bk-name', phone: 'bk-phone', correo: 'bk-email', coverage: 'bk-coverage', visitType: 'bk-visit-type', consent: 'bk-consent' };
+      const ids: Record<string, string> = { fullName: 'bk-name', phone: 'bk-phone', correo: 'bk-email', coverage: 'bk-coverage', consent: 'bk-consent' };
       ids.email = ids.correo;
-      const first = ['fullName', 'phone', 'email', 'coverage', 'visitType', 'consent'].find(k => e[k]);
+      const first = ['fullName', 'phone', 'email', 'coverage', 'consent'].find(k => e[k]);
       // rAF: si venimos del paso 4, el campo aún no está montado.
       if (first) requestAnimationFrame(() => document.getElementById(ids[first])?.focus());
     }
@@ -288,11 +286,10 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
       tenantSlug: site.tenantSlug, serviceId, clinicId, doctorId, startAt: slot.startAt,
       patient: { fullName: fullName.trim(), phone: phone.trim(), email: email.trim() },
       notifyChannel: channel, consent: true as const,
-      // Atención y tipo de visita van en la raíz del input y dentro de
-      // la huella de idempotencia (el fingerprint se calcula de este
-      // mismo payload, abajo). validateData ya los exigió en reserva.
+      // La atención va en la raíz del input y dentro de la huella de
+      // idempotencia (el fingerprint se calcula de este mismo payload,
+      // abajo). validateData ya la exigió en reserva.
       ...(coverage ? { coverage } : {}),
-      ...(visitType ? { visitType } : {}),
     };
     // Huella de la reserva: si cambió algo sustancial desde el intento
     // anterior, clave nueva; si es el mismo payload (reintento tras red
@@ -675,17 +672,6 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
           </div>
           <div id="bk-coverage-error"><FieldError>{errors.coverage}</FieldError></div>
         </fieldset>
-        <fieldset id="bk-visit-type" tabIndex={-1} className="focus:outline-none" aria-describedby={errors.visitType ? 'bk-visit-type-error' : undefined}>
-          <legend className="mb-2 text-sm font-medium text-ink/80">¿Es tu primera vez con la doctora? *</legend>
-          <div className="grid gap-2 sm:grid-cols-2">
-            {([['primera_vez', 'Primera vez'], ['recurrente', 'Ya he venido antes (recurrente)']] as [VisitType, string][]).map(([v, label]) =>
-              <button key={v} type="button" onClick={() => setVisitType(v)} aria-pressed={visitType === v}
-                className={cx('flex min-h-16 min-w-0 cursor-pointer items-center justify-center rounded-2xl border-2 px-3 py-3.5 text-center text-sm font-semibold leading-tight [overflow-wrap:anywhere] motion-safe:transition',
-                  visitType === v ? 'border-[var(--site-primary-strong,#a55e6a)] bg-[var(--site-soft,#f6e8ea)] text-[var(--site-primary-strong,#8a4b58)]' : 'border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white text-ink/65 hover:border-[var(--site-primary-strong,#a55e6a)]')}>
-                <span className="min-w-0">{label}</span></button>)}
-          </div>
-          <div id="bk-visit-type-error"><FieldError>{errors.visitType}</FieldError></div>
-        </fieldset>
       </>}
       <label className="flex cursor-pointer items-start gap-3 rounded-2xl bg-[var(--site-soft,#f6e8ea)] p-4 text-sm leading-relaxed text-ink/75">
         <input id="bk-consent" type="checkbox" checked={consent} aria-required="true" onChange={e => setConsent(e.target.checked)}
@@ -721,7 +707,7 @@ export default function BookingFlow({ site, initialServiceId, initialStep = 0, o
       <dl className="mt-4 space-y-3 rounded-3xl border border-[color-mix(in_srgb,var(--site-primary-strong,#a55e6a)_50%,#a67c72)] bg-white p-5 sm:p-6">
         {([['Servicio', service?.name], ['Consultorio', clinic?.name], ['Doctora', doctor?.name],
            ['Fecha y hora', slot ? fmtDateTime(slot.startAt) : ''], ['Paciente', fullName],
-           ['Atención', coverageLabel], ['Visita', visitTypeLabel],
+           ['Atención', coverageLabel],
            [demoAvailability ? 'Preferencia de avisos (demo: aún no se envían)' : 'Preferencia de avisos', channelLabel],
            ...(site.address ? [['Dirección', site.address]] : []),
            ...(service?.showPrice && fmtMoney(service.priceCents) ? [['Precio', `${fmtMoney(service.priceCents)} MXN · precio permanente`]] : [])] as [string, string | undefined][])

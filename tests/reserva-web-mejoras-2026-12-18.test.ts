@@ -11,14 +11,16 @@
  *    Y un campo `closure` con reason 'vacation' y returnDate
  *    '2027-01-04'; en fecha normal (2026-12-21) closure es
  *    null/ausente.
- * 2. Creación pública de cita con coverage='red_medica' y
- *    visitType='primera_vez' persiste ambos datos en la cita
- *    (visibles en los binds del INSERT batch a D1); con coverage
- *    inválido responde 400.
+ * 2. Creación pública de cita con coverage='red_medica' persiste la
+ *    cobertura en la cita (visible en los binds del INSERT batch a
+ *    D1); con coverage inválido responde 400. El tipo de visita
+ *    (recurrente/primera vez) ya no se pide ni se acepta por la web
+ *    desde 2026-12-19 (decisión de Pandito): un payload que lo traiga
+ *    se ignora y la cita nace con visit_type NULL.
  * 3. Fuente de src/public/BookingFlow.tsx: textos de los 4 requisitos
  *    del estudio (menstruando, lavado vaginal, 48 horas, óvulos),
- *    etiquetas «RED MÉDICA» y «Primera vez»/«recurrente», y referencia
- *    a `closure` para el aviso de vacaciones.
+ *    etiqueta «RED MÉDICA» SIN selector de primera vez/recurrente, y
+ *    referencia a `closure` para el aviso de vacaciones.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -231,7 +233,7 @@ describe('reserva web: disponibilidad en vacaciones expone closure', () => {
 /* 2. Creación pública: coverage y visitType persisten                 */
 /* ------------------------------------------------------------------ */
 
-describe('reserva web: crear cita persiste coverage y visitType', () => {
+describe('reserva web: crear cita persiste coverage; la visita ya no se pide (2026-12-19)', () => {
   // Lunes 2026-12-21 16:40 hora CDMX = 22:40 UTC.
   const START_AT = '2026-12-21T22:40:00.000Z';
   const baseBody = {
@@ -249,36 +251,46 @@ describe('reserva web: crear cita persiste coverage y visitType', () => {
     consent: true,
   };
 
-  it("coverage='red_medica' y visitType='primera_vez' quedan en la cita (binds a D1 o respuesta)", async () => {
+  it("coverage='red_medica' queda en la cita y visitType ya no se pide: se ignora si viene", async () => {
     const db = new FakeDb();
     wireGinecologia(db, '2026-12-21');
     const { status, body, text } = await publicPost(db, '/appointments', {
       ...baseBody,
       coverage: 'red_medica',
+      // Cliente viejo que aún manda el dato eliminado: no debe
+      // validarse ni persistirse (la columna queda NULL).
       visitType: 'primera_vez',
     });
     expect(status).toBe(201);
     expect(body.appointment.startAt).toBe(START_AT);
 
-    // Persistencia: ambos valores viajan en los binds del batch que
-    // escribe la cita en D1 (INSERT/UPDATE de appointments), o la
-    // respuesta de creación los devuelve en la cita creada.
+    // Persistencia: la cobertura viaja en los binds del batch que
+    // escribe la cita en D1, o la respuesta la devuelve.
     const persisted = db.batchBinds().map(String);
-    const inDb = persisted.includes('red_medica') && persisted.includes('primera_vez');
-    const inResponse = text.includes('red_medica') && text.includes('primera_vez');
+    const inDb = persisted.includes('red_medica');
+    const inResponse = text.includes('red_medica');
     expect(
       inDb || inResponse,
-      `coverage/visitType no persistieron: binds=${JSON.stringify(persisted)} respuesta=${text}`,
+      `coverage no persistió: binds=${JSON.stringify(persisted)} respuesta=${text}`,
     ).toBe(true);
-    // Si van a D1, deben ir en un statement que escribe la cita.
+    // El tipo de visita NO viaja a la cita ni a la respuesta.
+    expect(persisted).not.toContain('primera_vez');
+    expect(text).not.toContain('primera_vez');
     if (inDb) {
       const appointmentWrites = db.batches
         .flat()
         .filter((st) => /INTO appointments|UPDATE appointments/i.test(st.sql));
       const writeBinds = appointmentWrites.flatMap((st) => st.binds.map(String));
       expect(writeBinds).toContain('red_medica');
-      expect(writeBinds).toContain('primera_vez');
+      expect(writeBinds).not.toContain('primera_vez');
     }
+  });
+
+  it('sin coverage también agenda: la visita no se exige en la web', async () => {
+    const db = new FakeDb();
+    wireGinecologia(db, '2026-12-21');
+    const { status } = await publicPost(db, '/appointments', { ...baseBody });
+    expect(status).toBe(201);
   });
 
   it('coverage inválido responde 400 y no escribe ninguna cita', async () => {
@@ -287,7 +299,6 @@ describe('reserva web: crear cita persiste coverage y visitType', () => {
     const { status, body } = await publicPost(db, '/appointments', {
       ...baseBody,
       coverage: 'seguro_inventado',
-      visitType: 'primera_vez',
     });
     expect(status).toBe(400);
     expect(body.error).toBeTruthy();
@@ -302,7 +313,7 @@ describe('reserva web: crear cita persiste coverage y visitType', () => {
 /* 3. Front: requisitos del estudio, etiquetas y aviso de vacaciones   */
 /* ------------------------------------------------------------------ */
 
-describe('reserva web: BookingFlow.tsx trae requisitos, coverage/visita y closure', () => {
+describe('reserva web: BookingFlow.tsx trae requisitos, coverage y closure (sin visita)', () => {
   const source = readFileSync(
     join(process.cwd(), 'src/public/BookingFlow.tsx'),
     'utf8',
@@ -315,10 +326,11 @@ describe('reserva web: BookingFlow.tsx trae requisitos, coverage/visita y closur
     expect(source).toContain('óvulos');
   });
 
-  it('ofrece las etiquetas RED MÉDICA y Primera vez/recurrente', () => {
+  it('ofrece la etiqueta RED MÉDICA y ya NO trae selector de primera vez/recurrente', () => {
     expect(source).toContain('RED MÉDICA');
-    expect(source).toContain('Primera vez');
-    expect(source).toMatch(/recurrente/i);
+    expect(source).not.toContain('bk-visit-type');
+    expect(source).not.toContain('¿Es tu primera vez con la doctora?');
+    expect(source).not.toMatch(/visitType/);
   });
 
   it('referencia closure para el aviso de vacaciones', () => {

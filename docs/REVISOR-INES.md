@@ -13,7 +13,9 @@ de Zapier/Messenger: DeepSeek, fallback y rutas deterministas.
   en una sola respuesta.
 - Correo obligatorio: «correo si tiene» se reemplaza y sin correo
   válido no se afirma cita reservada/confirmada.
-- RED MÉDICA/recurrente: si ya contestó, se avanza al siguiente dato.
+- RED MÉDICA: si ya contestó, se avanza al siguiente dato. La visita
+  (recurrente/primera vez) ya no se pregunta (2026-12-19): una
+  respuesta que la pida es inválida.
 - Requisitos/reglando: sin menstruar + 4 requisitos exactos.
 - Sábado/domingo: lun–vie 4:40–8:00 p.m., sin reiniciar con
   saludo/precio/link/911.

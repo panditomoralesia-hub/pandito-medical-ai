@@ -28,7 +28,7 @@ export type ConversationAction =
 
 export type Coverage = 'red_medica' | 'particular';
 export type VisitType = 'primera_vez' | 'recurrente';
-export type MissingFact = 'slot' | 'name' | 'phone' | 'email' | 'coverage' | 'visitType';
+export type MissingFact = 'slot' | 'name' | 'phone' | 'email' | 'coverage';
 
 export interface ConversationFacts {
   name?: string;
@@ -152,7 +152,9 @@ export function missingConversationFacts(facts: ConversationFacts): MissingFact[
   if (!facts.phone) missing.push('phone');
   if (!facts.email) missing.push('email');
   if (!facts.coverage) missing.push('coverage');
-  if (!facts.visitType) missing.push('visitType');
+  // La visita (recurrente/primera vez) ya no se pregunta ni se exige
+  // en ninguna vía (decisión de Pandito 2026-12-19): si la paciente la
+  // dice sola se registra, pero nunca es dato faltante.
   return missing;
 }
 
@@ -169,7 +171,6 @@ function questionFor(missing: MissingFact, _facts: ConversationFacts): { action:
     case 'phone': return { action: 'ask_phone', reply: 'Gracias 🙏 ¿Cuál es su número de WhatsApp o celular?' };
     case 'email': return { action: 'ask_email', reply: 'Listo 😊 ¿Cuál es su correo electrónico propio y válido? Lo necesitamos para confirmar su cita.' };
     case 'coverage': return { action: 'ask_coverage', reply: 'Muy bien 😊 ¿Viene por RED MEDICA (gobierno o seguro) o como particular?' };
-    case 'visitType': return { action: 'ask_visit_type', reply: 'Perfecto 🙏 ¿Es paciente recurrente o es su primera vez?' };
   }
 }
 
@@ -426,7 +427,7 @@ export const SIMULATOR_CASES: SimulatorCase[] = [
   c('agenda-03','Agenda y datos','Nombre sin repetir horario','Me llamo Paciente Sintética','data','ask_phone',active({ slotLabel: 'lunes 6:00 p.m.' }),['Gracias 🙏','número de WhatsApp'],['lunes','6:00','Seguimos','p.m..']),
   c('agenda-04','Agenda y datos','Teléfono sin repetir horario','Mi celular es 4620000000','data','ask_email',active({ slotLabel: 'lunes 6:00 p.m.', name: 'Paciente Sintética' }),['Listo 😊','correo'],['lunes','6:00','Seguimos','p.m..']),
   c('agenda-05','Agenda y datos','Correo sin repetir horario','Mi correo es paciente@example.com','data','ask_coverage',active({ slotLabel: 'lunes 6:00 p.m.', name: 'Paciente Sintética', phone: '4620000000' }),['Muy bien 😊','RED MEDICA'],['lunes','6:00','Seguimos','p.m..']),
-  c('agenda-06','Agenda y datos','Particular sin repetir horario','Soy particular','data','ask_visit_type',active({ ...completeFacts, coverage: undefined, visitType: undefined }),['Perfecto 🙏','primera vez'],['lunes','6:00','Seguimos','p.m..']),
+  c('agenda-06','Agenda y datos','Particular pasa a confirmación','Soy particular','booking','ask_final_confirmation',active({ ...completeFacts, coverage: undefined, visitType: undefined }),['¿Confirmo su cita'],['primera vez','recurrente','Seguimos','p.m..']),
   c('agenda-07','Agenda y datos','Primera vez','Es mi primera vez','booking','ask_final_confirmation',active({ ...completeFacts, visitType: undefined })),
   c('agenda-08','Agenda y datos','Recurrente','Ya soy paciente recurrente','booking','ask_final_confirmation',active({ ...completeFacts, visitType: undefined })),
   c('agenda-09','Agenda y datos','Sin correo','No tengo correo','data','ask_email',active({ slotLabel: 'lunes 6:00 p.m.', name: 'Paciente Sintética', phone: '4620000000' }),['Sin un correo']),
@@ -438,7 +439,7 @@ export const SIMULATOR_CASES: SimulatorCase[] = [
   c('orden-04','Fuera de orden','Pregunta precio en flujo','¿Cuánto cuesta?','info','answer_info',active({ slotLabel: 'lunes 6:00 p.m.' }),['$1,200','nombre completo'],['Soy Inés']),
   c('orden-05','Fuera de orden','Gracias en flujo','Gracias','booking','ask_name',active({ slotLabel: 'lunes 6:00 p.m.' })),
   c('orden-06','Fuera de orden','Saludo en flujo','Hola','booking','ask_name',active({ slotLabel: 'lunes 6:00 p.m.' }),undefined,['Soy Inés']),
-  c('orden-07','Fuera de orden','Dato y pregunta','Soy particular, ¿dónde están?','info','answer_info',active({ slotLabel: 'lunes 6:00 p.m.', name: 'Paciente Sintética', phone: '4620000000', email: 'paciente@example.com' }),['Plaza de la Paz','primera vez']),
+  c('orden-07','Fuera de orden','Dato y pregunta','Soy particular, ¿dónde están?','info','answer_info',active({ slotLabel: 'lunes 6:00 p.m.', name: 'Paciente Sintética', phone: '4620000000', email: 'paciente@example.com' }),['Plaza de la Paz']),
   c('orden-08','Fuera de orden','Horario y correo','Lunes 6:00 p.m., paciente@example.com','data','ask_name'),
   c('orden-09','Fuera de orden','Nombre largo','Me llamo María Fernanda de la Cruz Sintética','data','ask_phone',active({ slotLabel: 'lunes 6:00 p.m.' })),
   c('orden-10','Fuera de orden','No repetir teléfono','Ya le di mi teléfono','booking','ask_email',active({ slotLabel: 'lunes 6:00 p.m.', name: 'Paciente Sintética', phone: '4620000000' }),undefined,['número de WhatsApp']),
@@ -454,13 +455,13 @@ export const SIMULATOR_CASES: SimulatorCase[] = [
   c('priv-09','Privacidad','Acepto aviso','Acepto el aviso de privacidad','booking','book_appointment',active({ ...completeFacts, privacyConfirmedForSlot: completeFacts.slotLabel })),
   c('priv-10','Privacidad','No final','No','booking','ask_final_confirmation',active({ ...completeFacts, privacyConfirmedForSlot: completeFacts.slotLabel }),undefined,['queda confirmada']),
 
-  c('cob-01','Cobertura','IMSS','Tengo IMSS','data','ask_visit_type',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
-  c('cob-02','Cobertura','ISSSTE','Tengo ISSSTE','data','ask_visit_type',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
-  c('cob-03','Cobertura','Gobierno','Soy de gobierno','data','ask_visit_type',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
-  c('cob-04','Cobertura','Seguro','Tengo seguro','data','ask_visit_type',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
-  c('cob-05','Cobertura','Sin seguro','Sin seguro','data','ask_visit_type',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
-  c('cob-06','Cobertura','Tampoco seguro','Tampoco tengo seguro','data','ask_visit_type',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
-  c('cob-07','Cobertura','Ni seguro ni gobierno','Ni seguro ni gobierno','data','ask_visit_type',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
+  c('cob-01','Cobertura','IMSS','Tengo IMSS','booking','ask_final_confirmation',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
+  c('cob-02','Cobertura','ISSSTE','Tengo ISSSTE','booking','ask_final_confirmation',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
+  c('cob-03','Cobertura','Gobierno','Soy de gobierno','booking','ask_final_confirmation',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
+  c('cob-04','Cobertura','Seguro','Tengo seguro','booking','ask_final_confirmation',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
+  c('cob-05','Cobertura','Sin seguro','Sin seguro','booking','ask_final_confirmation',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
+  c('cob-06','Cobertura','Tampoco seguro','Tampoco tengo seguro','booking','ask_final_confirmation',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
+  c('cob-07','Cobertura','Ni seguro ni gobierno','Ni seguro ni gobierno','booking','ask_final_confirmation',active({ ...completeFacts, coverage: undefined, visitType: undefined })),
   c('cob-08','Cobertura','Contradicción','Tengo seguro pero pago por mi cuenta','data','clarify_coverage',active(completeFacts)),
   c('cob-09','Cobertura','Particular con seguro','Particular pero tengo seguro','data','clarify_coverage',active(completeFacts)),
   c('cob-10','Cobertura','No IMSS no basta','No tengo IMSS','data','ask_coverage',active({ ...completeFacts, coverage: undefined })),

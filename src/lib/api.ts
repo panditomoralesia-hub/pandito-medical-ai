@@ -458,15 +458,17 @@ export interface Availability {
 export interface PatientInput { fullName: string; phone?: string; email?: string }
 /** Cómo es la atención de la paciente: red médica (gobierno o seguro) o particular. */
 export type CoverageType = 'red_medica' | 'particular';
-/** Primera vez con la doctora o paciente recurrente. */
+/** Primera vez con la doctora o paciente recurrente. Ya no se pide
+ *  en ninguna vía (2026-12-19); el tipo queda solo para leer citas
+ *  viejas que lo traigan guardado. */
 export type VisitType = 'primera_vez' | 'recurrente';
 export interface CreateAppointmentInput {
   tenantSlug: string; serviceId: string; clinicId: string; doctorId: string; startAt: string;
   patient: PatientInput; notifyChannel?: NotifyChannel; consent: true; notes?: string; turnstileToken?: string;
-  // Atención y tipo de visita (solo reserva web, no lista de espera):
-  // el formulario los exige antes de confirmar; el tipo los deja
-  // opcionales por compatibilidad con otros clientes del API.
-  coverage?: CoverageType; visitType?: VisitType;
+  // Atención (solo reserva web, no lista de espera): el formulario la
+  // exige antes de confirmar; el tipo la deja opcional por
+  // compatibilidad con otros clientes del API.
+  coverage?: CoverageType;
   // Idempotencia de creación (16–128 caracteres seguros): el front genera
   // un UUID por reserva y lo reutiliza solo en reintentos idénticos. El
   // servidor responde 200 { idempotentReplay: true } sin manageUrl/token
