@@ -113,6 +113,7 @@ import { brandRouter } from './routes/brand';
 import { isLegalPath } from './routes/legal';
 import { processNotificationJobs } from './integrations/cron';
 import { processZernioWebhookEnsure } from './integrations/zernio-webhook-ops';
+import { processHumanReplyOps } from './integrations/human-reply-ops';
 import type { Env } from './lib/types';
 import { ApiError } from './lib/errors';
 import { logError as logRedactedError } from './lib/logger';
@@ -848,6 +849,9 @@ export default {
             await processNotificationJobs(env);
             await processZernioWebhookEnsure(env).catch((err: unknown) => {
               logError('[cron] error en ops Zernio webhook:', err);
+            });
+            await processHumanReplyOps(env).catch((err: unknown) => {
+              logError('[cron] error en ops respuesta humana:', err);
             });
           } catch (err: unknown) {
             logError('[cron] error no controlado:', err);
