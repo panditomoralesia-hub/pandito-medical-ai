@@ -888,197 +888,31 @@ async function reserveDeepSeekDailyCall(
 const normalizeForGuardrail = normalizeAssistantGuardrailText;
 
 /* ------------------------------------------------------------------ */
-/* Fecha/día de semana deterministas (nunca los calcula el modelo)     */
+/* Fechas/días de semana deterministas: viven en ./deepseek-dates     */
+/* (extracción mecánica 2026-12-19, sin cambio de comportamiento).    */
+/* Se importan pa uso interno y se re-exportan pa compatibilidad.     */
 /* ------------------------------------------------------------------ */
+import {
+  WEEKDAY_NAMES_ES,
+  MONTH_NAMES_ES,
+  WEEKDAY_INDEX_ES,
+  isRealCalendarDate,
+  isoDate,
+  weekdayNameEsForDate,
+  dateLabelEs,
+  resolveDayMonthNearToday,
+  addDaysToIso,
+  replyHasWrongWeekdayDate,
+} from './deepseek-dates';
 
-/**
- * Incidente 2026-12-16: Inés dijo «martes 16» siendo miércoles. La
- * causa: el prompt solo daba la fecha ISO y el modelo infería el día
- * de semana (y se equivocaba). Regla desde aquí: el servidor calcula
- * SIEMPRE el día de semana desde la fecha local del tenant
- * (America/Mexico_City en producción) y se lo entrega ya resuelto al
- * modelo; además el validador bloquea cualquier respuesta que afirme
- * una combinación día+fecha que no coincida con el calendario.
- */
-export const WEEKDAY_NAMES_ES = [
-  'domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado',
-] as const;
-export const MONTH_NAMES_ES = [
-  'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
-  'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
-] as const;
-const WEEKDAY_INDEX_ES: Record<string, number> = {
-  domingo: 0, lunes: 1, martes: 2, miercoles: 3,
-  jueves: 4, viernes: 5, sabado: 6,
+export {
+  WEEKDAY_NAMES_ES,
+  MONTH_NAMES_ES,
+  weekdayNameEsForDate,
+  dateLabelEs,
+  resolveDayMonthNearToday,
+  replyHasWrongWeekdayDate,
 };
-
-/** ¿La fecha YYYY-MM-DD existe en el calendario? */
-function isRealCalendarDate(year: number, month: number, day: number): boolean {
-  if (!Number.isInteger(year) || month < 1 || month > 12 || day < 1 || day > 31) {
-    return false;
-  }
-  const d = new Date(Date.UTC(year, month - 1, day));
-  return (
-    d.getUTCFullYear() === year &&
-    d.getUTCMonth() === month - 1 &&
-    d.getUTCDate() === day
-  );
-}
-
-function isoDate(year: number, month: number, day: number): string {
-  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-}
-
-/**
- * Día de semana en español de una fecha local YYYY-MM-DD, calculado
- * por aritmética de calendario (la fecha ya viene resuelta en la zona
- * del tenant vía localDateOf; aquí no se reinterpreta ninguna zona).
- * Devuelve null si la fecha no existe.
- */
-export function weekdayNameEsForDate(dateIso: string): string | null {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateIso.trim());
-  if (!m) return null;
-  const [year, month, day] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  if (!isRealCalendarDate(year, month, day)) return null;
-  return WEEKDAY_NAMES_ES[weekdayOf(dateIso.trim())];
-}
-
-/** «miércoles 16 de diciembre» (con año opcional) desde YYYY-MM-DD. */
-export function dateLabelEs(dateIso: string, withYear = false): string {
-  const weekday = weekdayNameEsForDate(dateIso);
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateIso.trim());
-  if (!weekday || !m) return dateIso;
-  const [, year, month, day] = m;
-  return `${weekday} ${Number(day)} de ${MONTH_NAMES_ES[Number(month) - 1]}${withYear ? ` de ${year}` : ''}`;
-}
-
-/**
- * Resuelve «16 de diciembre» sin año a la fecha real más cercana a
- * hoy (año anterior/actual/siguiente): cubre el borde dic→ene sin
- * que el modelo adivine el año ni el día de semana.
- */
-export function resolveDayMonthNearToday(
-  day: number,
-  month: number,
-  todayLocal: string,
-): string | null {
-  const todayMs = Date.parse(`${todayLocal}T00:00:00Z`);
-  const todayYear = Number(todayLocal.slice(0, 4));
-  if (Number.isNaN(todayMs) || !todayYear) return null;
-  let best: string | null = null;
-  let bestDiff = Number.POSITIVE_INFINITY;
-  for (const year of [todayYear - 1, todayYear, todayYear + 1]) {
-    if (!isRealCalendarDate(year, month, day)) continue;
-    const candidate = isoDate(year, month, day);
-    const diff = Math.abs(Date.parse(`${candidate}T00:00:00Z`) - todayMs);
-    if (diff < bestDiff) {
-      best = candidate;
-      bestDiff = diff;
-    }
-  }
-  return best;
-}
-
-function addDaysToIso(dateIso: string, days: number): string {
-  const [y, m, d] = dateIso.split('-').map(Number);
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
-}
-
-/**
- * ¿La respuesta afirma un día de semana que no coincide con la fecha
- * que lo acompaña? Cubre «martes 16 de diciembre (de 2026)»,
- * «martes 16» (mes en curso), «martes 16/12(/2026)»,
- * «martes 2026-12-16», «2026-12-16 (martes)», «hoy es martes» y
- * «mañana es miércoles», todo contra `todayLocal` (fecha local del
- * tenant, America/Mexico_City). Sin fecha acompañante no juzga:
- * «el martes» a secas puede ser cualquier martes.
- */
-export function replyHasWrongWeekdayDate(
-  reply: string,
-  todayLocal: string,
-): boolean {
-  if (!weekdayNameEsForDate(todayLocal)) return false;
-  const text = normalizeForGuardrail(reply);
-  const weekdayAlt = 'domingo|lunes|martes|miercoles|jueves|viernes|sabado';
-  const monthAlt = MONTH_NAMES_ES.join('|');
-  const mismatch = (weekdayWord: string, dateIso: string | null): boolean =>
-    Boolean(
-      dateIso &&
-        WEEKDAY_INDEX_ES[weekdayWord] !== weekdayOf(dateIso),
-    );
-
-  // «martes 16 de diciembre» / «martes, 16 de diciembre de 2026».
-  for (const m of text.matchAll(
-    new RegExp(
-      String.raw`\b(${weekdayAlt})\b[,\s]+(\d{1,2})\s+de\s+(${monthAlt})\b(?:\s+de\s+(\d{4}))?`,
-      'g',
-    ),
-  )) {
-    const day = Number(m[2]);
-    const month = MONTH_NAMES_ES.indexOf(m[3] as (typeof MONTH_NAMES_ES)[number]) + 1;
-    const dateIso = m[4]
-      ? isRealCalendarDate(Number(m[4]), month, day)
-        ? isoDate(Number(m[4]), month, day)
-        : null
-      : resolveDayMonthNearToday(day, month, todayLocal);
-    if (mismatch(m[1], dateIso)) return true;
-  }
-  // «martes 2026-12-16» y «2026-12-16 (martes)».
-  for (const m of text.matchAll(
-    new RegExp(String.raw`\b(${weekdayAlt})\b[,\s(]+(\d{4}-\d{2}-\d{2})\b`, 'g'),
-  )) {
-    if (mismatch(m[1], weekdayNameEsForDate(m[2]) ? m[2] : null)) return true;
-  }
-  for (const m of text.matchAll(
-    new RegExp(String.raw`\b(\d{4}-\d{2}-\d{2})\b[,\s(]+(${weekdayAlt})\b`, 'g'),
-  )) {
-    if (mismatch(m[2], weekdayNameEsForDate(m[1]) ? m[1] : null)) return true;
-  }
-  // «martes 16/12» / «martes 16/12/2026» / «martes 16-12-2026».
-  for (const m of text.matchAll(
-    new RegExp(
-      String.raw`\b(${weekdayAlt})\b[,\s]+(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?\b`,
-      'g',
-    ),
-  )) {
-    const day = Number(m[2]);
-    const month = Number(m[3]);
-    const dateIso = m[4]
-      ? isRealCalendarDate(Number(m[4]), month, day)
-        ? isoDate(Number(m[4]), month, day)
-        : null
-      : resolveDayMonthNearToday(day, month, todayLocal);
-    if (mismatch(m[1], dateIso)) return true;
-  }
-  // «hoy es martes» / «hoy, martes» / «mañana es miércoles».
-  for (const m of text.matchAll(
-    new RegExp(String.raw`\b(hoy|manana)\b[^.!?\n]{0,12}?\b(${weekdayAlt})\b`, 'g'),
-  )) {
-    const dateIso = m[1] === 'hoy' ? todayLocal : addDaysToIso(todayLocal, 1);
-    if (mismatch(m[2], dateIso)) return true;
-  }
-  // «martes 16» sin mes: se juzga contra el mes en curso solo si ese
-  // día cae cerca de hoy (±31 días), que es el uso real en agenda;
-  // lejos de hoy podría ser otro mes y no se bloquea a ciegas.
-  for (const m of text.matchAll(
-    new RegExp(
-      String.raw`\b(${weekdayAlt})\b[,\s]+(\d{1,2})\b(?!\s*(?:de\s+(?:${monthAlt})\b|[/-]\d|:))`,
-      'g',
-    ),
-  )) {
-    const [todayYear, todayMonth] = todayLocal.split('-').map(Number);
-    const day = Number(m[2]);
-    if (!isRealCalendarDate(todayYear, todayMonth, day)) continue;
-    const candidate = isoDate(todayYear, todayMonth, day);
-    const diffDays =
-      Math.abs(Date.parse(`${candidate}T00:00:00Z`) - Date.parse(`${todayLocal}T00:00:00Z`)) /
-      86_400_000;
-    if (diffDays <= 31 && mismatch(m[1], candidate)) return true;
-  }
-  return false;
-}
-
-
 
 /** Quita ofuscación típica de correo: arroba/punto/at/dot y espacios. */
 function normalizeObfuscatedEmail(text: string): string {
@@ -2941,6 +2775,22 @@ export async function contextualFallbackMessage(
     return (
       await deterministicRedMedicaReply(env, ctx, userText, history, collected)
     ).reply;
+  }
+  // Pregunta básica de agenda también en la ruta sin IA (apagada/
+  // sin clave/fuera de ventana): apertura determinista del flujo,
+  // nunca «repita su pregunta» (falla 2026-12-19).
+  if (isBookingStartQuestion(userText)) {
+    const state = bookingFlowState(history, userText, collected, localDateOf(new Date(), tenantTimezone(env)));
+    if (!state.active) {
+      const bookingStart = deterministicBookingStartReply(
+        userText,
+        history,
+        collected,
+        settings,
+        localDateOf(new Date(), tenantTimezone(env)),
+      );
+      if (bookingStart) return bookingStart.reply;
+    }
   }
   const continuation = bookingContinuationFallback(history, userText, collected, localDateOf(new Date(), tenantTimezone(env)));
   if (continuation) return continuation;
@@ -9118,6 +8968,102 @@ async function deterministicConsultaSolaReply(
   };
 }
 
+/**
+ * Pregunta básica de agenda o deseo directo de agendar SIN flujo
+ * activo («¿Cómo puedo agendar una cita?», «quiero una cita»,
+ * «¿cómo agendo?»). Falla real 2026-12-19 12:53 CST: esa pregunta
+ * no tenía ruta determinista; caía al modelo y, cuando el validador
+ * bloqueaba su salida, al fallback «¿Me repite su pregunta?» — la
+ * paciente quedaba sin pasos, precio ni horarios. Cancelar/
+ * reagendar/rechazo/diferir/consulta sola tienen sus rutas y
+ * mandan antes; esto solo abre el flujo normal de agendado.
+ */
+export function isBookingStartQuestion(text: string): boolean {
+  const t = normalizeForGuardrail(text);
+  if (!t) return false;
+  if (/\b(cancelar|cancelo|reagendar|reagenda)\b/.test(t)) return false;
+  if (/\b(ya no|no)\s+(quiero|quisiera|necesito)\b/.test(t)) return false;
+  if (mentionsConsultaSola(text)) return false;
+  // Con síntoma o dato clínico declarado («tengo ardor… quiero
+  // agendar»): NO es apertura simple; sigue la ruta clínica de
+  // siempre (modelo con texto saneado / guardarraíl clínico).
+  if (
+    /\b(ardor|comezon|picazon|flujo|dolor|duele|duelen|sangrado|sangrando|infeccion|molestias?|sintomas?|fiebre|mareos?|nauseas?|vomito|diarrea|inflamacion|hinchazon|bulto|secrecion|orinar)\b/.test(t)
+  ) {
+    return false;
+  }
+  // Compuesta con requisitos/preparación («quiero agendar pero
+  // ¿cómo tengo que ir?»): manda la ruta de requisitos, que ya
+  // contesta la preparación y ofrece el siguiente paso real. Solo
+  // cede si hay un tema concreto de preparación: «¿qué necesito
+  // para agendar?» a secas SÍ abre la agenda (el detector de
+  // preparación también caza ese «necesito para» suelto).
+  if (
+    isStudyPreparationQuestion(text) &&
+    /\b(regl\w*|menstru\w*|periodo|sangr\w*|lavado|ducha|relaciones|sexo|crema|ovulos?|requisitos?|prepar\w*|ayuno|ayunas)\b/.test(t)
+  ) {
+    return false;
+  }
+  const howTo =
+    /\bcomo\b[^.!?\n]{0,30}\b(agendar|agenda|agendo|reservar|reservo|apartar|aparto|sacar|saco|hacer|hago|pedir|pido|separar|separo)\b/.test(t) ||
+    /\bcomo le hago\b[^.!?\n]{0,25}\b(agendar|cita|chequeo)\b/.test(t) ||
+    /\bque (necesito|se necesita|ocupo|requiero)\b[^.!?\n]{0,25}\b(agendar|reservar|apartar|una cita|la cita|cita)\b/.test(t);
+  const wants =
+    /\b(quiero|quisiera|necesito|ocupo|busco|deseo|me gustaria|puedo|podria|se puede)\b[^.!?\n]{0,30}\b(agendar|apartar|reservar|una cita|la cita|cita)\b/.test(t) ||
+    /\b(quiero|quisiera|necesito|ocupo|busco|deseo|me gustaria)\b[^.!?\n]{0,30}\b(sacar|hacer|pedir)\b[^.!?\n]{0,15}\b(una |la |el )?(cita|chequeo)\b/.test(t) ||
+    /\b(agendar|apartar|reservar)\b[^.!?\n]{0,15}\b(una |la |el )?(cita|chequeo)\b/.test(t) ||
+    /^(agendar|agenda|reservar|apartar)( una| la| el)?( cita| chequeo)?[.!? ]*$/.test(t.trim());
+  return howTo || wants;
+}
+
+/**
+ * Apertura determinista del flujo de agendado: oferta confirmada
+ * (chequeo con precio permanente), horario de atención y el PRIMER
+ * dato faltante según lo ya recolectado, en usted y sin depender
+ * del modelo. La liga de reserva NO se manda aquí: el flujo es por
+ * este chat, un dato a la vez, como el resto del intake.
+ */
+export function deterministicBookingStartReply(
+  userText: string,
+  history: { role: 'user' | 'assistant'; content: string }[] = [],
+  collected?: BookingCollectedState | null,
+  settings?: AiSettings | null,
+  todayLocal: string = localDateOf(new Date(), 'America/Mexico_City'),
+): AssistantReply | null {
+  const offer = effectiveMainOffer(settings);
+  if (!offer || !isConfirmedClinicOffer(settings, offer)) return null;
+  const state = bookingFlowState(history, userText, collected, todayLocal);
+  const price = offerPriceLabel(offer);
+  const offerName = offer.name ?? 'Chequeo ginecológico completo';
+  const name = offerName.charAt(0).toLowerCase() + offerName.slice(1);
+  const starts = offer.schedule?.startTimes;
+  const hoursLine = starts?.length
+    ? `\n🕐 Atendemos ${offer.schedule?.days ?? 'lunes a viernes'}, primera cita ${starts[0]} y última ${starts[starts.length - 1]}.`
+    : '';
+  const question = !state.has.nombre
+    ? '👩 ¿Me deja su nombre completo?'
+    : !state.has.telefono
+      ? '📱 ¿Me deja su teléfono de WhatsApp o móvil?'
+      : !state.has.correo
+        ? '📧 ¿Me deja su correo electrónico? Es obligatorio para enviarle su confirmación y recordatorios.'
+        : !state.has.cobertura
+          ? '🏥 ¿Es paciente de RED MEDICA o particular?'
+          : '📅 ¿Qué día y horario le acomoda para su chequeo?';
+  const firstContact = !history.some((h) => h.role === 'assistant');
+  const head = firstContact
+    ? 'Hola 😊 Soy Inés Carranza, secretaria de la Dra. Blanca Carranza. '
+    : 'Claro 😊 ';
+  return {
+    reply:
+      `${head}Con gusto le ayudo a agendar su cita. El ${name}${price ? ` cuesta ${price}` : ''}` +
+      `${offer.pricePermanent !== false ? ', precio permanente' : ''}.${hoursLine}` +
+      `${firstContact ? `\n${PRIVACY_GREETING_LINE}` : ''}\n${question}`,
+    status: 'ok',
+    toolsUsed: [],
+    transferredToHuman: false,
+  };
+}
+
 /** Gracias/despedida/solo info pura: cierre amable sin insistir. */
 export function isThanksOrFarewellOnly(text: string): boolean {
   const t = normalizeForGuardrail(text).replace(/[^a-z\s]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -10251,6 +10197,22 @@ export async function runAssistant(
       reply: continuation ? `${multiInfo}\n${continuation}` : multiInfo,
       status: 'ok', toolsUsed: [], transferredToHuman: false,
     };
+  }
+  // Pregunta básica de agenda sin flujo activo («¿Cómo puedo
+  // agendar una cita?», 2026-12-19): apertura determinista del
+  // flujo con oferta y primer dato, sin depender del modelo — si
+  // el validador bloqueaba la salida del modelo, la paciente solo
+  // recibía «repita su pregunta». Con flujo activo manda la
+  // continuación de siempre.
+  if (!flowState.active && isBookingStartQuestion(userText)) {
+    const bookingStart = deterministicBookingStartReply(
+      userText,
+      history,
+      collectedEarly,
+      settings,
+      localDateOf(new Date(), tenantTimezone(env)),
+    );
+    if (bookingStart) return bookingStart;
   }
   if (isThanksOrFarewellOnly(userText) && !flowState.active) {
     return {

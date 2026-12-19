@@ -266,6 +266,15 @@ mismo batch.
 
 ### 6. 🟠 Reserva sin ningún contacto; y avisos Messenger que nunca salen por la bandera `messengerPsidPending`
 
+> **Corrección vigente (2026-12-19, regla de Pandito):** el correo de la
+> paciente es **OBLIGATORIO a fuerzas** para reservar en todas las vías
+> (Messenger y web); sin correo válido no hay cita ni apartado. Este
+> hallazgo describe el estado del código al momento de la revisión; la
+> descripción normativa actual vive en `CONTRACT.md`, `README.md` y
+> `docs/MOTOR-CONVERSACIONAL-INES.md` («Correo propio y válido obligatorio
+> para agendar»). Donde este documento diga «correo si tiene» u
+> «opcional», manda la regla de obligatorio.
+
 `patientSchema` (`public.ts:135-145`) deja teléfono y correo opcionales y
 solo se exige correo si el canal es email/both. Con
 `notifyChannel='messenger'` y sin teléfono ni correo la reserva se crea

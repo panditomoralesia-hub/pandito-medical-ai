@@ -9,7 +9,7 @@ siguen siendo propias; ver `docs/CONECTAR-ZAPIER-MESSENGER.md`). La
 **automatización es solo Messenger + Resend**: Messenger es la única
 mensajería automatizada y Resend el correo transaccional. La secretaria es
 **Inés Carranza, secretaria personal de la Dra. Blanca Carranza**: antes de
-confirmar pide uno por uno **nombre completo, teléfono de WhatsApp o móvil, correo electrónico si tiene, si es paciente de RED MEDICA o particular** (correo solo si tiene; los demás obligatorios), y al confirmar avisa los **requisitos del estudio** ordenados con emojis (no venir menstruando, no lavado vaginal, no relaciones sexuales 48 horas antes, no crema ni óvulos vaginales). El **correo y el teléfono del consultorio son solo datos de
+confirmar pide uno por uno **nombre completo, teléfono de WhatsApp o móvil, correo electrónico obligatorio, si es paciente de RED MEDICA o particular** (todos obligatorios; sin correo válido no hay reserva), y al confirmar avisa los **requisitos del estudio** ordenados con emojis (no venir menstruando, no lavado vaginal, no relaciones sexuales 48 horas antes, no crema ni óvulos vaginales). El **correo y el teléfono del consultorio son solo datos de
 contacto**: el correo de contacto nunca es remitente ni `reply_to`, y el
 teléfono solo se muestra como contacto visible. **Nada de WhatsApp
 Cloud API**: WhatsApp queda fuera de alcance hasta que se pida.
@@ -388,7 +388,7 @@ final, autorización expresa de Pandito para quitar el candado
 solo para Ginecologia Integral Gto, **Resend activo** con dominio
 `citas.recepcionmedica.com` verificado, **Google Calendar conectado**
 (bloquean «Dra.Blanca Carranza» y «GINECOLOGIA INTEGRAL») y la secretaria
-Inés Carranza pidiendo nombre completo, teléfono WhatsApp/móvil, correo si tiene, RED MEDICA o particular.
+Inés Carranza pidiendo nombre completo, teléfono WhatsApp/móvil, correo obligatorio, RED MEDICA o particular.
 No se afirma cumplimiento normativo alguno.
 
 ## Reglas del proyecto
